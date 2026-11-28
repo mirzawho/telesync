@@ -581,6 +581,40 @@ normal command instead of a database edit.
 "full access"); a non-interactive `--password` flag (it would put the password
 in the process list and shell history; stdin piping is the scriptable path).
 
+## D42 — Docker no-client panel is published on host loopback only
+
+**Decision.** The image's explicit no-client configuration opts into
+`allow_localhost_port`, listens on `0.0.0.0:8080` inside the container, and
+Compose publishes it as `127.0.0.1:8080:8080`. This unauthenticated exception is
+accepted only when the client list is empty. Configured clients still require
+JWT for a non-loopback listener; no key or credential is generated.
+
+**Why.** The user needs to open the admin panel at `http://localhost:8080` from
+the host while retaining a zero-credential bootstrap. Docker cannot forward a
+published host port to a service bound only to the container's loopback
+interface. The user explicitly approved a local-only, unauthenticated panel.
+
+**Rejected.** Publishing on all host interfaces, weakening authentication for
+configured clients, or inventing a JWT secret.
+
+## D43 — Container deployments may override listener and runtime socket paths
+
+**Decision.** `TELESYNC_API_LISTEN_ADDR` and
+`TELESYNC_RUNTIME_RUN_DIR` override the corresponding config values. The
+effective listener still passes through the normal JWT/loopback validation.
+The local Compose override uses the user's existing `~/.telesync/config.json`
+and its existing data/key directories, binds API access to host loopback, and
+keeps Unix sockets on the Docker data volume.
+
+**Why.** The host config contains the JWT needed for user login, but the default
+Compose service uses an image-provided empty bootstrap. The host-mounted macOS
+runtime directory does not support chmod on Unix sockets; keeping sockets in
+the named Docker volume avoids that filesystem limitation. The source config
+remains unchanged.
+
+**Rejected.** Copying secret-bearing config to a second file, changing the
+host config's listener, or relaxing listener authentication.
+
 ## D40 — The JWT key may be a literal; login never trusts an interface nil
 
 **Decision.** `api.jwt.secret` (the key written in the file, ≥ 32 bytes) is
@@ -993,6 +1027,27 @@ but Telegram capabilities can change after registration, so local detail must
 not report a stale or unknown permission snapshot as current rights. If the
 selected worker cannot resolve them, the detail request fails rather than
 implying a permission denial.
+
+## D59 — Category names are unique within their owner scope
+
+**Decision (owner, 2026-11-28).** Category names are unique ignoring case within
+the creator's name scope, not across all administrators. A category created by
+a different administrator may use the same name. Unowned legacy/operator
+categories and categories created through the operator scope share scope `0`.
+The immutable `name_scope_user_id` survives owner deletion, while nullable
+`owner_user_id` continues to control visibility and ownership.
+
+**Why.** Category lists and detail routes isolate rows by owner. A hidden
+category must not reserve a name in a different administrator's namespace or
+make an empty category list impossible to populate. The original D33 global
+uniqueness rule predates per-administrator category ownership and is superseded
+by this scope.
+
+**Enforcement.** SQLite's unique index covers
+`(name_scope_user_id, name COLLATE NOCASE)`, so concurrent writes follow the
+same rule as the HTTP API. The migration preserves category IDs and all
+foreign-key references. Owner deletion sets `owner_user_id` to NULL without
+changing the category's original name scope.
 
 **How to apply.** A new persistent metadata field belongs in `channelView` and
 the migration-set columns the join writes, never only one route. Local detail

@@ -70,21 +70,29 @@ type localChannelPage struct {
 // by hand; internal/gateway's contract test checks the full shape.
 type channelDetailJSON struct {
 	Data struct {
-		Channel struct {
-			ID                string `json:"id"`
-			Type              string `json:"type"`
-			Title             string `json:"title"`
-			Username          string `json:"username"`
-			Description       string `json:"description"`
-			AvatarAvailable   bool   `json:"avatar_available"`
-			AvatarURL         string `json:"avatar_url"`
-			IsMember          bool   `json:"is_member"`
-			IsManaged         bool   `json:"is_managed"`
-			MembershipStatus  string `json:"membership_status"`
-			Verified          bool   `json:"verified"`
-			Scam              bool   `json:"scam"`
-			Fake              bool   `json:"fake"`
-			ParticipantsCount *int   `json:"participants_count"`
+		ClientKey string `json:"client_key"`
+		AccountID string `json:"account_id"`
+		Channel   struct {
+			ID               string `json:"id"`
+			Type             string `json:"type"`
+			Title            string `json:"title"`
+			Username         string `json:"username"`
+			Description      string `json:"description"`
+			AvatarAvailable  bool   `json:"avatar_available"`
+			AvatarURL        string `json:"avatar_url"`
+			IsMember         bool   `json:"is_member"`
+			IsManaged        bool   `json:"is_managed"`
+			MembershipStatus string `json:"membership_status"`
+			Permissions      struct {
+				New    bool `json:"new"`
+				Edit   bool `json:"edit"`
+				Delete bool `json:"delete"`
+				Read   bool `json:"read"`
+			} `json:"permissions"`
+			Verified          bool `json:"verified"`
+			Scam              bool `json:"scam"`
+			Fake              bool `json:"fake"`
+			ParticipantsCount *int `json:"participants_count"`
 		} `json:"channel"`
 	} `json:"data"`
 }
@@ -269,7 +277,12 @@ func TestLocalChannelDetailAndHistoryResolveStoredAccountAndEnforceOwner(t *test
 }
 
 func TestLocalChannelGetReturnsTheStoredSnapshotInTheCanonicalShape(t *testing.T) {
-	env, _ := channelsEnv(t, "official")
+	env, workers := channelsEnv(t, "official")
+	workers["official"].channel = rpc.ChannelResult{
+		Channel: rpc.ChannelInfo{Permissions: rpc.Permissions{
+			New: true, Edit: true, Delete: true, Read: true,
+		}},
+	}
 	row := env.localRow(t, "official", 1234567890, "کانال نمونه", "sample")
 
 	got := decode[channelDetailJSON](t, env.send(t, defaultCaller, http.MethodGet, fmt.Sprintf("%s/%d", localChannelsPath, row.ID), ""))
@@ -284,6 +297,14 @@ func TestLocalChannelGetReturnsTheStoredSnapshotInTheCanonicalShape(t *testing.T
 	if c.Type != "channel" || c.MembershipStatus != "member" || !c.IsMember || !c.IsManaged {
 		t.Fatalf("channel = %+v", c)
 	}
+	if got.Data.ClientKey != row.ClientKey || got.Data.AccountID != row.AccountID {
+		t.Fatalf("destination identity = client %q/account %q, want client %q/account %q",
+			got.Data.ClientKey, got.Data.AccountID, row.ClientKey, row.AccountID)
+	}
+	if c.Permissions.New != true || c.Permissions.Edit != true ||
+		c.Permissions.Delete != true || c.Permissions.Read != true {
+		t.Fatalf("channel permissions = %+v, want all four capabilities", c.Permissions)
+	}
 	if c.AvatarURL != fmt.Sprintf("%s/%d/avatar", localChannelsPath, row.ID) {
 		t.Fatalf("avatar_url = %q", c.AvatarURL)
 	}
@@ -294,6 +315,20 @@ func TestLocalChannelGetReturnsTheStoredSnapshotInTheCanonicalShape(t *testing.T
 	list := decode[localChannelPage](t, env.send(t, defaultCaller, http.MethodGet, localChannelsPath, ""))
 	if list.Data.Channels[0].ID != row.ID || list.Data.Channels[0].ClientKey != "official" {
 		t.Fatalf("list row = %+v", list.Data.Channels[0])
+	}
+}
+
+func TestLocalChannelDetailKeepsLargeTelegramIDAsAString(t *testing.T) {
+	env, workers := channelsEnv(t, "official")
+	const telegramID int64 = 9007199254740993
+	row := env.localRow(t, "official", telegramID, "Large ID", "")
+	got := decode[channelDetailJSON](t, env.send(t, defaultCaller, http.MethodGet,
+		fmt.Sprintf("%s/%d", localChannelsPath, row.ID), ""))
+	if got.Data.Channel.ID != "9007199254740993" {
+		t.Fatalf("Telegram id = %q, want exact decimal string", got.Data.Channel.ID)
+	}
+	if workers["official"].lastRef.ChannelID != telegramID {
+		t.Fatalf("worker channel id = %d, want %d", workers["official"].lastRef.ChannelID, telegramID)
 	}
 }
 
@@ -428,6 +463,44 @@ func TestLocalChannelAvatarUsesTheRowsClient(t *testing.T) {
 	workers["the-cat"].avatarE = rpc.ErrNoAvatar
 	if resp := env.send(t, defaultCaller, http.MethodGet, fmt.Sprintf("%s/%d/avatar", localChannelsPath, row.ID), ""); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("no avatar = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestLocalChannelDeleteUsesCanonicalRouteWithoutLeaveAlias(t *testing.T) {
+	env, workers := channelsEnv(t, "official")
+	row := env.localRow(t, "official", 500, "first", "")
+	env.grantDeleteOn(t, row.ID)
+
+	resp := env.send(t, defaultCaller, http.MethodDelete,
+		fmt.Sprintf("%s/%d", localChannelsPath, row.ID), "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE local channel = %d, want 200", resp.StatusCode)
+	}
+	var out struct {
+		Data struct {
+			LocalDeleted bool `json:"local_deleted"`
+			TelegramLeft bool `json:"telegram_left"`
+		} `json:"data"`
+	}
+	decodeBody(t, resp, &out)
+	if !out.Data.LocalDeleted || out.Data.TelegramLeft {
+		t.Fatalf("delete result = %+v, want local deletion only", out.Data)
+	}
+	if workers["official"].leaveCalls != 0 {
+		t.Fatal("Telegram must not be asked to leave when DELETE has no telegram flag")
+	}
+	if _, found, err := env.store.GetByID(context.Background(), row.ID); err != nil || found {
+		t.Fatalf("deleted row still present: found=%v err=%v", found, err)
+	}
+
+	legacy := env.localRow(t, "official", 501, "legacy", "")
+	env.grantDeleteOn(t, legacy.ID)
+	legacyPath := fmt.Sprintf("%s/%d/leave", localChannelsPath, legacy.ID)
+	if resp := env.sendBody(t, defaultCaller, http.MethodPost, legacyPath, "", ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST leave alias = %d, want 404", resp.StatusCode)
+	}
+	if _, found, err := env.store.GetByID(context.Background(), legacy.ID); err != nil || !found {
+		t.Fatalf("legacy request changed row: found=%v err=%v", found, err)
 	}
 }
 

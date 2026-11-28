@@ -15,7 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mirza/telesync/docs"
 	"github.com/mirza/telesync/internal/accountauth"
+	"github.com/mirza/telesync/internal/apiref"
 	"github.com/mirza/telesync/internal/appconfig"
 	"github.com/mirza/telesync/internal/auth"
 	"github.com/mirza/telesync/internal/automation"
@@ -27,10 +29,10 @@ import (
 	"github.com/mirza/telesync/internal/automation/webhooks"
 	"github.com/mirza/telesync/internal/automation/workflows"
 	"github.com/mirza/telesync/internal/avatarcache"
+	"github.com/mirza/telesync/internal/channelcopy"
 	"github.com/mirza/telesync/internal/channelstore"
 	"github.com/mirza/telesync/internal/cli"
 	"github.com/mirza/telesync/internal/daemonlock"
-	"github.com/mirza/telesync/internal/docsite"
 	"github.com/mirza/telesync/internal/editing"
 	"github.com/mirza/telesync/internal/gateway"
 	"github.com/mirza/telesync/internal/gotdclient"
@@ -45,6 +47,7 @@ import (
 	"github.com/mirza/telesync/internal/sessionstore"
 	"github.com/mirza/telesync/internal/staging"
 	"github.com/mirza/telesync/internal/supervisor"
+	"github.com/mirza/telesync/internal/telemetry"
 	"github.com/mirza/telesync/internal/wordpress"
 	"github.com/mirza/telesync/internal/worker"
 )
@@ -72,9 +75,8 @@ func runtimeDeps(logger *log.Logger, logw io.Writer) cli.RuntimeDeps {
 	}
 }
 
-// panelBasePath is where the panel, its assets and the API it calls live: one
-// address for everything the browser touches, so the panel's absolute links
-// and its server-side calls need no second origin.
+// panelBasePath is where the admin web application and its assets live. The
+// API remains mounted independently at the origin root.
 const panelBasePath = "/admin"
 
 // panelHandler serves the panel embedded at build time. A binary built around
@@ -173,6 +175,62 @@ func (r *accountWorkerRegistry) remove(accountID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.workers, accountID)
+}
+
+type accountProfileSyncRunner struct {
+	store    *channelstore.Store
+	workers  *accountWorkerRegistry
+	interval time.Duration
+	logf     func(string, ...any)
+}
+
+func (r accountProfileSyncRunner) Run(ctx context.Context) error {
+	interval := r.interval
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	syncProfiles := func() {
+		accounts, err := r.store.ListRunnerAccounts(ctx)
+		if err != nil {
+			r.logf("daemon: Telegram profile inventory refresh failed: %v", err)
+			return
+		}
+		for _, account := range accounts {
+			if ctx.Err() != nil {
+				return
+			}
+			worker, ok := r.workers.Worker(account.ID)
+			if !ok {
+				continue
+			}
+			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			profile, err := worker.Profile(callCtx)
+			cancel()
+			if err != nil || !profile.Authorized || profile.User == nil {
+				continue
+			}
+			err = r.store.UpdateProfile(ctx, account.ID, channelstore.AccountProfile{
+				RemoteUserID: profile.User.ID,
+				FirstName:    profile.User.FirstName,
+				LastName:     profile.User.LastName,
+				Username:     profile.User.Username,
+			})
+			if err != nil && !errors.Is(err, channelstore.ErrAccountNotFound) {
+				r.logf("daemon: account=%s Telegram profile refresh failed: %v", account.ID, err)
+			}
+		}
+	}
+	syncProfiles()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			syncProfiles()
+		}
+	}
 }
 
 const accountSessionKeyVersion = 1
@@ -484,8 +542,13 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 	defer persistenceLock.Close()
 
 	accountEncrypter, err := cfg.Accounts.Encrypter()
+	accountSessionsEnabled := err == nil
 	if err != nil {
-		return fmt.Errorf("configure account session encryption: %w", err)
+		if len(cfg.Clients) != 0 || !errors.Is(err, secrets.ErrKeyNotSet) {
+			return fmt.Errorf("configure account session encryption: %w", err)
+		}
+		logger.Printf("daemon: Telegram account login and session features are disabled: " +
+			"account session encryption key is not configured")
 	}
 
 	accountWorkers := newAccountWorkerRegistry()
@@ -500,17 +563,20 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 	}
 	defer store.Close()
 
-	loginService, err := accountLoginService(cfg, store, accountEncrypter)
-	if err != nil {
-		return err
-	}
-	loginRecovery, err := loginService.Recover(ctx)
-	if err != nil {
-		return fmt.Errorf("recover interrupted account logins: %w", err)
-	}
-	if loginRecovery.Incomplete+loginRecovery.Purged > 0 {
-		logger.Printf("daemon: account login recovery settled %d incomplete attempt(s), released %d pending account(s), purged %d old attempt(s)",
-			loginRecovery.Incomplete, loginRecovery.AccountsReleased, loginRecovery.Purged)
+	var loginService *accountauth.Service
+	if accountSessionsEnabled {
+		loginService, err = accountLoginService(cfg, store, accountEncrypter)
+		if err != nil {
+			return err
+		}
+		loginRecovery, recoverErr := loginService.Recover(ctx)
+		if recoverErr != nil {
+			return fmt.Errorf("recover interrupted account logins: %w", recoverErr)
+		}
+		if loginRecovery.Incomplete+loginRecovery.Purged > 0 {
+			logger.Printf("daemon: account login recovery settled %d incomplete attempt(s), released %d pending account(s), purged %d old attempt(s)",
+				loginRecovery.Incomplete, loginRecovery.AccountsReleased, loginRecovery.Purged)
+		}
 	}
 
 	cache, err := avatarcache.Open(cfg.Runtime.CacheDir, avatarcache.Options{
@@ -549,9 +615,12 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 
 	sup := supervisor.New(opts, execLauncher{}, accountSocketProber{timeout: 2 * time.Second})
 
-	runnerRecords, err := store.ListRunnerAccounts(ctx)
-	if err != nil {
-		return fmt.Errorf("discover persisted account Runners: %w", err)
+	var runnerRecords []channelstore.Account
+	if accountSessionsEnabled {
+		runnerRecords, err = store.ListRunnerAccounts(ctx)
+		if err != nil {
+			return fmt.Errorf("discover persisted account Runners: %w", err)
+		}
 	}
 	runnerRefs := make([]supervisor.AccountRef, 0, len(runnerRecords))
 	for _, account := range runnerRecords {
@@ -589,6 +658,23 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 			logger.Printf("daemon: account=%s Runner startup could not be registered: %v", account.ID, err)
 			return
 		}
+		if worker, ok := accountWorkers.Worker(account.ID); ok {
+			profileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			profile, profileErr := worker.Profile(profileCtx)
+			cancel()
+			if profileErr == nil && profile.Authorized && profile.User != nil {
+				profileErr = store.UpdateProfile(ctx, account.ID, channelstore.AccountProfile{
+					RemoteUserID: profile.User.ID,
+					FirstName:    profile.User.FirstName,
+					LastName:     profile.User.LastName,
+					Username:     profile.User.Username,
+				})
+			}
+			if profileErr != nil {
+				logger.Printf("daemon: account=%s initial Telegram profile sync failed; retaining saved identity: %v",
+					account.ID, profileErr)
+			}
+		}
 		logger.Printf("daemon: account=%s Runner registered after authorization", account.ID)
 	}
 	stopAccount := func(ctx context.Context, owner int64, accountID string) error {
@@ -620,6 +706,13 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 		}
 		return box.Discard()
 	}
+	if !accountSessionsEnabled {
+		// Keep account removal fail-closed: clearing a session with no key cannot
+		// be claimed to have removed its local session material safely.
+		clearAccountSession = func(context.Context, int64, channelstore.Account) error {
+			return secrets.ErrKeyNotSet
+		}
+	}
 	accountStatus := func(ctx context.Context, account channelstore.Account) string {
 		return accountRunnerStatus(ctx, account, sup, accountWorkers)
 	}
@@ -644,19 +737,10 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 		seal = enc
 	}
 
-	// The rendered documentation: the copy built into the binary, unless
-	// api.docs_dir names a tree on disk (the loader has already checked that
-	// it exists).
-	var docsFS fs.FS
-	if cfg.API.DocsDir == appconfig.EmbeddedDocs {
-		docsFS = docsite.FS()
-	} else {
-		docsFS = gateway.OsDocs(cfg.API.DocsDir)
-	}
-	docs, err := gateway.NewDocsFS(docsFS)
-	if err != nil {
-		return fmt.Errorf("build the documentation site (api.docs_dir=%q): %w", cfg.API.DocsDir, err)
-	}
+	// The OpenAPI source and Scalar UI are served by the same Go process. The
+	// gateway owns the /admin mount, so the reference handler uses that prefix
+	// only to form its spec URL.
+	docsHandler := apiref.NewHandler(docs.OpenAPISpec())
 
 	// Background automation. The services are built here because they need the
 	// database and the secret box, and both belong to the daemon. With the
@@ -679,6 +763,26 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 		return w, ok
 	})
 	publisher := newBackgroundPublisher(publishingRegistry, store, seal, logger.Printf)
+	var copyService *channelcopy.Service
+	// Channel copies use the same durable background queue as automation and
+	// direct sends. Do not expose an accepting API when neither subsystem will
+	// start a queue runner.
+	if cfg.Automation.Enabled || cfg.Send.Enabled {
+		copyWorkers := channelcopy.WorkerRegistryFunc(func(accountID string) (channelcopy.Worker, bool) {
+			worker, ok := accountWorkers.Worker(accountID)
+			if !ok {
+				return nil, false
+			}
+			copyWorker, ok := worker.(channelcopy.Worker)
+			return copyWorker, ok
+		})
+		copyService = channelcopy.New(channelcopy.Config{
+			Store: store, Workers: copyWorkers, Publisher: publisher,
+			Authorizers: store, Enqueuer: enqueuer,
+			RetryDelay: cfg.Automation.RetryDelay,
+		})
+		jobHandlers[automation.JobTelegramChannelCopy] = copyService.Execute
+	}
 
 	var (
 		autoWebhooks  automation.WebhookService
@@ -708,7 +812,7 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 		}
 		ingestHandler := rpc.NewAutomationHandler(
 			events.NewRPCIngestBackend(
-				events.NewIngestor(store, enqueuer, store, store, store),
+				events.NewIngestor(store, enqueuer, store, store, store).WithSourceEditPropagator(copyService),
 				// The lookup is account-scoped on purpose: two users watching the
 				// same remote channel hold two registrations, and an observation
 				// must resolve to the row belonging to the account that saw it.
@@ -737,7 +841,6 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 
 		hooks, err := webhooks.New(webhooks.Config{
 			PublicBaseURL: cfg.API.PublicBaseURL,
-			BasePath:      panelBasePath,
 			Webhooks:      cfg.Automation.Webhooks,
 			Store:         store,
 			Secrets:       seal,
@@ -819,6 +922,9 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 			Logf:             logger.Printf,
 		}
 		jobHandlers[automation.JobTelegramMessageEdit] = editService.Execute
+		if copyService != nil {
+			copyService.SetEditAcceptor(editService)
+		}
 
 		// A crash can leave an attachment nobody recorded or an operation whose
 		// attachment is gone. Both are settled here, at start-up, before any send
@@ -859,13 +965,83 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 		}, queue.WithLogf(logger.Printf))
 	}
 
+	telemetryRunner, err := telemetry.New(telemetry.Config{
+		Accounts: store,
+		Worker: func(accountID string) (telemetry.HealthWorker, bool) {
+			worker, ok := accountWorkers.Worker(accountID)
+			return worker, ok
+		},
+		Samples: store,
+		Logf:    logger.Printf,
+	})
+	if err != nil {
+		return fmt.Errorf("configure connection telemetry: %w", err)
+	}
+	var wordpressRunner runtime.BackgroundRunner
+	if seal != nil {
+		wordpressRunner, err = telemetry.NewWordPressCollector(telemetry.WordPressCollectorConfig{
+			Sites: store,
+			Credential: func(ctx context.Context, id int64) (channelstore.WordPressSite, string, error) {
+				site, found, err := store.GetWordPressSite(ctx, id)
+				if err != nil {
+					return channelstore.WordPressSite{}, "", err
+				}
+				if !found {
+					return channelstore.WordPressSite{}, "", channelstore.ErrSiteNotFound
+				}
+				password, err := seal.Open(site.Credential)
+				if err != nil {
+					return channelstore.WordPressSite{}, "", err
+				}
+				return site, password, nil
+			},
+			Client: wordpress.NewClient(), Samples: store,
+			Interval:    cfg.Runtime.WordPressSampleInterval,
+			AuthEvery:   cfg.Runtime.WordPressAuthInterval,
+			Retention:   cfg.Runtime.WordPressRetention,
+			Concurrency: cfg.Runtime.WordPressConcurrency,
+			Logf:        logger.Printf,
+		})
+		if err != nil {
+			return fmt.Errorf("configure WordPress monitoring: %w", err)
+		}
+	}
+	// Keep the rate baselines independent: five-second live HTTP reads must not
+	// reset the background collector's network-counter sampling interval.
+	hardwareSource := telemetry.NewSystemHardwareSource(cfg.Runtime.DataDir)
+	hardwareCollectorSource := telemetry.NewSystemHardwareSource(cfg.Runtime.DataDir)
+	hardwareRunner, err := telemetry.NewHardwareCollector(telemetry.HardwareCollectorConfig{
+		Source: hardwareCollectorSource, Samples: store,
+		Interval:  cfg.Runtime.HardwareSampleInterval,
+		Retention: cfg.Runtime.HardwareRetention,
+		Logf:      logger.Printf,
+	})
+	if err != nil {
+		return fmt.Errorf("configure hardware telemetry: %w", err)
+	}
+	backgroundTelemetry := telemetry.RunnerGroup{telemetryRunner, hardwareRunner}
+	if accountSessionsEnabled {
+		backgroundTelemetry = append(backgroundTelemetry, accountProfileSyncRunner{
+			store: store, workers: accountWorkers, interval: time.Minute, logf: logger.Printf,
+		})
+	}
+	if wordpressRunner != nil {
+		backgroundTelemetry = append(backgroundTelemetry, wordpressRunner)
+	}
+
+	var accountSupervisor runtime.AccountSupervisor
+	var accountAuthorizedCallback func(context.Context, int64, accountauth.LoginAttempt)
+	if accountSessionsEnabled {
+		accountSupervisor = sup
+		accountAuthorizedCallback = accountAuthorized
+	}
 	return runtime.RunDaemon(ctx, runtime.DaemonOptions{
 		Config:              cfg,
-		AccountSupervisor:   sup,
+		AccountSupervisor:   accountSupervisor,
 		AccountRunners:      runnerRefs,
 		WorkerRegistry:      accountWorkers,
 		AccountLogins:       loginService,
-		AccountAuthorized:   accountAuthorized,
+		AccountAuthorized:   accountAuthorizedCallback,
 		AccountStatus:       accountStatus,
 		StopAccount:         stopAccount,
 		ClearAccountSession: clearAccountSession,
@@ -874,23 +1050,27 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 		Publishes:           store,
 		Send:                sendService,
 		Edit:                editService,
+		ChannelCopies:       copyService,
 		Users:               store,
 		WordPress:           store,
 		// The daemon's own client: public https hosts only, every connection
 		// checked at dial time, no redirects, bounded time and body.
-		WordPressClient:     wordpress.NewClient(),
-		Secrets:             seal,
-		Tokens:              tokens,
-		Avatars:             cache,
-		Docs:                gateway.MountedHandler(docs, panelBasePath),
-		Panel:               panelHandler(),
-		BasePath:            panelBasePath,
-		AutomationWebhooks:  autoWebhooks,
-		AutomationWorkflows: autoWorkflows,
-		AutomationStatus:    autoStatus,
-		AutomationRunner:    autoRunner,
-		Listen:              func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) },
-		Logf:                logger.Printf,
+		WordPressClient:         wordpress.NewClient(),
+		WordPressSampleInterval: cfg.Runtime.WordPressSampleInterval,
+		Secrets:                 seal,
+		Tokens:                  tokens,
+		Avatars:                 cache,
+		Docs:                    docsHandler,
+		Panel:                   panelHandler(),
+		AdminBasePath:           panelBasePath,
+		AutomationWebhooks:      autoWebhooks,
+		AutomationWorkflows:     autoWorkflows,
+		AutomationStatus:        autoStatus,
+		AutomationRunner:        autoRunner,
+		TelemetryRunner:         backgroundTelemetry,
+		HardwareSource:          hardwareSource,
+		Listen:                  func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) },
+		Logf:                    logger.Printf,
 	})
 }
 

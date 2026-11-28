@@ -56,7 +56,10 @@ const (
 	PermissionChannelsCreate   GlobalPermission = "channels.create"
 	PermissionCategoriesView   GlobalPermission = "categories.view"
 	PermissionCategoriesCreate GlobalPermission = "categories.create"
-	PermissionWordPressView    GlobalPermission = "wordpress.view"
+	// PermissionCategoriesManageAll lets a user manage categories owned by
+	// other users. It is separate from category creation and requires view.
+	PermissionCategoriesManageAll GlobalPermission = "categories.manage_all"
+	PermissionWordPressView       GlobalPermission = "wordpress.view"
 	// PermissionWordPressManage follows the ".<kind>.create" shape a global
 	// permission must have to map onto create, but it covers every write to
 	// every registered site: once a record exists its credential can be
@@ -66,6 +69,16 @@ const (
 	// servers the daemon runs and whether they are connected. It grants
 	// nothing else — no channel, category or account data.
 	PermissionServersView GlobalPermission = "servers.view"
+	// PermissionStatsView grants access to cross-account operational telemetry.
+	// Deprecated for the redesigned Statistics page; kept recognized so stored
+	// grants remain readable, but it no longer gates Statistics access.
+	PermissionStatsView GlobalPermission = "stats.view"
+	// PermissionStatsViewAllResources allows Statistics to aggregate all
+	// Telegram accounts and WordPress sites. It grants no management rights.
+	PermissionStatsViewAllResources GlobalPermission = "stats.view_all_resources"
+	// PermissionStatsViewHardware allows Statistics to return hardware metrics.
+	// It does not widen visibility of Telegram accounts or WordPress sites.
+	PermissionStatsViewHardware GlobalPermission = "stats.view_hardware"
 	// PermissionContentPublish lets an account publish a prepared message to a
 	// destination it can already see. It is not implied by any other right:
 	// "channels.create" adds a channel to the inventory, it does not send one
@@ -94,9 +107,13 @@ var globalPermissions = []GlobalPermission{
 	PermissionChannelsCreate,
 	PermissionCategoriesView,
 	PermissionCategoriesCreate,
+	PermissionCategoriesManageAll,
 	PermissionWordPressView,
 	PermissionWordPressManage,
 	PermissionServersView,
+	PermissionStatsView,
+	PermissionStatsViewAllResources,
+	PermissionStatsViewHardware,
 	PermissionContentPublish,
 	PermissionAutomationView,
 	PermissionWebhooksManage,
@@ -417,6 +434,12 @@ func (a *Authorizer) Service() bool {
 // CanList reports whether the user may list every resource of kind.
 func (a *Authorizer) CanList(kind ResourceKind) bool {
 	return a.Global(globalOf(kind, ActionView))
+}
+
+// CanManageAllCategories reports whether the caller has the explicit global
+// override for category writes. Category creation alone does not grant it.
+func (a *Authorizer) CanManageAllCategories() bool {
+	return a.Global(PermissionCategoriesManageAll)
 }
 
 // HasAny reports whether the user holds any resource-specific assignment of

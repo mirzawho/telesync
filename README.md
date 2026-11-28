@@ -48,9 +48,8 @@ Start with:
 
 - [docs/RUNTIME.md](docs/RUNTIME.md) — build, authenticate, run, inspect, stop.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — the JSON schema and rules.
-- [docs/api/](docs/api/README.md) — the API reference, generated from the
-  source and served as HTML at `GET /docs`; see
-  [docs/api/DEVELOPING.md](docs/api/DEVELOPING.md) to regenerate it.
+- [API reference](docs/openapi.yaml) — the OpenAPI contract served with Scalar
+  at `GET /docs`; the raw YAML is public at `GET /docs/openapi.yaml`.
 - [PROJECT_BRIEF.md](PROJECT_BRIEF.md) — the product (roles, workflows, domain
   glossary), the implementation status of every capability, and the open
   decisions.
@@ -89,8 +88,8 @@ created. The panel's API, the documentation and health are under `/admin` too:
 
 ```bash
 curl -s localhost:8080/admin/healthz
-curl -s localhost:8080/admin/api/v1/telegram/official/health | jq
-curl -s 'localhost:8080/admin/api/v1/telegram/official/channels?page=1&per_page=20' | jq
+curl -s localhost:8080/api/v1/telegram/official/health | jq
+curl -s 'localhost:8080/api/v1/telegram/official/channels?page=1&per_page=20' | jq
 curl -s 'localhost:8080/api/v1/telegram/official/channels/1671633563' | jq
 curl -s 'localhost:8080/api/v1/telegram/official/channels/1234567890/messages/179' | jq
 curl -s -o photo.jpg 'localhost:8080/api/v1/telegram/official/channels/1234567890/messages/179/media'
@@ -106,7 +105,7 @@ curl -s -o avatar.jpg 'localhost:8080/api/v1/telegram/official/channels/16716335
 (`data/db/channels.db`); `leave` and the publish routes are the other
 state-changing calls. `/channels` keeps listing what the account can see on
 Telegram, not the local selection. Avatars are cached on disk
-for 24 hours. Full behaviour: [docs/api/](docs/api/README.md) and
+for 24 hours. Full behaviour: the [OpenAPI reference](docs/openapi.yaml) and
 [docs/CHANNELS.md](docs/CHANNELS.md).
 
 ## Requirements
@@ -122,11 +121,21 @@ for 24 hours. Full behaviour: [docs/api/](docs/api/README.md) and
 | Command | Purpose |
 | --- | --- |
 | `telesync config validate [--json]` | validate the configuration file; no network |
+| `telesync database backup <destination>` | create a private SQLite snapshot |
+| `telesync database restore <backup> --yes` | replace the configured database from a backup |
+| `telesync database delete --yes` | clear SQLite records, preserving the file and schema |
 | `telesync admin` | create an administrator (asks for username and password; every permission) |
 | `telesync hash-password` | print an Argon2id hash of the password read from stdin |
 | `telesync auth --key <client>` | one-time interactive authorization, saves the session |
 | `telesync daemon` | supervise every enabled client and serve the API |
 | `telesync worker --key <client>` | one worker process; started by the daemon |
+
+Database commands operate on `<runtime.data_dir>/channels.db` from the selected
+configuration (`--config` or `TELESYNC_CONFIG`). Restore and delete are
+destructive and require `--yes`. Delete clears SQLite records but preserves the
+database file and schema; session, peer-cache and avatar-cache files are not
+removed. Run `telesync admin` afterward to create an administrator again if
+needed.
 
 Exit codes: `0` success, `1` failure (invalid config, failed auth, daemon error),
 `2` usage error.
@@ -179,19 +188,18 @@ is never restarted in a loop.
 ## Docker
 
 ```bash
-mkdir -p secrets
-# put the backend public key at secrets/the-cat-rsa-public.pem
-
-# the container mounts ./telesync.json read-only and points TELESYNC_CONFIG at it
-cp docs/telesync.example.json telesync.json
-docker compose config
-docker compose build
-docker compose run --rm telesync config validate
-docker compose run --rm telesync auth --key official     # interactive, has a TTY
-docker compose up telesync
+docker compose up --build
 ```
 
-Sessions persist in the `sessdata` named volume across container recreation.
+The image includes a no-client bootstrap, so this starts the daemon without
+`telesync.json`, `.env`, or Telegram credentials. Open
+http://localhost:8080/admin to view the panel. The empty bootstrap has no login
+and is published on host loopback only; it is not exposed to LAN interfaces. It does
+**not** connect to Telegram. Sessions and runtime data persist in the `sessdata`
+named volume. To configure Telegram accounts or a custom backend, provide a
+real configuration, credentials, and a session-encryption key as described in
+[`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); custom backend keys belong
+under `secrets/` and are never baked into the image.
 
 ## Continuous integration
 

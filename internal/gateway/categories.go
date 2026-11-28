@@ -26,6 +26,14 @@ type CategoryStore interface {
 	DeleteCategory(ctx context.Context, id int64) error
 }
 
+type ownedCategoryStore interface {
+	CreateCategoryForOwner(context.Context, int64, string, string) (channelstore.Category, error)
+	GetCategoryForOwner(context.Context, int64, int64) (channelstore.Category, bool, error)
+	ListCategoriesForOwner(context.Context, int64, channelstore.ListQuery) ([]channelstore.Category, int, error)
+	UpdateCategoryForOwner(context.Context, int64, int64, string, string) (channelstore.Category, error)
+	DeleteCategoryForOwner(context.Context, int64, int64) error
+}
+
 // CategoryMembers is the store's view of which channels a category holds. The
 // gateway needs it only for the member route; the store implements both.
 type CategoryMembers interface {
@@ -54,18 +62,29 @@ type categoryView struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	CanManage   bool   `json:"can_manage"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
 }
 
-func categoryViewOf(c channelstore.Category) categoryView {
+func categoryViewOf(c channelstore.Category, authr *channelstore.Authorizer) categoryView {
 	return categoryView{
 		ID:          c.ID,
 		Name:        c.Name,
 		Description: c.Description,
+		CanManage:   canManageCategory(authr, c),
 		CreatedAt:   RFC3339String(c.CreatedAt),
 		UpdatedAt:   RFC3339String(c.UpdatedAt),
 	}
+}
+
+func canManageCategory(authr *channelstore.Authorizer, c channelstore.Category) bool {
+	if authr == nil {
+		return false
+	}
+	return authr.Service() ||
+		(authr.UserID() > 0 && c.OwnerUserID == authr.UserID()) ||
+		(authr.Global(channelstore.PermissionCategoriesView) && authr.CanManageAllCategories())
 }
 
 // categoryRequest is the accepted body for create and update.
@@ -133,7 +152,7 @@ func (s *Server) categories(w http.ResponseWriter, r *http.Request, requestID st
 		if !s.categoryAction(w, r, id, channelstore.ActionDelete, requestID) {
 			return
 		}
-		s.deleteCategory(w, id, requestID)
+		s.deleteCategory(w, r, id, requestID)
 	}
 }
 
@@ -144,7 +163,8 @@ func (s *Server) listCategories(w http.ResponseWriter, r *http.Request, requestI
 		return
 	}
 
-	cats, total, err := s.visibleCategories(r.Context(), actorAuth(r), channelstore.ListQuery{
+	authr := actorAuth(r)
+	cats, total, err := s.visibleCategories(r.Context(), authr, channelstore.ListQuery{
 		Page: page, PerPage: perPage, Query: q,
 	})
 	if err != nil {
@@ -154,7 +174,7 @@ func (s *Server) listCategories(w http.ResponseWriter, r *http.Request, requestI
 
 	views := make([]categoryView, 0, len(cats))
 	for _, c := range cats {
-		views = append(views, categoryViewOf(c))
+		views = append(views, categoryViewOf(c, authr))
 	}
 	meta := metaFor(requestID, s.cfg.Now())
 	meta["page"] = page
@@ -169,7 +189,7 @@ func (s *Server) getCategory(w http.ResponseWriter, r *http.Request, id int64, r
 	if !s.categoryAction(w, r, id, channelstore.ActionView, requestID) {
 		return
 	}
-	cat, ok, err := s.cfg.Categories.GetCategory(r.Context(), id)
+	cat, ok, err := s.getCategoryForActor(r.Context(), r, id)
 	if err != nil {
 		s.storeError(w, "get_category", err, requestID)
 		return
@@ -179,7 +199,7 @@ func (s *Server) getCategory(w http.ResponseWriter, r *http.Request, id int64, r
 		return
 	}
 	writeJSON(w, http.StatusOK, envelope{
-		Data: map[string]any{"category": categoryViewOf(cat)},
+		Data: map[string]any{"category": categoryViewOf(cat, actorAuth(r))},
 		Meta: metaFor(requestID, s.cfg.Now()),
 	})
 }
@@ -199,7 +219,16 @@ func (s *Server) createCategory(w http.ResponseWriter, r *http.Request, requestI
 		description = *req.Description
 	}
 
-	cat, err := s.cfg.Categories.CreateCategory(r.Context(), *req.Name, description)
+	var cat channelstore.Category
+	if owned, ok := s.cfg.Categories.(ownedCategoryStore); ok {
+		cat, err = owned.CreateCategoryForOwner(r.Context(), actorAuth(r).UserID(), *req.Name, description)
+	} else {
+		if actorAuth(r).UserID() > 0 {
+			s.fail(w, http.StatusServiceUnavailable, CodeWorkerUnavail, "Category ownership storage is not configured.", requestID)
+			return
+		}
+		cat, err = s.cfg.Categories.CreateCategory(r.Context(), *req.Name, description)
+	}
 	if err != nil {
 		s.categoryWriteError(w, "create_category", err, requestID)
 		return
@@ -208,7 +237,7 @@ func (s *Server) createCategory(w http.ResponseWriter, r *http.Request, requestI
 		s.cfg.OnCreated(channelstore.KindCategory, cat.ID)
 	}
 	writeJSON(w, http.StatusCreated, envelope{
-		Data: map[string]any{"category": categoryViewOf(cat)},
+		Data: map[string]any{"category": categoryViewOf(cat, actorAuth(r))},
 		Meta: metaFor(requestID, s.cfg.Now()),
 	})
 }
@@ -227,19 +256,48 @@ func (s *Server) updateCategory(w http.ResponseWriter, r *http.Request, id int64
 		return
 	}
 
-	cat, err := s.cfg.Categories.UpdateCategory(r.Context(), id, *req.Name, *req.Description)
+	var cat channelstore.Category
+	authr := actorAuth(r)
+	if owned, ok := s.cfg.Categories.(ownedCategoryStore); ok {
+		if authr.UserID() > 0 && !authr.CanManageAllCategories() {
+			cat, err = owned.UpdateCategoryForOwner(r.Context(), authr.UserID(), id, *req.Name, *req.Description)
+		} else {
+			cat, err = s.cfg.Categories.UpdateCategory(r.Context(), id, *req.Name, *req.Description)
+		}
+	} else {
+		if authr.UserID() > 0 && !authr.CanManageAllCategories() {
+			s.categoryNotFound(w, requestID)
+			return
+		}
+		cat, err = s.cfg.Categories.UpdateCategory(r.Context(), id, *req.Name, *req.Description)
+	}
 	if err != nil {
 		s.categoryWriteError(w, "update_category", err, requestID)
 		return
 	}
 	writeJSON(w, http.StatusOK, envelope{
-		Data: map[string]any{"category": categoryViewOf(cat)},
+		Data: map[string]any{"category": categoryViewOf(cat, authr)},
 		Meta: metaFor(requestID, s.cfg.Now()),
 	})
 }
 
-func (s *Server) deleteCategory(w http.ResponseWriter, id int64, requestID string) {
-	if err := s.cfg.Categories.DeleteCategory(context.Background(), id); err != nil {
+func (s *Server) deleteCategory(w http.ResponseWriter, r *http.Request, id int64, requestID string) {
+	var err error
+	authr := actorAuth(r)
+	if owned, ok := s.cfg.Categories.(ownedCategoryStore); ok {
+		if authr.UserID() > 0 && !authr.CanManageAllCategories() {
+			err = owned.DeleteCategoryForOwner(r.Context(), authr.UserID(), id)
+		} else {
+			err = s.cfg.Categories.DeleteCategory(r.Context(), id)
+		}
+	} else {
+		if authr.UserID() > 0 && !authr.CanManageAllCategories() {
+			s.categoryNotFound(w, requestID)
+			return
+		}
+		err = s.cfg.Categories.DeleteCategory(r.Context(), id)
+	}
+	if err != nil {
 		if errors.Is(err, channelstore.ErrCategoryNotFound) {
 			s.categoryNotFound(w, requestID)
 			return
@@ -471,7 +529,7 @@ func (s *Server) visibleCategories(ctx context.Context, authr *channelstore.Auth
 		// A global view narrowed by explicit denies. There is no "every category
 		// but these" query, so the collection is read whole — it is small — and
 		// the denied rows are dropped from it below.
-		all, err = s.allCategories(ctx)
+		all, err = s.allCategories(ctx, authr)
 	} else {
 		// Without the global view the page is drawn from exactly the categories
 		// the caller may see.
@@ -500,15 +558,19 @@ func (s *Server) visibleCategories(ctx context.Context, authr *channelstore.Auth
 // allCategories reads the whole category collection in the listing order, for a
 // caller whose global view is narrowed by explicit denies. The first call only
 // counts, so an empty collection is one query.
-func (s *Server) allCategories(ctx context.Context) ([]channelstore.Category, error) {
-	_, total, err := s.cfg.Categories.ListCategories(ctx, channelstore.ListQuery{Page: 1, PerPage: 1})
+func (s *Server) listAllCategories(ctx context.Context, q channelstore.ListQuery) ([]channelstore.Category, int, error) {
+	return s.cfg.Categories.ListCategories(ctx, q)
+}
+
+func (s *Server) allCategories(ctx context.Context, authr *channelstore.Authorizer) ([]channelstore.Category, error) {
+	_, total, err := s.listAllCategories(ctx, channelstore.ListQuery{Page: 1, PerPage: 1})
 	if err != nil {
 		return nil, err
 	}
 	if total == 0 {
 		return []channelstore.Category{}, nil
 	}
-	all, _, err := s.cfg.Categories.ListCategories(ctx, channelstore.ListQuery{Page: 1, PerPage: total})
+	all, _, err := s.listAllCategories(ctx, channelstore.ListQuery{Page: 1, PerPage: total})
 	return all, err
 }
 
@@ -549,18 +611,46 @@ func idList(set map[int64]bool) []int64 {
 // caller is never told "forbidden" about a row that is not there. A category
 // that exists but may not be touched is 403, the same answer for every reason.
 func (s *Server) categoryAction(w http.ResponseWriter, r *http.Request, id int64, action channelstore.Action, requestID string) bool {
-	if _, found, err := s.cfg.Categories.GetCategory(r.Context(), id); err != nil {
+	category, found, err := s.getCategoryForActor(r.Context(), r, id)
+	if err != nil {
 		s.storeError(w, "get_category", err, requestID)
 		return false
-	} else if !found {
+	}
+	if !found {
 		s.categoryNotFound(w, requestID)
 		return false
 	}
-	if !visible(actorAuth(r), channelstore.KindCategory, action, id) {
+	authr := actorAuth(r)
+	// Writes also require view, and an explicit resource deny always wins.
+	// Check through the shared visibility rule before applying ownership or the
+	// manage-all override.
+	if !visible(authr, channelstore.KindCategory, channelstore.ActionView, id) {
 		s.forbidden(w, requestID)
 		return false
 	}
-	return true
+	if action == channelstore.ActionView {
+		return true
+	}
+	if authr.Service() ||
+		(authr.UserID() > 0 && category.OwnerUserID == authr.UserID()) ||
+		(authr.Global(channelstore.PermissionCategoriesView) && authr.CanManageAllCategories()) {
+		return true
+	}
+	s.forbidden(w, requestID)
+	return false
+}
+
+func (s *Server) getCategoryForActor(ctx context.Context, r *http.Request, id int64) (channelstore.Category, bool, error) {
+	authr := actorAuth(r)
+	if authr.UserID() > 0 {
+		if !authr.Global(channelstore.PermissionCategoriesView) {
+			if owned, ok := s.cfg.Categories.(ownedCategoryStore); ok {
+				return owned.GetCategoryForOwner(ctx, authr.UserID(), id)
+			}
+			return channelstore.Category{}, false, nil
+		}
+	}
+	return s.cfg.Categories.GetCategory(ctx, id)
 }
 
 // categoryMember serves /local/categories/{id}/{member}: the channels filed

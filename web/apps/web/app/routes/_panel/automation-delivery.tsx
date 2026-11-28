@@ -178,7 +178,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   return (
     <>
       <PageHeader title="جزئیات تحویل" />
-      <PageError error={error} />
+      <PageError error={error} title="جزئیات تحویل" />
     </>
   )
 }

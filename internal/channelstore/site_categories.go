@@ -2,6 +2,7 @@ package channelstore
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -32,6 +33,10 @@ func (s *Store) ReplaceSiteCategories(ctx context.Context, siteID int64, categor
 	if exists == 0 {
 		return ErrSiteNotFound
 	}
+	var siteOwner sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT owner_user_id FROM wordpress_sites WHERE id = ?`, siteID).Scan(&siteOwner); err != nil {
+		return fmt.Errorf("channelstore: file site %d: %w", siteID, err)
+	}
 
 	now := formatTime(s.now())
 	seen := map[int64]bool{}
@@ -41,6 +46,13 @@ func (s *Store) ReplaceSiteCategories(ctx context.Context, siteID int64, categor
 		}
 		if _, err := categoryIn(ctx, tx, categoryID); err != nil {
 			return err
+		}
+		var categoryOwner sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT owner_user_id FROM categories WHERE id = ?`, categoryID).Scan(&categoryOwner); err != nil {
+			return ErrCategoryNotFound
+		}
+		if siteOwner.Valid != categoryOwner.Valid || (siteOwner.Valid && siteOwner.Int64 != categoryOwner.Int64) {
+			return ErrCategoryNotFound
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO wordpress_site_categories (site_id, category_id, created_at)

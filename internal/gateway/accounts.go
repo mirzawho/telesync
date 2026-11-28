@@ -304,17 +304,19 @@ func (s *Server) requireChannelForAccount(ctx context.Context, w http.ResponseWr
 // connection state they need to act on it. It never carries a session, a phone
 // number in the clear, or any other secret.
 type accountView struct {
-	ID                string `json:"id"`
-	ServerKey         string `json:"server_key"`
-	NetworkType       string `json:"network_type"`
-	RemoteUserID      int64  `json:"remote_user_id,omitempty"`
-	RemoteUsername    string `json:"remote_username,omitempty"`
-	RemoteDisplayName string `json:"remote_display_name,omitempty"`
-	PhoneNumberMasked string `json:"phone_masked,omitempty"`
-	Status            string `json:"status"`
-	AuthorizedAt      any    `json:"authorized_at"`
-	LastConnectedAt   any    `json:"last_connected_at"`
-	LastErrorCode     string `json:"last_error_code,omitempty"`
+	ID                 string `json:"id"`
+	ServerKey          string `json:"server_key"`
+	NetworkType        string `json:"network_type"`
+	RemoteUserID       int64  `json:"remote_user_id,omitempty"`
+	RemoteUsername     string `json:"remote_username,omitempty"`
+	RemoteDisplayName  string `json:"remote_display_name,omitempty"`
+	PhoneNumberMasked  string `json:"phone_masked,omitempty"`
+	Status             string `json:"status"`
+	CreatedAt          any    `json:"created_at"`
+	AuthorizedAt       any    `json:"authorized_at"`
+	LastConnectedAt    any    `json:"last_connected_at"`
+	LastDisconnectedAt any    `json:"last_disconnected_at"`
+	LastErrorCode      string `json:"last_error_code,omitempty"`
 	// Channels is how many local channel registrations this account holds. It
 	// is a count, never the rows themselves.
 	Channels int `json:"channels"`
@@ -322,18 +324,20 @@ type accountView struct {
 
 func accountViewOf(a channelstore.Account, channels int) accountView {
 	return accountView{
-		ID:                a.ID,
-		ServerKey:         a.ServerKey,
-		NetworkType:       a.NetworkType,
-		RemoteUserID:      a.RemoteUserID,
-		RemoteUsername:    a.RemoteUsername,
-		RemoteDisplayName: a.RemoteDisplayName,
-		PhoneNumberMasked: a.PhoneNumberMasked,
-		Status:            a.Status,
-		AuthorizedAt:      formatTime(a.AuthorizedAt),
-		LastConnectedAt:   formatTime(a.LastConnectedAt),
-		LastErrorCode:     a.LastErrorCode,
-		Channels:          channels,
+		ID:                 a.ID,
+		ServerKey:          a.ServerKey,
+		NetworkType:        a.NetworkType,
+		RemoteUserID:       a.RemoteUserID,
+		RemoteUsername:     a.RemoteUsername,
+		RemoteDisplayName:  a.RemoteDisplayName,
+		PhoneNumberMasked:  a.PhoneNumberMasked,
+		Status:             a.Status,
+		CreatedAt:          formatTime(a.CreatedAt),
+		AuthorizedAt:       formatTime(a.AuthorizedAt),
+		LastConnectedAt:    formatTime(a.LastConnectedAt),
+		LastDisconnectedAt: formatTime(a.LastDisconnectedAt),
+		LastErrorCode:      a.LastErrorCode,
+		Channels:           channels,
 	}
 }
 

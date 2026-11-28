@@ -353,7 +353,7 @@ a new permission model opportunistically.
 ## 10. What exists technically (summary)
 
 The full detail is `.agents/memory/ARCHITECTURE.md`; the API contract is
-`docs/api/` (generated from source).
+`docs/openapi.yaml` and is served with Scalar at `/docs`.
 
 ```
 HTTP / panel → daemon (gateway + supervisor + SQLite + caches)
@@ -373,7 +373,7 @@ HTTP / panel → daemon (gateway + supervisor + SQLite + caches)
   data.
 - `internal/gateway` the public API (`/api/v1/...`), authentication, the one
   authorization rule; it also serves `/docs` and the panel (under `/admin`,
-  with the API at `/admin/api/v1`). A binary built without the panel answers
+  with the API at `/api/v1`). A binary built without the panel answers
   503.
 - `internal/channelstore` SQLite (migrations 1–15): `managed_channels`,
   `categories`, `channel_categories`, `users`, `user_permissions`,
@@ -397,8 +397,8 @@ HTTP / panel → daemon (gateway + supervisor + SQLite + caches)
 - `web/` the real panel (React Router 8, React 19, Vite 8, TypeScript 6,
   Tailwind 4, `@workspace/ui`, Base UI; Persian RTL), built by
   `web/scripts/build-panel.mjs` into `internal/panel/files` and embedded.
-- `cmd/docsgen`, `internal/docsgen`, `internal/apidocs`, `internal/docsite`
-  generate, check and embed `docs/api`.
+- `docs/openapi.yaml` is embedded by `docs/docs.go` and served with Scalar by
+  the Go gateway; no separate documentation generator or server is required.
 
 ### 10.1 The publish contract (IMPLEMENTED 2026-10-31, not live-verified)
 
@@ -421,8 +421,8 @@ destination-specific routes sharing one request shape
 Both are gated by `content.publish` (§10.2) and checked against `visible()`;
 the source message is never written to; the destination and posting capability
 are revalidated at publication time. Exact field names and the complete status
-list live in `docs/api/`, generated from the source — the contract, not this
-section. Adding the older envelope shape on top of these routes is an open
+list live in `docs/openapi.yaml` — the contract, not this section. Adding the
+older envelope shape on top of these routes is an open
 owner decision, not a missing implementation.
 
 ### 10.2 `content.publish`
@@ -486,7 +486,7 @@ These do not change with the publishing phase:
    whether the change is implementation, product intent, or design.
 2. Tests exist first and fail for the right reason; the suite, `gofmt`, `vet`
    and the build are clean.
-3. A route change moved together with `internal/apidocs` and `docs/api`
-   (`docsgen --check` green).
+3. A route change is reflected in `docs/openapi.yaml` and checked by the
+   OpenAPI contract tests.
 4. Status of the capability is updated here (§9) if it changed.
 5. Nothing above was weakened to make the change fit.

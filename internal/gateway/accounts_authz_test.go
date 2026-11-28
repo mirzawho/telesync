@@ -3,6 +3,7 @@ package gateway_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -181,13 +182,13 @@ func TestEachUserListsOnlyTheirOwnTelegramAccounts(t *testing.T) {
 	env := newAccountsEnv(t)
 	ctx := context.Background()
 
-	aRaw := env.wantOK(t, env.a.identity, http.MethodGet, "/api/v1/me/telegram-accounts", "")
+	aRaw := env.wantOK(t, env.a.identity, http.MethodGet, "/api/v1/telegram/accounts", "")
 	ids := accountIDsOf(t, aRaw)
 	if len(ids) != 1 || ids[0] != env.a.account.ID {
 		t.Fatalf("A's accounts = %v, want only %s", ids, env.a.account.ID)
 	}
 
-	bRaw := env.wantOK(t, env.b.identity, http.MethodGet, "/api/v1/me/telegram-accounts", "")
+	bRaw := env.wantOK(t, env.b.identity, http.MethodGet, "/api/v1/telegram/accounts", "")
 	if ids := accountIDsOf(t, bRaw); len(ids) != 1 || ids[0] != env.b.account.ID {
 		t.Fatalf("B's accounts = %v, want only %s", ids, env.b.account.ID)
 	}
@@ -205,7 +206,7 @@ func TestAccountListingUsesTheLiveRunnerStatus(t *testing.T) {
 	}
 	env.useConfig(cfg)
 
-	raw := env.wantOK(t, env.a.identity, http.MethodGet, "/api/v1/me/telegram-accounts", "")
+	raw := env.wantOK(t, env.a.identity, http.MethodGet, "/api/v1/telegram/accounts", "")
 	var response struct {
 		Data struct {
 			Accounts []struct {
@@ -229,15 +230,15 @@ func TestOneUserCannotReadAnotherUsersAccountByID(t *testing.T) {
 	// A guesses B's account id. The answer is not-found, never forbidden: a
 	// 403 would confirm the id exists and turn this route into an oracle.
 	env.wantCode(t, env.a.identity, http.MethodGet,
-		"/api/v1/me/telegram-accounts/"+env.b.account.ID, "", http.StatusNotFound, gateway.CodeNotFound)
+		"/api/v1/telegram/accounts/"+env.b.account.ID, "", http.StatusNotFound, gateway.CodeNotFound)
 }
 
 func TestOneUserCannotDisconnectOrDeleteAnotherUsersAccount(t *testing.T) {
 	env := newAccountsEnv(t)
 	for _, call := range []struct{ method, path string }{
-		{http.MethodPost, "/api/v1/me/telegram-accounts/" + env.b.account.ID + "/disconnect"},
-		{http.MethodPost, "/api/v1/me/telegram-accounts/" + env.b.account.ID + "/logout"},
-		{http.MethodDelete, "/api/v1/me/telegram-accounts/" + env.b.account.ID},
+		{http.MethodPost, "/api/v1/telegram/accounts/" + env.b.account.ID + "/disconnect"},
+		{http.MethodPost, "/api/v1/telegram/accounts/" + env.b.account.ID + "/logout"},
+		{http.MethodDelete, "/api/v1/telegram/accounts/" + env.b.account.ID},
 	} {
 		env.wantCode(t, env.a.identity, call.method, call.path, "", http.StatusNotFound, gateway.CodeNotFound)
 	}
@@ -255,12 +256,12 @@ func TestOneUserCannotCancelAnotherUsersLoginAttempt(t *testing.T) {
 	env := newAccountsEnv(t)
 	const foreign = "lga_00000000000000000000000000"
 	for _, call := range []struct{ method, path, payload string }{
-		{http.MethodGet, "/api/v1/me/telegram-accounts/login/" + foreign, ""},
-		{http.MethodPost, "/api/v1/me/telegram-accounts/login/" + foreign + "/code",
+		{http.MethodGet, "/api/v1/telegram/login-attempts/" + foreign, ""},
+		{http.MethodPost, "/api/v1/telegram/login-attempts/" + foreign + "/code",
 			body(map[string]any{"code": "12345"})},
-		{http.MethodPost, "/api/v1/me/telegram-accounts/login/" + foreign + "/password",
+		{http.MethodPost, "/api/v1/telegram/login-attempts/" + foreign + "/password",
 			body(map[string]any{"password": "secret"})},
-		{http.MethodPost, "/api/v1/me/telegram-accounts/login/" + foreign + "/cancel", ""},
+		{http.MethodDelete, "/api/v1/telegram/login-attempts/" + foreign, ""},
 	} {
 		// An attempt that does not exist for this owner is not found, exactly
 		// like one that belongs to someone else: no owner oracle.
@@ -424,10 +425,16 @@ func TestAccountScopedMessageRejectsSameOwnersOtherAccountRegistration(t *testin
 }
 
 type loginStartRecorder struct {
-	calls    int
-	owner    int64
-	req      accountauth.StartRequest
-	startErr error
+	calls         int
+	owner         int64
+	req           accountauth.StartRequest
+	startErr      error
+	attempt       accountauth.LoginAttempt
+	code          string
+	password      string
+	canceledID    string
+	stepOwner     int64
+	stepAttemptID string
 }
 
 type authorizedLoginRecorder struct {
@@ -454,18 +461,47 @@ func (f *loginStartRecorder) Start(_ context.Context, owner int64, req accountau
 	if f.startErr != nil {
 		return accountauth.LoginAttempt{}, f.startErr
 	}
-	return accountauth.LoginAttempt{ID: "lga_test", ServerKey: req.ServerKey, State: "created"}, nil
+	f.attempt = accountauth.LoginAttempt{
+		ID: "lga_test", AccountID: "acc_login_test", ServerKey: req.ServerKey,
+		NetworkType: req.NetworkType, Method: req.Method, State: accountauth.StateWaitingForCode,
+	}
+	return f.attempt, nil
 }
-func (*loginStartRecorder) Status(context.Context, int64, string) (accountauth.LoginAttempt, error) {
-	return accountauth.LoginAttempt{}, nil
+func (f *loginStartRecorder) Status(_ context.Context, owner int64, id string) (accountauth.LoginAttempt, error) {
+	f.stepOwner, f.stepAttemptID = owner, id
+	return f.attempt, nil
 }
-func (*loginStartRecorder) SubmitCode(context.Context, int64, string, string) (accountauth.LoginAttempt, error) {
-	return accountauth.LoginAttempt{}, nil
+func (f *loginStartRecorder) SubmitCode(_ context.Context, owner int64, id, code string) (accountauth.LoginAttempt, error) {
+	f.stepOwner, f.stepAttemptID, f.code = owner, id, code
+	f.attempt.State = accountauth.StateAuthorized
+	return f.attempt, nil
 }
-func (*loginStartRecorder) SubmitPassword(context.Context, int64, string, string) (accountauth.LoginAttempt, error) {
-	return accountauth.LoginAttempt{}, nil
+func (f *loginStartRecorder) SubmitPassword(_ context.Context, owner int64, id, password string) (accountauth.LoginAttempt, error) {
+	f.stepOwner, f.stepAttemptID, f.password = owner, id, password
+	f.attempt.State = accountauth.StateAuthorized
+	return f.attempt, nil
 }
-func (*loginStartRecorder) Cancel(context.Context, int64, string) error { return nil }
+func (f *loginStartRecorder) Cancel(_ context.Context, owner int64, id string) error {
+	f.stepOwner, f.canceledID = owner, id
+	return nil
+}
+
+func TestTelegramLoginIsUnavailableWhenSessionEncryptionIsNotConfigured(t *testing.T) {
+	env := newAccountsEnv(t)
+	cfg := env.handlerConfig()
+	cfg.Logins = nil
+	env.useConfig(cfg)
+
+	resp := env.send(t, env.a.identity.token, http.MethodPost,
+		"/api/v1/telegram/login-attempts",
+		`{"server_key":"official","method":"phone","phone_number":"redacted"}`)
+	body := readAll(t, resp)
+	if resp.StatusCode != http.StatusServiceUnavailable ||
+		!strings.Contains(body, `"code":"login_not_configured"`) {
+		t.Fatalf("login without session encryption = %d %s, want 503 login_not_configured",
+			resp.StatusCode, body)
+	}
+}
 
 func TestLoginStartDispatchesStartInsteadOfAttemptStatus(t *testing.T) {
 	env := newAccountsEnv(t)
@@ -476,7 +512,7 @@ func TestLoginStartDispatchesStartInsteadOfAttemptStatus(t *testing.T) {
 	env.useConfig(cfg)
 
 	resp := env.send(t, env.a.identity.token, http.MethodPost,
-		"/api/v1/me/telegram-accounts/login/start",
+		"/api/v1/telegram/login-attempts",
 		`{"server_key":"official","method":"phone","phone_number":"test-phone-redacted"}`)
 	raw := readAll(t, resp)
 	if resp.StatusCode != http.StatusCreated {
@@ -487,6 +523,57 @@ func TestLoginStartDispatchesStartInsteadOfAttemptStatus(t *testing.T) {
 		logins.req.Method != accountauth.MethodPhone || logins.req.Phone != "test-phone-redacted" {
 		t.Fatalf("login start calls=%d owner=%d req=%+v", logins.calls, logins.owner, logins.req)
 	}
+	if !strings.Contains(raw, `"account_id":"acc_login_test"`) {
+		t.Fatalf("login creation response omitted its resulting account_id: %s", raw)
+	}
+}
+
+func TestTelegramLoginAttemptReadCodePasswordAndDeleteRoutes(t *testing.T) {
+	env := newAccountsEnv(t)
+	logins := &loginStartRecorder{}
+	cfg := env.handlerConfig()
+	cfg.Logins = logins
+	cfg.Servers = []gateway.ServerInfo{{Key: "official", Type: "official", Enabled: true}}
+	env.useConfig(cfg)
+
+	created := env.wantOK(t, env.a.identity, http.MethodPost, "/api/v1/telegram/login-attempts",
+		`{"server_key":"official","method":"phone","phone_number":"test-phone-redacted"}`)
+	if !strings.Contains(created, `"id":"lga_test"`) ||
+		!strings.Contains(created, `"account_id":"acc_login_test"`) {
+		t.Fatalf("create response = %s", created)
+	}
+	attemptPath := "/api/v1/telegram/login-attempts/lga_test"
+	status := env.wantOK(t, env.a.identity, http.MethodGet, attemptPath, "")
+	if !strings.Contains(status, `"state":"waiting_for_code"`) ||
+		logins.stepOwner != env.a.user.ID || logins.stepAttemptID != "lga_test" {
+		t.Fatalf("status response=%s owner=%d attempt=%q", status, logins.stepOwner, logins.stepAttemptID)
+	}
+
+	code := "never-return-this-code"
+	codeResponse := env.wantOK(t, env.a.identity, http.MethodPost, attemptPath+"/code",
+		body(map[string]any{"code": code}))
+	if logins.code != code || logins.stepOwner != env.a.user.ID ||
+		logins.stepAttemptID != "lga_test" || !strings.Contains(codeResponse, `"state":"authorized"`) ||
+		!strings.Contains(codeResponse, `"account_id":"acc_login_test"`) {
+		t.Fatalf("code response=%s recorded_code=%q owner=%d attempt=%q",
+			codeResponse, logins.code, logins.stepOwner, logins.stepAttemptID)
+	}
+	if strings.Contains(codeResponse, code) {
+		t.Fatalf("verification code leaked in response: %s", codeResponse)
+	}
+
+	password := "never-return-this-password"
+	passwordResponse := env.wantOK(t, env.a.identity, http.MethodPost, attemptPath+"/password",
+		body(map[string]any{"password": password}))
+	if logins.password != password || strings.Contains(passwordResponse, password) {
+		t.Fatalf("password was not handled transiently: response=%s recorded=%q",
+			passwordResponse, logins.password)
+	}
+
+	env.wantOK(t, env.a.identity, http.MethodDelete, attemptPath, "")
+	if logins.canceledID != "lga_test" || logins.stepOwner != env.a.user.ID {
+		t.Fatalf("cancel owner=%d id=%q", logins.stepOwner, logins.canceledID)
+	}
 }
 
 func TestLoginStartAcceptsExactPhoneNumberPayloadWithBrowserHeaders(t *testing.T) {
@@ -495,11 +582,11 @@ func TestLoginStartAcceptsExactPhoneNumberPayloadWithBrowserHeaders(t *testing.T
 	cfg := env.handlerConfig()
 	cfg.Logins = logins
 	cfg.Servers = []gateway.ServerInfo{{Key: "cat", Type: "custom", Enabled: true}}
-	cfg.BasePath = "/admin"
+	cfg.AdminBasePath = "/admin"
 	env.useConfig(cfg)
 
 	req := httptest.NewRequest(http.MethodPost,
-		"/admin/api/v1/me/telegram-accounts/login/start",
+		"/api/v1/telegram/login-attempts",
 		strings.NewReader(`{"server_key":"cat","method":"phone","phone_number":"test-phone-redacted"}`))
 	req.Header.Set("Authorization", "Bearer "+env.a.identity.token)
 	req.Header.Set("Content-Type", "application/json")
@@ -633,7 +720,7 @@ func TestLoginStartStrictlyDecodesOneJSONObject(t *testing.T) {
 			env.useConfig(cfg)
 
 			resp := env.sendBody(t, env.a.identity.token, http.MethodPost,
-				"/api/v1/me/telegram-accounts/login/start", "application/json", tt.body)
+				"/api/v1/telegram/login-attempts", "application/json", tt.body)
 			raw := readAll(t, resp)
 			if resp.StatusCode != tt.wantStatus {
 				t.Fatalf("login/start status=%d body=%s, want %d", resp.StatusCode, raw, tt.wantStatus)
@@ -658,7 +745,7 @@ func TestLoginStartRejectsUnsupportedMethodAfterJSONDecode(t *testing.T) {
 	env.useConfig(cfg)
 
 	resp := env.send(t, env.a.identity.token, http.MethodPost,
-		"/api/v1/me/telegram-accounts/login/start",
+		"/api/v1/telegram/login-attempts",
 		`{"server_key":"cat","method":"sms","phone_number":"test-phone-redacted"}`)
 	raw := readAll(t, resp)
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, `"code":"unsupported_login_method"`) {
@@ -688,7 +775,7 @@ func TestAuthorizedLoginStartsTheAccountRunner(t *testing.T) {
 	env.useConfig(cfg)
 
 	raw := env.wantOK(t, env.a.identity, http.MethodPost,
-		"/api/v1/me/telegram-accounts/login/lga_authorized/code",
+		"/api/v1/telegram/login-attempts/lga_authorized/code",
 		body(map[string]any{"code": "12345"}))
 	if called != 1 || gotOwner != env.a.user.ID || gotAttempt.AccountID != env.a.account.ID ||
 		!strings.Contains(raw, `"state":"authorized"`) {
@@ -712,8 +799,8 @@ func TestAccountLifecycleStopsRunnerBeforeLogoutAndClearsSession(t *testing.T) {
 		if owner != env.a.user.ID || account.ID != env.a.account.ID {
 			t.Errorf("ClearAccountSession(owner=%d, account=%+v)", owner, account)
 		}
-		if account.Status != channelstore.AccountStatusAuthenticationRequired {
-			t.Errorf("session cleanup saw status %q, want logout to be persisted first", account.Status)
+		if account.Status != channelstore.AccountStatusRemoved {
+			t.Errorf("session cleanup saw status %q, want retired account status", account.Status)
 		}
 		calls = append(calls, "clear")
 		return nil
@@ -721,12 +808,123 @@ func TestAccountLifecycleStopsRunnerBeforeLogoutAndClearsSession(t *testing.T) {
 	env.useConfig(cfg)
 
 	raw := env.wantOK(t, env.a.identity, http.MethodPost,
-		"/api/v1/me/telegram-accounts/"+env.a.account.ID+"/logout", "")
-	if !strings.Contains(raw, `"status":"authentication_required"`) {
+		"/api/v1/telegram/accounts/"+env.a.account.ID+"/logout", "")
+	if !strings.Contains(raw, `"deleted":true`) {
 		t.Fatalf("logout response = %s", raw)
 	}
 	if strings.Join(calls, ",") != "stop,clear" {
 		t.Fatalf("lifecycle calls = %v, want stop then clear", calls)
+	}
+}
+
+func TestAccountActionsKeepDisconnectAndRetirementSemanticsDistinct(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		method      string
+		suffix      string
+		wantStatus  string
+		wantCleared bool
+		deleted     bool
+		deleteRoute bool
+	}{
+		{
+			name:   "disconnect preserves session",
+			method: http.MethodPost, suffix: "/disconnect",
+			wantStatus: channelstore.AccountStatusDisconnected,
+		},
+		{
+			name:   "logout retires and clears local session",
+			method: http.MethodPost, suffix: "/logout",
+			wantStatus:  channelstore.AccountStatusRemoved,
+			wantCleared: true,
+			deleted:     true,
+		},
+		{
+			name:        "delete retires and clears local session",
+			method:      http.MethodDelete,
+			wantStatus:  channelstore.AccountStatusRemoved,
+			wantCleared: true,
+			deleted:     true,
+			deleteRoute: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newAccountsEnv(t)
+			var calls []string
+			var clearedStatus string
+			cfg := env.handlerConfig()
+			cfg.StopAccount = func(_ context.Context, owner int64, id string) error {
+				if owner != env.a.user.ID || id != env.a.account.ID {
+					t.Errorf("StopAccount(owner=%d, id=%q)", owner, id)
+				}
+				calls = append(calls, "stop")
+				return nil
+			}
+			cfg.ClearAccountSession = func(_ context.Context, owner int64, account channelstore.Account) error {
+				if owner != env.a.user.ID || account.ID != env.a.account.ID {
+					t.Errorf("ClearAccountSession(owner=%d, account=%+v)", owner, account)
+				}
+				clearedStatus = account.Status
+				calls = append(calls, "clear")
+				return nil
+			}
+			env.useConfig(cfg)
+
+			path := "/api/v1/telegram/accounts/" + env.a.account.ID + tt.suffix
+			if tt.deleteRoute {
+				path = "/api/v1/telegram/accounts/" + env.a.account.ID
+			}
+			raw := env.wantOK(t, env.a.identity, tt.method, path, "")
+			if tt.deleted && !strings.Contains(raw, `"deleted":true`) {
+				t.Fatalf("delete response = %s", raw)
+			}
+			if got := strings.Join(calls, ","); tt.wantCleared && got != "stop,clear" {
+				t.Fatalf("lifecycle calls = %v, want stop,clear", calls)
+			} else if !tt.wantCleared && got != "stop" {
+				t.Fatalf("lifecycle calls = %v, want stop only", calls)
+			}
+			if tt.wantCleared && clearedStatus != tt.wantStatus {
+				t.Fatalf("session cleared with status %q, want %q", clearedStatus, tt.wantStatus)
+			}
+
+			if tt.deleted {
+				if _, err := env.store.ByID(context.Background(), env.a.user.ID, env.a.account.ID); !errors.Is(err, channelstore.ErrAccountNotFound) {
+					t.Fatalf("retired account lookup error = %v, want not found", err)
+				}
+				return
+			}
+			account, err := env.store.ByID(context.Background(), env.a.user.ID, env.a.account.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if account.Status != tt.wantStatus {
+				t.Fatalf("persisted status = %q, want %q", account.Status, tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestLogoutRetiresOnlySelectedAccountAndLeavesOtherAccountsAvailable(t *testing.T) {
+	env := newAccountsEnv(t)
+	other := env.ownAccount(t, "alice-secondary", env.a.identity)
+	raw := env.wantOK(t, env.a.identity, http.MethodPost,
+		"/api/v1/telegram/accounts/"+env.a.account.ID+"/logout", "")
+	if !strings.Contains(raw, `"deleted":true`) {
+		t.Fatalf("logout response = %s, want the account removed from the active list", raw)
+	}
+	if _, err := env.store.ByID(context.Background(), env.a.user.ID, env.a.account.ID); !errors.Is(err, channelstore.ErrAccountNotFound) {
+		t.Fatalf("logged-out account lookup error = %v, want not found", err)
+	}
+	if _, err := env.store.ByID(context.Background(), env.a.user.ID, other.account.ID); err != nil {
+		t.Fatalf("the same user's other account was affected by logout: %v", err)
+	}
+	channels, err := env.store.ListChannelsForAccount(context.Background(), env.a.account.ID)
+	if err != nil || len(channels) != 1 {
+		t.Fatalf("retiring the account removed its managed channel history: channels=%v err=%v", channels, err)
+	}
+	list := env.wantOK(t, env.a.identity, http.MethodGet, "/api/v1/telegram/accounts", "")
+	if ids := accountIDsOf(t, list); len(ids) != 1 || ids[0] != other.account.ID {
+		t.Fatalf("accounts after logout = %v, want only %s", ids, other.account.ID)
 	}
 }
 
@@ -744,7 +942,7 @@ func TestGuessedAccountIDsAreNotFoundAndDoNotLeakExistence(t *testing.T) {
 		"legacy_official",
 	}
 	for _, id := range candidates {
-		got := env.statusOf(t, env.a.identity, http.MethodGet, "/api/v1/me/telegram-accounts/"+id, "")
+		got := env.statusOf(t, env.a.identity, http.MethodGet, "/api/v1/telegram/accounts/"+id, "")
 		want := http.StatusNotFound
 		if id == env.a.account.ID {
 			want = http.StatusOK
@@ -763,6 +961,20 @@ func (e *accountsEnv) statusOf(t *testing.T, who identity, method, path, payload
 }
 
 // --- legacy keyed routes ---------------------------------------------------
+
+func TestLegacyKeyedTelegramRoutesAreNotRegistered(t *testing.T) {
+	env := newAccountsEnv(t)
+	for _, path := range []string{
+		"/api/v1/telegram/official/channels",
+		"/api/v1/telegram/official/profile",
+		"/api/v1/telegram/official/channels/5001/messages",
+	} {
+		t.Run(path, func(t *testing.T) {
+			env.wantCode(t, env.b.identity, http.MethodGet, path, "",
+				http.StatusNotFound, gateway.CodeNotFound)
+		})
+	}
+}
 
 func TestLegacyRouteResolvesToTheCallersOwnAccount(t *testing.T) {
 	env := newAccountsEnv(t)
@@ -803,10 +1015,10 @@ func TestAccountScopedChannelListIsRegisteredOnMountedAdminMux(t *testing.T) {
 		Page: rpc.PageInfo{Page: 1, PerPage: 100, Total: 2},
 	}
 
-	// Exercise the registered gateway handler and its /admin mount, not a
-	// direct handler call. This is the URL used by the publish dialog.
+	// Exercise the registered gateway handler with its panel mounted at /admin;
+	// the dialog's API request remains at the origin root.
 	env.handler = gateway.New(gateway.Config{
-		BasePath:        "/admin",
+		AdminBasePath:   "/admin",
 		Users:           env.store,
 		Tokens:          env.tokens,
 		Operator:        operatorToken,
@@ -822,7 +1034,7 @@ func TestAccountScopedChannelListIsRegisteredOnMountedAdminMux(t *testing.T) {
 	server := httptest.NewServer(env.handler)
 	defer server.Close()
 	request, err := http.NewRequest(http.MethodGet,
-		server.URL+"/admin/api/v1/telegram/accounts/"+env.b.account.ID+
+		server.URL+"/api/v1/telegram/accounts/"+env.b.account.ID+
 			"/channels?page=1&per_page=100&capability=send", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -830,10 +1042,10 @@ func TestAccountScopedChannelListIsRegisteredOnMountedAdminMux(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+env.b.token)
 	resp, err := server.Client().Do(request)
 	if err != nil {
-		t.Fatalf("GET mounted account channel list: %v", err)
+		t.Fatalf("GET root account channel list: %v", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("mounted account channel list status = %d; want 200, body=%s",
+		t.Fatalf("root account channel list status = %d; want 200, body=%s",
 			resp.StatusCode, readAll(t, resp))
 	}
 	var got struct {
@@ -1142,7 +1354,7 @@ func TestQuarantinedAccountsAreNotEligibleAndNotListed(t *testing.T) {
 		t.Fatalf("Upsert: %v", err)
 	}
 	for _, who := range []identity{env.a.identity, env.b.identity} {
-		raw := env.wantOK(t, who, http.MethodGet, "/api/v1/me/telegram-accounts", "")
+		raw := env.wantOK(t, who, http.MethodGet, "/api/v1/telegram/accounts", "")
 		for _, id := range accountIDsOf(t, raw) {
 			if strings.HasPrefix(id, "legacy_") {
 				t.Fatalf("a quarantined account %s was listed to a user", id)
@@ -1150,7 +1362,7 @@ func TestQuarantinedAccountsAreNotEligibleAndNotListed(t *testing.T) {
 		}
 	}
 	env.wantCode(t, env.a.identity, http.MethodGet,
-		"/api/v1/me/telegram-accounts/legacy_official", "", http.StatusNotFound, gateway.CodeNotFound)
+		"/api/v1/telegram/accounts/legacy_official", "", http.StatusNotFound, gateway.CodeNotFound)
 }
 
 // --- shared access-assignment ----------------------------------------------
@@ -1160,7 +1372,7 @@ func TestSharedServerAccessAssignmentNoLongerGrantsATelegramAccount(t *testing.T
 	// The retired mechanism used to answer "which application user may use
 	// which shared Telegram connection". Whatever remains of it, it must not
 	// hand A a session: A reaches no Telegram account but their own.
-	raw := env.wantOK(t, env.a.identity, http.MethodGet, "/api/v1/me/telegram-accounts", "")
+	raw := env.wantOK(t, env.a.identity, http.MethodGet, "/api/v1/telegram/accounts", "")
 	ids := accountIDsOf(t, raw)
 	if len(ids) != 1 || ids[0] != env.a.account.ID {
 		t.Fatalf("A's accounts = %v, want only their own", ids)
@@ -1173,7 +1385,7 @@ func TestOperatorTokenHoldsNoPrivateTelegramAccount(t *testing.T) {
 	env := newAccountsEnv(t)
 	// The operator is a credential, not a user. It must not become the owner
 	// of anyone's account or see their session-backed resources.
-	resp := env.send(t, operatorToken, http.MethodGet, "/api/v1/me/telegram-accounts", "")
+	resp := env.send(t, operatorToken, http.MethodGet, "/api/v1/telegram/accounts", "")
 	raw := readAll(t, resp)
 	if resp.StatusCode == http.StatusOK && strings.Contains(raw, env.b.account.ID) {
 		t.Fatalf("the operator token listed another user's account: %s", raw)

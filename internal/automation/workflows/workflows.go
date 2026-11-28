@@ -39,7 +39,7 @@ type WorkflowStore interface {
 // TermVerifier confirms that a WordPress destination's taxonomy selection
 // belongs to the site it publishes to. *publishing.Service implements it.
 type TermVerifier interface {
-	VerifyTerms(ctx context.Context, siteID int64, taxonomy string, termIDs []int) error
+	VerifyTerms(ctx context.Context, ownerUserID, siteID int64, taxonomy string, termIDs []int) error
 }
 
 // Service is the workflow configuration and run history the gateway calls.
@@ -87,7 +87,7 @@ func (s *Service) CreateWorkflow(ctx context.Context, in automation.WorkflowInpu
 	if s.Store == nil {
 		return automation.Workflow{}, fmt.Errorf("%w: workflow storage is not configured", automation.ErrNotFound)
 	}
-	if err := s.verifyDestinations(ctx, in.Destinations); err != nil {
+	if err := s.verifyDestinations(ctx, in.CreatedBy, in.Destinations); err != nil {
 		return automation.Workflow{}, err
 	}
 	return s.Store.CreateWorkflow(ctx, in)
@@ -98,7 +98,7 @@ func (s *Service) UpdateWorkflow(ctx context.Context, id int64, in automation.Wo
 	if s.Store == nil {
 		return automation.Workflow{}, false, fmt.Errorf("%w: workflow storage is not configured", automation.ErrNotFound)
 	}
-	if err := s.verifyDestinations(ctx, in.Destinations); err != nil {
+	if err := s.verifyDestinations(ctx, in.CreatedBy, in.Destinations); err != nil {
 		return automation.Workflow{}, false, err
 	}
 	return s.Store.UpdateWorkflow(ctx, id, in)
@@ -134,7 +134,7 @@ func (s *Service) GetRun(ctx context.Context, workflowID, runID int64) (automati
 // They are checked against the site itself: a term that is not there is
 // refused here, so a workflow can never publish into a taxonomy selection that
 // has been deleted or that was never the site's.
-func (s *Service) verifyDestinations(ctx context.Context, dests []automation.WorkflowDestination) error {
+func (s *Service) verifyDestinations(ctx context.Context, ownerUserID int64, dests []automation.WorkflowDestination) error {
 	for _, dest := range dests {
 		if dest.DestinationType != string(automation.DestinationWordPress) {
 			continue
@@ -150,10 +150,10 @@ func (s *Service) verifyDestinations(ctx context.Context, dests []automation.Wor
 			return fmt.Errorf("%w: this deployment cannot confirm a WordPress term id, "+
 				"so a destination may not name one", automation.ErrInvalid)
 		}
-		if err := s.Terms.VerifyTerms(ctx, dest.SiteID, publishing.TaxonomyCategories, categories); err != nil {
+		if err := s.Terms.VerifyTerms(ctx, ownerUserID, dest.SiteID, publishing.TaxonomyCategories, categories); err != nil {
 			return configError(err)
 		}
-		if err := s.Terms.VerifyTerms(ctx, dest.SiteID, publishing.TaxonomyTags, tags); err != nil {
+		if err := s.Terms.VerifyTerms(ctx, ownerUserID, dest.SiteID, publishing.TaxonomyTags, tags); err != nil {
 			return configError(err)
 		}
 	}

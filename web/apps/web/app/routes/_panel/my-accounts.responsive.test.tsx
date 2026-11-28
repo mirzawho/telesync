@@ -26,21 +26,20 @@ test("My Accounts keeps its subtitle and places add at physical left in RTL", ()
   assert.match(button, /ms-auto/)
 })
 
-test("logout and removal use separate confirmations; reversible disconnect does not", () => {
+test("logout is the only account-removal confirmation; disconnect stays separate", () => {
   assert.deepEqual(confirmationForAccountAction("disconnect", ACCOUNT), null)
   assert.deepEqual(confirmationForAccountAction("logout", ACCOUNT), {
     kind: "logout",
     account: ACCOUNT,
   })
-  assert.deepEqual(confirmationForAccountAction("remove", ACCOUNT), {
-    kind: "remove",
-    account: ACCOUNT,
-  })
-
-  assert.notEqual(
-    ACCOUNT_CONFIRMATIONS.logout.description,
-    ACCOUNT_CONFIRMATIONS.remove.description
+  assert.equal(confirmationForAccountAction("remove", ACCOUNT), null)
+  assert.equal(
+    ACCOUNT_CONFIRMATIONS.logout.title,
+    "خروج از حساب کاربری"
   )
-  assert.match(ACCOUNT_CONFIRMATIONS.logout.description, /باقی می‌مانند/)
-  assert.match(ACCOUNT_CONFIRMATIONS.remove.description, /قابل بازگشت نیست/)
+  assert.equal(
+    ACCOUNT_CONFIRMATIONS.logout.description,
+    "آیا مطمئن هستید که می‌خواهید از این حساب تلگرام خارج شوید؟ با انجام این کار، حساب از تلسینک حذف می‌شود و برای استفاده مجدد باید دوباره وارد آن شوید."
+  )
+  assert.equal(ACCOUNT_CONFIRMATIONS.logout.confirmLabel, "خروج از حساب")
 })

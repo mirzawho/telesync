@@ -6,7 +6,8 @@ HTTP API (a **webhook**), and it can be published to other Telegram channels or
 registered WordPress sites (a **workflow**). Both are configured once and then
 run on their own.
 
-The API reference is in [`docs/api`](api/README.md); this page is about how the
+The API reference is [`docs/openapi.yaml`](openapi.yaml), served with Scalar at
+`/docs`; this page is about how the
 system works and what to do when it does not.
 
 ## The shape of it
@@ -171,7 +172,7 @@ binary in the JSON. The payload carries type, filename, MIME type, size and an
 address for the existing media endpoint.
 
 The address comes in two forms. `path` is always present and is the endpoint's
-path from the root, for example `/admin/api/v1/telegram/…/media` — prefix the
+path from the root, for example `/api/v1/telegram/…/media` — prefix the
 origin you already know this installation by. `url` is the same address made
 absolute, and appears **only** when `api.public_base_url` is set. It is never
 invented: a payload either names a real absolute address or gives you the path

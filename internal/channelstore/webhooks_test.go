@@ -305,6 +305,104 @@ func TestWebhookSourcesAreReplacedListedAndCascaded(t *testing.T) {
 	}
 }
 
+func TestWebhookUpdateMovesAccountWithItsSourceRegistration(t *testing.T) {
+	ctx := context.Background()
+	store := open(t)
+	user := createUser(t, store, "move-webhook-account")
+	accountA := ownerAccount(t, store, user.ID, "client-a", channelstore.NetworkTelegram, 101)
+	accountB := ownerAccount(t, store, user.ID, "client-b", channelstore.NetworkTelegram, 102)
+	sourceA := ownedSourceChannel(t, store, accountA, "client-a", 301)
+	sourceB := ownedSourceChannel(t, store, accountB, "client-b", 302)
+
+	rec := webhook("move feed", "https://receiver.example.com/hook")
+	rec.AccountID = accountA
+	rec.SourceChannelIDs = []int64{sourceA}
+	created, err := store.CreateWebhook(ctx, user.ID, rec, sealedSecret(t, "whsec_move"))
+	if err != nil {
+		t.Fatalf("CreateWebhook: %v", err)
+	}
+
+	omitted := created
+	omitted.AccountID = ""
+	omitted.Name = "omitted account keeps binding"
+	saved, found, err := store.UpdateWebhook(ctx, omitted, nil)
+	if err != nil || !found {
+		t.Fatalf("UpdateWebhook without account: found=%v err=%v", found, err)
+	}
+	if saved.AccountID != accountA {
+		t.Fatalf("omitted account changed binding to %q, want %q", saved.AccountID, accountA)
+	}
+
+	moved := saved
+	moved.AccountID = accountB
+	moved.SourceChannelIDs = []int64{sourceB}
+	saved, found, err = store.UpdateWebhook(ctx, moved, nil)
+	if err != nil || !found {
+		t.Fatalf("UpdateWebhook: found=%v err=%v", found, err)
+	}
+	if saved.AccountID != accountB || saved.OwnerUserID != user.ID {
+		t.Fatalf("updated binding = account %q / owner %d, want %q / %d",
+			saved.AccountID, saved.OwnerUserID, accountB, user.ID)
+	}
+	if len(saved.SourceChannelIDs) != 1 || saved.SourceChannelIDs[0] != sourceB {
+		t.Fatalf("updated source channels = %v, want [%d]", saved.SourceChannelIDs, sourceB)
+	}
+	if ids, err := store.WebhookIDsForChannel(ctx, sourceA); err != nil || len(ids) != 0 {
+		t.Fatalf("old-account subscriptions = %v, err=%v", ids, err)
+	}
+	if ids, err := store.WebhookIDsForChannel(ctx, sourceB); err != nil || len(ids) != 1 || ids[0] != created.ID {
+		t.Fatalf("new-account subscriptions = %v, err=%v", ids, err)
+	}
+
+	invalid := saved
+	invalid.SourceChannelIDs = []int64{sourceA}
+	if _, _, err := store.UpdateWebhook(ctx, invalid, nil); !errors.Is(err, channelstore.ErrInvalidWebhook) {
+		t.Fatalf("cross-account source update err = %v, want ErrInvalidWebhook", err)
+	}
+	stillSaved, found, err := store.GetWebhook(ctx, created.ID)
+	if err != nil || !found || stillSaved.AccountID != accountB ||
+		len(stillSaved.SourceChannelIDs) != 1 || stillSaved.SourceChannelIDs[0] != sourceB {
+		t.Fatalf("failed update changed binding: record=%+v found=%v err=%v", stillSaved, found, err)
+	}
+
+	other := createUser(t, store, "other-webhook-owner")
+	foreignAccount := ownerAccount(t, store, other.ID, "client-c", channelstore.NetworkTelegram, 103)
+	foreignSource := ownedSourceChannel(t, store, foreignAccount, "client-c", 303)
+	foreign := stillSaved
+	foreign.AccountID = foreignAccount
+	foreign.SourceChannelIDs = []int64{foreignSource}
+	if _, _, err := store.UpdateWebhook(ctx, foreign, nil); !errors.Is(err, channelstore.ErrInvalidWebhook) {
+		t.Fatalf("cross-owner account update err = %v, want ErrInvalidWebhook", err)
+	}
+	stillSaved, found, err = store.GetWebhook(ctx, created.ID)
+	if err != nil || !found || stillSaved.AccountID != accountB {
+		t.Fatalf("cross-owner update changed binding: record=%+v found=%v err=%v", stillSaved, found, err)
+	}
+}
+
+func TestLegacyUnboundWebhookStaysUnboundWhenAccountIsOmitted(t *testing.T) {
+	ctx := context.Background()
+	store := open(t)
+	user := createUser(t, store, "legacy-unbound-webhook")
+	source := sourceChannel(t, store, "legacy-client", 501)
+
+	rec := webhook("legacy feed", "https://receiver.example.com/hook")
+	rec.SourceChannelIDs = []int64{source}
+	created, err := store.CreateWebhook(ctx, user.ID, rec, sealedSecret(t, "whsec_legacy"))
+	if err != nil {
+		t.Fatalf("CreateWebhook legacy record: %v", err)
+	}
+
+	created.Name = "legacy remains unbound"
+	updated, found, err := store.UpdateWebhook(ctx, created, nil)
+	if err != nil || !found {
+		t.Fatalf("UpdateWebhook: found=%v err=%v", found, err)
+	}
+	if updated.AccountID != "" {
+		t.Fatalf("omitted account auto-bound legacy webhook to %q", updated.AccountID)
+	}
+}
+
 func TestWebhookListFiltersAndSummarizes(t *testing.T) {
 	ctx := context.Background()
 	store := open(t)

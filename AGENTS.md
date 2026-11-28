@@ -72,9 +72,9 @@ an instruction that names it.
   deny wins, and writes require view.
 - Reads do not write, mark messages read, or publish. Telegram/WordPress and
   SQLite are not one transaction; report `partial_failure` honestly.
-- Route/contract changes require the docs generator and `internal/apidocs` check;
-  load `.agents/skills/api-documentation/SKILL.md`. Never hand-edit generated
-  pages. Schema changes require a new migration, never edits to an applied one.
+- Route/contract changes require updating `docs/openapi.yaml` and its contract
+  tests; load `.agents/skills/api-documentation/SKILL.md`. Schema changes
+  require a new migration, never edits to an applied one.
 - Keep WordPress HTTPS/public-host/resolve-once/no-redirect/no-proxy guards and
   backend-only AES-GCM credentials. Do not hardcode client names or keys.
 
@@ -87,15 +87,17 @@ proposal and unknown; claims distinguish tests/build, handshake, authorization
 and live verification. A sandbox skip is not a pass.
 
 Useful checks (run the smallest relevant set): `gofmt -l .`, `go vet ./...`,
-`go test ./...`, `go build ./...`, docsgen `--check`, apidocs tests, and
-`npm run typecheck` in `web/`.
+`go test ./...`, `go build ./...`, OpenAPI contract tests, and `npm run
+typecheck` in `web/`.
 
 ## Load on demand
 
+Admin-panel UI: load `.agents/skills/telesync-admin-ui/SKILL.md`.
 Product/status: `PROJECT_BRIEF.md`; current state: `.agents/memory/STATE.md`;
 architecture: `.agents/memory/ARCHITECTURE.md`; decisions:
 `.agents/memory/DECISIONS.md`; gotd facts: `.agents/memory/GOTD_NOTES.md`;
-API: `docs/api/README.md`; routing and gotd workflows are in their skills.
+API: `docs/openapi.yaml` (served with Scalar at `/docs`); routing and gotd
+workflows are in their skills.
 
 Before stopping, update `STATE.md` with changed/verified/unverified facts and
 append `LOG.md`; record new decisions or gotd facts in their topic files and

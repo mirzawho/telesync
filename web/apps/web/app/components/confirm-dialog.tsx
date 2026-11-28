@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@workspace/ui/components/dialog"
+import { isConnectionFailureMessage } from "@/lib/api"
 
 // ConfirmDialog asks before a destructive action and reports the action's own
 // error inside the dialog, so a refusal ("still referenced") is visible next to
@@ -41,7 +42,7 @@ export function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        {error && (
+        {error && !isConnectionFailureMessage(error) && (
           <p
             role="alert"
             className="bg-destructive/10 text-destructive rounded-lg px-3 py-2 text-sm"

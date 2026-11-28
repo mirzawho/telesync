@@ -7,20 +7,14 @@ import {
   AutomationFormLayout,
 } from "@/components/automation/form-shell"
 import {
-  SERVER_REQUIRED,
+  ACCOUNT_REQUIRED,
   SOURCES_REQUIRED,
-  SourceServerField,
   channelsForAccount,
-  serverKeyFor,
-  sourceItems,
   sourceItemsForAccount,
-  reachableIds,
   type SourceChannel,
 } from "@/components/automation/source-selection"
-import {
-  AccountCombobox,
-  AccountPausedNotice,
-} from "@/components/accounts/account-combobox"
+import { AccountPausedNotice } from "@/components/accounts/account-combobox"
+import { TelegramAccountSelector } from "@/components/accounts/telegram-account-selector"
 import {
   Accordion,
   AccordionContent,
@@ -32,6 +26,7 @@ import {
   type ComboOption,
 } from "@/components/automation/option-combobox"
 import { SecretField } from "@/components/automation/secret-field"
+import { SettingsSection } from "@/components/automation/settings-layout"
 import { LoadingState } from "@/components/states"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -119,7 +114,10 @@ const validAttempts = (value: number) =>
 // is about to refuse.
 function literalHost(raw: string): string {
   const authority =
-    raw.trim().replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "").split(/[/?#]/)[0] ?? ""
+    raw
+      .trim()
+      .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "")
+      .split(/[/?#]/)[0] ?? ""
   const withoutUser = authority.slice(authority.lastIndexOf("@") + 1)
   return withoutUser
     .replace(/:\d+$/, "")
@@ -267,7 +265,6 @@ export function WebhookForm({
   seed,
   channels,
   accounts = [],
-  servers = [],
   localhostAllowed = false,
   channelsLoading = false,
   channelsError = null,
@@ -293,10 +290,11 @@ export function WebhookForm({
   // accounts is the reader's own, and nothing else: a webhook is bound to one
   // of them and cannot be offered any it does not own.
   accounts?: TelegramAccount[]
+  /** @deprecated Source channels are selected from their chosen account. */
+  servers?: TelegramServer[]
   // The Telegram connections a source channel belongs to. The connection is
   // chosen first and the channel list follows from it: it is a view over the
   // managed channel's own `client_key`, never a new field on the record.
-  servers?: TelegramServer[]
   // Whether the deployment offers the loopback exception at all. With it off
   // the switch is disabled and a localhost address is refused by this form,
   // and the server refuses it too.
@@ -328,23 +326,6 @@ export function WebhookForm({
   // webhook's, so the field only accepts a localhost address when both are on.
   const loopbackAllowed = localhostAllowed && draft.allowLocalhost
 
-  // Which connection the source picker is showing. Until the operator chooses
-  // one it is the connection the saved channels belong to, so an edit opens on
-  // the list its record was built from and a create opens on none. Nothing here
-  // rewrites the selection while the channel list is still arriving.
-  const [chosenServer, setChosenServer] = React.useState<string | undefined>()
-  const sourceServer =
-    chosenServer ?? serverKeyFor(channels, draft.sourceChannelIds)
-  const changeSourceServer = (key: string | undefined) => {
-    setChosenServer(key)
-    // A channel this connection cannot reach is not a channel this webhook can
-    // be sourced from, so it leaves with the connection rather than being
-    // posted as a source that cannot deliver.
-    patch({
-      sourceChannelIds: reachableIds(channels, draft.sourceChannelIds, key),
-    })
-  }
-
   // Which account this webhook observes under. Until the operator chooses one
   // it is the account the saved channels belong to, so an edit opens on its own
   // record and a create opens on none.
@@ -366,12 +347,10 @@ export function WebhookForm({
       ),
     })
   }
-  // The source list is the chosen account's own inventory. With no account
-  // chosen it falls back to the connection filter, so a legacy record still
-  // opens on something rather than on nothing.
+  // Source choices always come from the selected account's managed inventory.
   const sourceOptions = accountID
     ? sourceItemsForAccount(channels, accountID, draft.sourceChannelIds)
-    : sourceItems(channels, sourceServer, draft.sourceChannelIds)
+    : []
 
   // Dirty is "differs from the seed", not "has been touched": an edit that
   // changes nothing must not stand in the way of leaving.
@@ -386,8 +365,9 @@ export function WebhookForm({
     (touched && draft.name.trim() === "" ? "نام وب‌هوک الزامی است." : null) ??
     fieldErrors?.name
   const urlError =
-    (touched ? urlErrorOf(draft.url, loopbackAllowed, localhostAllowed) : null) ??
-    fieldErrors?.url
+    (touched
+      ? urlErrorOf(draft.url, loopbackAllowed, localhostAllowed)
+      : null) ?? fieldErrors?.url
   const authHeaderError =
     (touched && needsHeader ? authHeaderErrorOf(draft.authHeader) : null) ??
     fieldErrors?.authHeader
@@ -399,17 +379,15 @@ export function WebhookForm({
     (touched && !validAttempts(draft.maxAttempts)
       ? `تعداد تلاش‌ها باید بین ${MIN_ATTEMPTS} تا ${MAX_ATTEMPTS} باشد.`
       : null) ?? fieldErrors?.maxAttempts
+  const accountError = touched && !account ? ACCOUNT_REQUIRED : null
 
-  // The source is two choices and both are required: the connection, and at
-  // least one channel that connection can reach. A webhook with no source would
-  // never receive anything to send on.
-  const serverError = touched && !sourceServer ? SERVER_REQUIRED : null
+  // A webhook must observe at least one channel registered to its selected account.
   const sourcesError =
     touched && draft.sourceChannelIds.length === 0 ? SOURCES_REQUIRED : null
 
   const complete =
     draft.name.trim() !== "" &&
-    Boolean(sourceServer) &&
+    Boolean(account) &&
     draft.sourceChannelIds.length > 0 &&
     urlErrorOf(draft.url, loopbackAllowed, localhostAllowed) === null &&
     (!needsHeader || authHeaderErrorOf(draft.authHeader) === null) &&
@@ -435,466 +413,459 @@ export function WebhookForm({
 
   return (
     <AutomationFormLayout>
-    <PageShell
-      title={editing ? "ویرایش وب‌هوک" : "افزودن وب‌هوک"}
-      description={
-        editing
-          ? "هر بار ذخیره، همه فیلدها را جایگزین می‌کند. رمز ذخیره‌شده فقط با وارد کردن مقدار جدید تغییر می‌کند."
-          : "رویدادهای کانال‌های انتخاب‌شده به نشانی مقصد فرستاده می‌شود."
-      }
-      actions={
-        /* The page's only Save and its only Cancel, in the header rather
+      <PageShell
+        title={editing ? "ویرایش وب‌هوک" : "افزودن وب‌هوک"}
+        description={
+          editing
+            ? "هر بار ذخیره، همه فیلدها را جایگزین می‌کند. رمز ذخیره‌شده فقط با وارد کردن مقدار جدید تغییر می‌کند."
+            : "رویدادهای کانال‌های انتخاب‌شده به نشانی مقصد فرستاده می‌شود."
+        }
+        actions={
+          /* The page's only Save and its only Cancel, in the header rather
            than in a second action bar under the fields. They are outside the
            form element and reach it through its id, so nothing at the bottom
            of a long page can be hidden behind the phone's bottom bar. The
            shared component owns their order and their styling: in RTL Cancel
            sits to the right of the primary action, which is therefore the
            outermost control on the physical left. */
-        <AutomationFormActions
-          formId={formId}
-          submitLabel={editing ? "ذخیره تغییرات" : "افزودن"}
-          pendingLabel={editing ? "در حال ذخیره…" : "در حال ایجاد…"}
-          pending={pending}
-          // A source is not optional: with no connection, or no channel on the
-          // chosen one, there is nothing to save. The button says so rather than
-          // accepting a submit that could only come back refused.
-          disabled={!sourceServer || draft.sourceChannelIds.length === 0}
-          onCancel={onCancel}
-        />
-      }
-    >
-      <form
-        id={formId}
-        className="flex flex-col gap-6"
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault()
-          setTouched(true)
-          if (!complete) return
-          onSubmit(draft)
-        }}
-      >
-        {/* ------------------------- A. اطلاعات وب‌هوک ------------------------- */}
-        <section className="flex flex-col gap-3" aria-labelledby="webhook-info">
-          <h2 id="webhook-info" className="text-sm font-semibold">
-            اطلاعات وب‌هوک
-          </h2>
-          <Field data-invalid={nameError ? "" : undefined}>
-            <FieldLabel htmlFor="webhook-name" required>
-              نام وب‌هوک
-            </FieldLabel>
-            <FieldControl
-              id="webhook-name"
-              name="name"
-              value={draft.name}
-              onChange={(event) => patch({ name: event.target.value })}
-              onBlur={() => setTouched(true)}
-              required
-            />
-            {nameError && <FieldError>{nameError}</FieldError>}
-          </Field>
-
-          <Field>
-            <FieldLabel htmlFor="webhook-description">توضیحات</FieldLabel>
-            <Textarea
-              id="webhook-description"
-              name="description"
-              value={draft.description}
-              onChange={(event) => patch({ description: event.target.value })}
-              className="min-h-20"
-            />
-          </Field>
-        </section>
-
-        <Separator />
-
-        {/* ----------------------- B. کانال‌های منبع ------------------------- */}
-        <section
-          className="flex flex-col gap-3"
-          aria-labelledby="webhook-sources-heading"
-        >
-          <h2 id="webhook-sources-heading" className="text-sm font-semibold">
-            کانال‌های منبع
-          </h2>
-          <p className="text-muted-foreground text-sm">
-            پیام‌های جدید این کانال‌ها به وب‌هوک ارسال می‌شوند.
-          </p>
-          {/* The account is the identity the webhook observes under, and it is
-              chosen first: the source channels below are that account's. It is
-              never inferred from a server filter and never swapped for another
-              account because this one lost its session. */}
-          <Field>
-            <FieldLabel htmlFor="webhook-account">حساب تلگرام</FieldLabel>
-            <AccountCombobox
-              id="webhook-account"
-              accounts={accounts}
-              value={accountID}
-              onChange={changeAccount}
-              disabled={pending}
-              emptyText="حسابی متصل نیست؛ نخست از «حساب‌های من» یک حساب متصل کنید."
-            />
-            <FieldDescription>
-              رویدادهای این حساب به وب‌هوک ارسال می‌شود.
-            </FieldDescription>
-          </Field>
-          <AccountPausedNotice account={account} />
-          {/* The connection is chosen first and the channels follow from it:
-              only channels this connection can reach are offered, so a source
-              id belonging to another one is never on the list to be picked. */}
-          <SourceServerField
-            id="webhook-source-server"
-            servers={servers}
-            value={sourceServer}
-            onChange={changeSourceServer}
-            error={serverError}
-            disabled={pending}
+          <AutomationFormActions
+            formId={formId}
+            submitLabel={editing ? "ذخیره تغییرات" : "افزودن"}
+            pendingLabel={editing ? "در حال ذخیره…" : "در حال ایجاد…"}
+            pending={pending}
+            // A source is not optional and must belong to one of the caller's accounts.
+            disabled={!account || draft.sourceChannelIds.length === 0}
+            onCancel={onCancel}
           />
-          {channelsLoading ? (
-            <LoadingState label="در حال بارگذاری کانال‌ها…" />
-          ) : channelsError ? (
-            <p role="alert" className="text-sm font-medium text-destructive">
-              {channelsError}
-            </p>
-          ) : (
-            <>
-              <MultiPicker
-                id="webhook-sources"
-                title="کانال‌های منبع *"
-                placeholder={
-                  sourceServer
-                    ? "کانال را انتخاب کنید"
-                    : "نخست سرور تلگرام را انتخاب کنید"
-                }
-                emptyText="کانالی در دسترس نیست."
-                // A saved channel from another connection is listed beside the
-                // chosen account's own, so an existing source is preserved and
-                // still posted rather than silently trimmed to the filter.
-                items={sourceOptions}
-                value={draft.sourceChannelIds}
-                onValueChange={(sourceChannelIds) => patch({ sourceChannelIds })}
-                labelOf={(channel) => channel.label}
-                disabled={pending || !sourceServer}
-              />
-              {sourcesError && (
-                <p role="alert" className="text-sm font-medium text-destructive">
-                  {sourcesError}
-                </p>
-              )}
-            </>
-          )}
-        </section>
-
-        <Separator />
-
-        {/* --------------------- C. تنظیمات درخواست ------------------------- */}
-        <section
-          className="flex flex-col gap-3"
-          aria-labelledby="webhook-request"
+        }
+      >
+        <form
+          id={formId}
+          className="flex flex-col gap-6"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault()
+            setTouched(true)
+            if (!complete) return
+            onSubmit(draft)
+          }}
         >
-          <h2 id="webhook-request" className="text-sm font-semibold">
-            تنظیمات درخواست
-          </h2>
-          {/* The address takes the width and the method is a short list beside
-              it; on a phone the two stack rather than squeeze. */}
-          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
-            <Field data-invalid={urlError ? "" : undefined}>
-              <FieldLabel htmlFor="webhook-url" required>
-                آدرس وب‌هوک
+          {/* ------------------------- A. اطلاعات وب‌هوک ------------------------- */}
+          <SettingsSection
+            id="webhook-info"
+            title="اطلاعات وب‌هوک"
+            description="نام و توضیحات برای شناسایی وب‌هوک در فهرست استفاده می‌شود."
+          >
+            <Field data-invalid={nameError ? "" : undefined}>
+              <FieldLabel htmlFor="webhook-name" required>
+                نام وب‌هوک
               </FieldLabel>
               <FieldControl
-                id="webhook-url"
-                name="url"
-                dir="ltr"
-                type="url"
-                inputMode="url"
-                placeholder="https://example.com/webhook"
-                value={draft.url}
-                onChange={(event) => patch({ url: event.target.value })}
+                id="webhook-name"
+                name="name"
+                value={draft.name}
+                onChange={(event) => patch({ name: event.target.value })}
                 onBlur={() => setTouched(true)}
                 required
               />
-              <FieldDescription>
-                نشانی کامل با میزبان، بدون نام کاربری و بدون بخش{" "}
-                <span dir="ltr">#</span>. فقط{" "}
-                <span dir="ltr">http://</span> یا <span dir="ltr">https://</span>{" "}
-                پذیرفته می‌شود و در استقرارهای عمومی{" "}
-                <span dir="ltr">https</span> الزامی است.
-              </FieldDescription>
-              {urlError && <FieldError>{urlError}</FieldError>}
+              {nameError && <FieldError>{nameError}</FieldError>}
             </Field>
 
             <Field>
-              <FieldLabel htmlFor="webhook-method">متد درخواست</FieldLabel>
-              <OptionCombobox
-                id="webhook-method"
-                label="متد درخواست"
-                options={methodOptions}
-                value={draft.method}
-                onChange={(method) => patch({ method: method as HttpMethod })}
-                placeholder="متد را انتخاب کنید"
-                disabled={pending}
+              <FieldLabel htmlFor="webhook-description">توضیحات</FieldLabel>
+              <Textarea
+                id="webhook-description"
+                name="description"
+                value={draft.description}
+                onChange={(event) => patch({ description: event.target.value })}
+                className="min-h-20"
               />
             </Field>
-          </div>
-        </section>
+          </SettingsSection>
 
-        <Separator />
+          <Separator />
 
-        {/* ------------------------- D. احراز هویت -------------------------- */}
-        <section
-          className="flex flex-col gap-3"
-          aria-labelledby="webhook-auth-section"
-        >
-          <h2 id="webhook-auth-section" className="text-sm font-semibold">
-            احراز هویت
-          </h2>
-          <Field>
-            <FieldLabel htmlFor="webhook-auth">شیوه احراز هویت</FieldLabel>
-            <OptionCombobox
-              id="webhook-auth"
-              label="شیوه احراز هویت"
-              options={authOptions}
-              value={draft.authMode}
-              onChange={setAuthMode}
-              placeholder="شیوه احراز را انتخاب کنید"
-              disabled={pending}
-            />
-            <FieldDescription>{authModeHint(draft.authMode)}</FieldDescription>
-          </Field>
-
-          {needsHeader && (
-            <Field data-invalid={authHeaderError ? "" : undefined}>
-              <FieldLabel htmlFor="webhook-auth-header" required>
-                نام هدر
+          {/* ----------------------- B. کانال‌های منبع ------------------------- */}
+          <SettingsSection
+            id="webhook-sources-heading"
+            title="کانال‌های منبع"
+            description="پیام‌های جدید این کانال‌ها به وب‌هوک ارسال می‌شوند."
+          >
+            {/* The account is the identity the webhook observes under, and it is
+              chosen first: the source channels below are that account's. It is
+              never inferred from a server filter and never swapped for another
+              account because this one lost its session. */}
+            <Field
+              data-invalid={accountError ? "" : undefined}
+              aria-invalid={accountError ? true : undefined}
+            >
+              <FieldLabel htmlFor="webhook-account" required>
+                حساب تلگرام
               </FieldLabel>
-              <FieldControl
-                id="webhook-auth-header"
-                name="auth_header"
-                dir="ltr"
-                placeholder="X-API-Key"
-                value={draft.authHeader}
-                onChange={(event) => patch({ authHeader: event.target.value })}
-                onBlur={() => setTouched(true)}
-                required
+              <TelegramAccountSelector
+                mode="single"
+                id="webhook-account"
+                accounts={accounts}
+                value={accountID}
+                onChange={changeAccount}
+                disabled={pending}
+                emptyText="حسابی متصل نیست؛ نخست از «حساب‌های من» یک حساب متصل کنید."
               />
               <FieldDescription>
-                مقدار این هدر از Secret Key / API Key واردشده در زیر گرفته می‌شود.
-                نام‌هایی مانند <span dir="ltr">Authorization</span> و هدرهای{" "}
-                <span dir="ltr">webhook-</span> پذیرفته نمی‌شوند.
+                رویدادهای این حساب به وب‌هوک ارسال می‌شود.
               </FieldDescription>
-              {authHeaderError && <FieldError>{authHeaderError}</FieldError>}
+              {accountError && <FieldError>{accountError}</FieldError>}
             </Field>
-          )}
-
-          {/* No auth mode with no secret sends nothing at all: a stale secret is
-              never left in a payload because there is no secret in one. */}
-          {draft.authMode !== "none" && (
-            <>
-              <SecretField
-                id="webhook-secret"
-                hasSecret={record?.hasSecret ?? false}
-                value={draft.secret}
-                onValueChange={(secret) => patch({ secret })}
-                // The field reports a refusal only while it holds a value: an
-                // untouched one says "nothing is stored here" and would swallow
-                // the sentence. It is shown just below instead, next to the
-                // field it belongs to.
-                error={draft.secret === null ? null : fieldErrors?.secret}
-                disabled={pending}
-                label={
-                  draft.authMode === "hmac"
-                    ? "Secret Key"
-                    : draft.authMode === "bearer"
-                      ? "Bearer Token"
-                      : "API Key"
-                }
-              />
-              {draft.secret === null && fieldErrors?.secret && (
-                <p role="alert" className="text-sm font-medium text-destructive">
-                  {fieldErrors.secret}
-                </p>
-              )}
-            </>
-          )}
-        </section>
-
-        <Separator />
-
-        {/* ------------------------ E. وضعیت وب‌هوک ------------------------- */}
-        <section
-          className="flex flex-col gap-3"
-          aria-labelledby="webhook-status-section"
-        >
-          <h2 id="webhook-status-section" className="text-sm font-semibold">
-            وضعیت وب‌هوک
-          </h2>
-          <div className="flex flex-nowrap items-center justify-between gap-4 rounded-lg border px-3 py-2.5">
-            <Label htmlFor="webhook-enabled" className="font-semibold">
-              وضعیت وب‌هوک
-            </Label>
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-muted-foreground">
-                {draft.enabled ? "فعال" : "غیرفعال"}
-              </span>
-              <Switch
-                id="webhook-enabled"
-                checked={draft.enabled}
-                onCheckedChange={(enabled) => patch({ enabled })}
-                disabled={pending}
-              />
-            </div>
-          </div>
-        </section>
-
-        <Separator />
-
-        {/* --------------------- F. تنظیمات پیشرفته ------------------------- */}
-        {/* Shut until it is opened: the two numbers it holds are tuning, not
-            something every webhook needs looked at. The panel stays mounted, so
-            opening and closing it costs nothing that has been typed into it. */}
-        <Accordion type="single" collapsible defaultValue={null}>
-          <AccordionItem value="advanced">
-            <AccordionTrigger>تنظیمات پیشرفته</AccordionTrigger>
-            <AccordionContent>
-              {/* Two numbers the store keeps and the delivery honours: how long
-                  one attempt may take, and how many attempts one event may
-                  cost. */}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field data-invalid={timeoutError ? "" : undefined}>
-              <FieldLabel htmlFor="webhook-timeout" required>
-                مهلت هر تلاش (میلی‌ثانیه)
-              </FieldLabel>
-              <FieldControl
-                id="webhook-timeout"
-                name="timeout_ms"
-                dir="ltr"
-                type="number"
-                inputMode="numeric"
-                min={MIN_TIMEOUT_MS}
-                max={MAX_TIMEOUT_MS}
-                value={String(draft.timeoutMs)}
-                onChange={(event) =>
-                  patch({
-                    timeoutMs:
-                      event.target.value === ""
-                        ? Number.NaN
-                        : Number(event.target.value),
-                  })
-                }
-                onBlur={() => setTouched(true)}
-                required
-              />
-              <FieldDescription>
-                بین ۱۰۰ تا ۳۰۰۰۰۰ میلی‌ثانیه؛ پیش‌فرض ۵۰۰۰.
-              </FieldDescription>
-              {timeoutError && <FieldError>{timeoutError}</FieldError>}
-            </Field>
-
-            <Field data-invalid={attemptsError ? "" : undefined}>
-              <FieldLabel htmlFor="webhook-attempts" required>
-                بیشینه تلاش‌ها
-              </FieldLabel>
-              <FieldControl
-                id="webhook-attempts"
-                name="max_attempts"
-                dir="ltr"
-                type="number"
-                inputMode="numeric"
-                min={MIN_ATTEMPTS}
-                max={MAX_ATTEMPTS}
-                value={String(draft.maxAttempts)}
-                onChange={(event) =>
-                  patch({
-                    maxAttempts:
-                      event.target.value === ""
-                        ? Number.NaN
-                        : Number(event.target.value),
-                  })
-                }
-                onBlur={() => setTouched(true)}
-                required
-              />
-                  <FieldDescription>بین ۱ تا ۱۰۰ تلاش؛ پیش‌فرض ۳.</FieldDescription>
-                  {attemptsError && <FieldError>{attemptsError}</FieldError>}
-                </Field>
-              </div>
-
-              {/* The loopback exception. It is off unless both the deployment
-                  and this webhook ask for it, and the switch says which half is
-                  missing rather than being a switch that will not stay on. */}
-              <div className="flex flex-nowrap items-center justify-between gap-4 rounded-lg border px-3 py-2.5">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <Label
-                    htmlFor="webhook-allow-localhost"
-                    className="font-semibold"
+            <AccountPausedNotice account={account} />
+            {channelsLoading ? (
+              <LoadingState label="در حال بارگذاری کانال‌ها…" />
+            ) : channelsError ? (
+              <p role="alert" className="text-sm font-medium text-destructive">
+                {channelsError}
+              </p>
+            ) : (
+              <>
+                <MultiPicker
+                  id="webhook-sources"
+                  title="کانال‌های منبع *"
+                  placeholder={
+                    accountID
+                      ? "کانال را انتخاب کنید"
+                      : "نخست حساب تلگرام را انتخاب کنید"
+                  }
+                  emptyText="کانالی در دسترس نیست."
+                  items={sourceOptions}
+                  value={draft.sourceChannelIds}
+                  onValueChange={(sourceChannelIds) =>
+                    patch({ sourceChannelIds })
+                  }
+                  labelOf={(channel) => channel.label}
+                  disabled={pending || !accountID}
+                />
+                {sourcesError && (
+                  <p
+                    role="alert"
+                    className="text-sm font-medium text-destructive"
                   >
-                    اجازه ارسال به localhost
-                  </Label>
-                  <p className="text-muted-foreground text-xs">
-                    {localhostAllowed
-                      ? "اجازه ارسال وب‌هوک به localhost بدون نیاز به HTTPS، برای سرویس‌های محلی."
-                      : "ارسال به localhost در تنظیمات سرور غیرفعال است."}
+                    {sourcesError}
                   </p>
-                </div>
+                )}
+              </>
+            )}
+          </SettingsSection>
+
+          <Separator />
+
+          {/* --------------------- C. تنظیمات درخواست ------------------------- */}
+          <SettingsSection
+            id="webhook-request"
+            title="تنظیمات درخواست"
+            description="نشانی و روش HTTP ارسال درخواست را مشخص کنید."
+          >
+            {/* The address takes the width and the method is a short list beside
+              it; on a phone the two stack rather than squeeze. */}
+            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+              <Field data-invalid={urlError ? "" : undefined}>
+                <FieldLabel htmlFor="webhook-url" required>
+                  آدرس وب‌هوک
+                </FieldLabel>
+                <FieldControl
+                  id="webhook-url"
+                  name="url"
+                  dir="ltr"
+                  type="url"
+                  inputMode="url"
+                  placeholder="https://example.com/webhook"
+                  value={draft.url}
+                  onChange={(event) => patch({ url: event.target.value })}
+                  onBlur={() => setTouched(true)}
+                  required
+                />
+                <FieldDescription>
+                  نشانی کامل با میزبان، بدون نام کاربری و بدون بخش{" "}
+                  <span dir="ltr">#</span>. فقط <span dir="ltr">http://</span>{" "}
+                  یا <span dir="ltr">https://</span> پذیرفته می‌شود و در
+                  استقرارهای عمومی <span dir="ltr">https</span> الزامی است.
+                </FieldDescription>
+                {urlError && <FieldError>{urlError}</FieldError>}
+              </Field>
+
+              <Field>
+                <FieldLabel htmlFor="webhook-method">متد درخواست</FieldLabel>
+                <OptionCombobox
+                  id="webhook-method"
+                  label="متد درخواست"
+                  options={methodOptions}
+                  value={draft.method}
+                  onChange={(method) => patch({ method: method as HttpMethod })}
+                  placeholder="متد را انتخاب کنید"
+                  disabled={pending}
+                />
+              </Field>
+            </div>
+          </SettingsSection>
+
+          <Separator />
+
+          {/* ------------------------- D. احراز هویت -------------------------- */}
+          <SettingsSection
+            id="webhook-auth-section"
+            title="احراز هویت"
+            description="روش احراز هویت درخواست خروجی را انتخاب کنید."
+          >
+            <Field>
+              <FieldLabel htmlFor="webhook-auth">شیوه احراز هویت</FieldLabel>
+              <OptionCombobox
+                id="webhook-auth"
+                label="شیوه احراز هویت"
+                options={authOptions}
+                value={draft.authMode}
+                onChange={setAuthMode}
+                placeholder="شیوه احراز را انتخاب کنید"
+                disabled={pending}
+              />
+              <FieldDescription>
+                {authModeHint(draft.authMode)}
+              </FieldDescription>
+            </Field>
+
+            {needsHeader && (
+              <Field data-invalid={authHeaderError ? "" : undefined}>
+                <FieldLabel htmlFor="webhook-auth-header" required>
+                  نام هدر
+                </FieldLabel>
+                <FieldControl
+                  id="webhook-auth-header"
+                  name="auth_header"
+                  dir="ltr"
+                  placeholder="X-API-Key"
+                  value={draft.authHeader}
+                  onChange={(event) =>
+                    patch({ authHeader: event.target.value })
+                  }
+                  onBlur={() => setTouched(true)}
+                  required
+                />
+                <FieldDescription>
+                  مقدار این هدر از Secret Key / API Key واردشده در زیر گرفته
+                  می‌شود. نام‌هایی مانند <span dir="ltr">Authorization</span> و
+                  هدرهای <span dir="ltr">webhook-</span> پذیرفته نمی‌شوند.
+                </FieldDescription>
+                {authHeaderError && <FieldError>{authHeaderError}</FieldError>}
+              </Field>
+            )}
+
+            {/* No auth mode with no secret sends nothing at all: a stale secret is
+              never left in a payload because there is no secret in one. */}
+            {draft.authMode !== "none" && (
+              <>
+                <SecretField
+                  id="webhook-secret"
+                  hasSecret={record?.hasSecret ?? false}
+                  value={draft.secret}
+                  onValueChange={(secret) => patch({ secret })}
+                  // The field reports a refusal only while it holds a value: an
+                  // untouched one says "nothing is stored here" and would swallow
+                  // the sentence. It is shown just below instead, next to the
+                  // field it belongs to.
+                  error={draft.secret === null ? null : fieldErrors?.secret}
+                  disabled={pending}
+                  label={
+                    draft.authMode === "hmac"
+                      ? "Secret Key"
+                      : draft.authMode === "bearer"
+                        ? "Bearer Token"
+                        : "API Key"
+                  }
+                />
+                {draft.secret === null && fieldErrors?.secret && (
+                  <p
+                    role="alert"
+                    className="text-sm font-medium text-destructive"
+                  >
+                    {fieldErrors.secret}
+                  </p>
+                )}
+              </>
+            )}
+          </SettingsSection>
+
+          <Separator />
+
+          {/* ------------------------ E. وضعیت وب‌هوک ------------------------- */}
+          <SettingsSection
+            id="webhook-status-section"
+            title="وضعیت وب‌هوک"
+            description="وب‌هوک غیرفعال، رویدادها را دریافت نمی‌کند."
+          >
+            <div className="flex flex-nowrap items-center justify-between gap-4 rounded-lg border px-3 py-2.5">
+              <Label htmlFor="webhook-enabled" className="font-semibold">
+                وضعیت وب‌هوک
+              </Label>
+              <div className="flex items-center gap-2">
                 <Switch
-                  id="webhook-allow-localhost"
-                  checked={draft.allowLocalhost}
-                  onCheckedChange={(allowLocalhost) => patch({ allowLocalhost })}
-                  disabled={pending || !localhostAllowed}
-                  aria-label="اجازه ارسال به localhost"
+                  id="webhook-enabled"
+                  checked={draft.enabled}
+                  onCheckedChange={(enabled) => patch({ enabled })}
+                  disabled={pending}
                 />
               </div>
-            </AccordionContent>
-          </AccordionItem>
-        </Accordion>
+            </div>
+          </SettingsSection>
 
-        {/* A test send is not a save and not a delivery: the service records
+          <Separator />
+
+          {/* --------------------- F. تنظیمات پیشرفته ------------------------- */}
+          {/* Shut until it is opened: the two numbers it holds are tuning, not
+            something every webhook needs looked at. The panel stays mounted, so
+            opening and closing it costs nothing that has been typed into it. */}
+          <Accordion type="single" collapsible defaultValue={null}>
+            <AccordionItem value="advanced">
+              <AccordionTrigger>تنظیمات پیشرفته</AccordionTrigger>
+              <AccordionContent>
+                {/* Two numbers the store keeps and the delivery honours: how long
+                  one attempt may take, and how many attempts one event may
+                  cost. */}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field data-invalid={timeoutError ? "" : undefined}>
+                    <FieldLabel htmlFor="webhook-timeout" required>
+                      مهلت هر تلاش (میلی‌ثانیه)
+                    </FieldLabel>
+                    <FieldControl
+                      id="webhook-timeout"
+                      name="timeout_ms"
+                      dir="ltr"
+                      type="number"
+                      inputMode="numeric"
+                      min={MIN_TIMEOUT_MS}
+                      max={MAX_TIMEOUT_MS}
+                      value={String(draft.timeoutMs)}
+                      onChange={(event) =>
+                        patch({
+                          timeoutMs:
+                            event.target.value === ""
+                              ? Number.NaN
+                              : Number(event.target.value),
+                        })
+                      }
+                      onBlur={() => setTouched(true)}
+                      required
+                    />
+                    <FieldDescription>
+                      بین ۱۰۰ تا ۳۰۰۰۰۰ میلی‌ثانیه؛ پیش‌فرض ۵۰۰۰.
+                    </FieldDescription>
+                    {timeoutError && <FieldError>{timeoutError}</FieldError>}
+                  </Field>
+
+                  <Field data-invalid={attemptsError ? "" : undefined}>
+                    <FieldLabel htmlFor="webhook-attempts" required>
+                      بیشینه تلاش‌ها
+                    </FieldLabel>
+                    <FieldControl
+                      id="webhook-attempts"
+                      name="max_attempts"
+                      dir="ltr"
+                      type="number"
+                      inputMode="numeric"
+                      min={MIN_ATTEMPTS}
+                      max={MAX_ATTEMPTS}
+                      value={String(draft.maxAttempts)}
+                      onChange={(event) =>
+                        patch({
+                          maxAttempts:
+                            event.target.value === ""
+                              ? Number.NaN
+                              : Number(event.target.value),
+                        })
+                      }
+                      onBlur={() => setTouched(true)}
+                      required
+                    />
+                    <FieldDescription>
+                      بین ۱ تا ۱۰۰ تلاش؛ پیش‌فرض ۳.
+                    </FieldDescription>
+                    {attemptsError && <FieldError>{attemptsError}</FieldError>}
+                  </Field>
+                </div>
+
+                {/* The loopback exception. It is off unless both the deployment
+                  and this webhook ask for it, and the switch says which half is
+                  missing rather than being a switch that will not stay on. */}
+                <div className="flex flex-nowrap items-center justify-between gap-4 rounded-lg border px-3 py-2.5">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <Label
+                      htmlFor="webhook-allow-localhost"
+                      className="font-semibold"
+                    >
+                      اجازه ارسال به localhost
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      {localhostAllowed
+                        ? "اجازه ارسال وب‌هوک به localhost بدون نیاز به HTTPS، برای سرویس‌های محلی."
+                        : "ارسال به localhost در تنظیمات سرور غیرفعال است."}
+                    </p>
+                  </div>
+                  <Switch
+                    id="webhook-allow-localhost"
+                    checked={draft.allowLocalhost}
+                    onCheckedChange={(allowLocalhost) =>
+                      patch({ allowLocalhost })
+                    }
+                    disabled={pending || !localhostAllowed}
+                    aria-label="اجازه ارسال به localhost"
+                  />
+                </div>
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
+
+          {/* A test send is not a save and not a delivery: the service records
             nothing for it, so it lives beside the form and never inside the
             submit. Only an edit offers it — a create has no record to test. */}
-        {record !== null && (
-          <>
-            <Separator />
-            <section
-              className="flex flex-col gap-3"
-              aria-labelledby="webhook-test"
-            >
-              <h2 id="webhook-test" className="text-sm font-semibold">
-                آزمایش وب‌هوک
-              </h2>
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                <p className="text-muted-foreground max-w-xl text-sm">
-                  یک درخواست آزمایشی به نشانی مقصد فرستاده می‌شود. نتیجهٔ آن در
-                  تاریخچهٔ تحویل‌ها ثبت نمی‌شود.
-                </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={pending || testing || !onTest}
-                  onClick={onTest}
-                >
-                  {testing && (
-                    <LoaderCircleIcon
-                      aria-hidden="true"
-                      className="animate-spin"
-                    />
-                  )}
-                  {testing ? "در حال ارسال…" : "آزمایش وب‌هوک"}
-                </Button>
-              </div>
-            </section>
-          </>
-        )}
+          {record !== null && (
+            <>
+              <Separator />
+              <section
+                className="flex flex-col gap-3"
+                aria-labelledby="webhook-test"
+              >
+                <h2 id="webhook-test" className="text-sm font-semibold">
+                  آزمایش وب‌هوک
+                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                  <p className="max-w-xl text-sm text-muted-foreground">
+                    یک درخواست آزمایشی به نشانی مقصد فرستاده می‌شود. نتیجهٔ آن
+                    در تاریخچهٔ تحویل‌ها ثبت نمی‌شود.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={pending || testing || !onTest}
+                    onClick={onTest}
+                  >
+                    {testing && (
+                      <LoaderCircleIcon
+                        aria-hidden="true"
+                        className="animate-spin"
+                      />
+                    )}
+                    {testing ? "در حال ارسال…" : "آزمایش وب‌هوک"}
+                  </Button>
+                </div>
+              </section>
+            </>
+          )}
 
-        {error && (
-          <p
-            role="alert"
-            className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
-          >
-            {error}
-          </p>
-        )}
-      </form>
-    </PageShell>
+          {error && (
+            <p
+              role="alert"
+              className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {error}
+            </p>
+          )}
+        </form>
+      </PageShell>
     </AutomationFormLayout>
   )
 }

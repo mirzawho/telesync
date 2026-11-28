@@ -349,7 +349,11 @@ func (s *Server) getLocalChannel(w http.ResponseWriter, r *http.Request, id int6
 	view := localChannelDetail(ch)
 	view.Permissions = permsOf(result.Channel.Permissions)
 	writeJSON(w, http.StatusOK, envelope{
-		Data: map[string]any{"channel": view, "client_key": ch.ClientKey},
+		Data: map[string]any{
+			"channel":    view,
+			"client_key": ch.ClientKey,
+			"account_id": ch.AccountID,
+		},
 		Meta: metaFor(requestID, s.cfg.Now()),
 	})
 }
@@ -751,66 +755,7 @@ func parseLocalChannelQuery(q map[string][]string) (int, int, string, []int64, [
 	return page, perPage, query, categories, accountIDs, nil
 }
 
-// channelsVisibleTo reads the records the listing may contain when the caller
-// does not simply hold the global view.
-//
-// The SQL is scoped to the caller's own assignments: `user_channels_permission`
-// joined to the record and to the caller's id, with an allow for the global
-// view under no deny and a deny for the global view with denies. A record with
-// no assignment is therefore never selected for a caller who may not see all of
-// them. A store that cannot run the query lists the per-record grants instead.
-//
-// categoryIDs is the list's category filter: it narrows the same rows, and an
-// empty set is no filter at all.
-func (s *Server) channelsVisibleTo(ctx context.Context, store LocalChannelStore, authr *channelstore.Authorizer,
-	q string, categoryIDs []int64, global bool, ids map[int64]bool) ([]channelstore.Channel, error) {
-
-	query := channelstore.ChannelListQuery{Query: q, CategoryIDs: categoryIDs}
-	userID := authr.UserID()
-	if global {
-		denied := authr.DeniedIDs(channelstore.KindChannel, channelstore.ActionView)
-		if except, ok := store.(ChannelExcluder); ok {
-			return except.ListChannelsExcept(ctx, query, denied)
-		}
-		return store.ListChannelsByIDs(ctx, allBut(idList(authr.ResourceIDs(channelstore.KindChannel, channelstore.ActionView)), denied))
-	}
-	if scoped, ok := store.(ChannelScope); ok && userID > 0 {
-		return scoped.ListChannelsForUser(ctx, userID, query)
-	}
-	return store.ListChannelsByIDs(ctx, idList(ids))
-}
-
-// ChannelScope is the listing scoped to one caller's own assignments, run as
-// one query.
-type ChannelScope interface {
-	ListChannelsForUser(ctx context.Context, userID int64, q channelstore.ChannelListQuery) ([]channelstore.Channel, error)
-}
-
-// ChannelExcluder is the store query for a global view narrowed by explicit
-// denies. The gateway only requires ManagedStore; a store without it lists the
-// per-record grants instead.
-type ChannelExcluder interface {
-	ListChannelsExcept(ctx context.Context, q channelstore.ChannelListQuery, excluded []int64) ([]channelstore.Channel, error)
-}
-
-// allBut removes the ids in without from ids.
-func allBut(ids, without []int64) []int64 {
-	drop := make(map[int64]bool, len(without))
-	for _, id := range without {
-		drop[id] = true
-	}
-	out := ids[:0]
-	for _, id := range ids {
-		if !drop[id] {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
-// visibleChannel is the card-list rule for one local channel record: the
-// global view unless that record carries an explicit deny, and an explicit
-// allow without it.
+// visibleChannel is the global capability check for one local channel record.
 func visibleChannel(authr *channelstore.Authorizer, localID int64) bool {
 	return visible(authr, channelstore.KindChannel, channelstore.ActionView, localID)
 }
@@ -900,7 +845,7 @@ func (s *Server) listChannelCategories(w http.ResponseWriter, r *http.Request, i
 		authr := actorAuth(r)
 		for _, category := range found {
 			if visible(authr, channelstore.KindCategory, channelstore.ActionView, category.ID) {
-				categories = append(categories, categoryViewOf(category))
+				categories = append(categories, categoryViewOf(category, authr))
 			}
 		}
 	}

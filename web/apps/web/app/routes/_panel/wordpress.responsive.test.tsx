@@ -32,6 +32,7 @@ const tableHtml = renderToStaticMarkup(
   <SitesTable
     sites={[site(1), site(2)]}
     categories={[category]}
+    canManage
     pending={false}
     onEdit={() => {}}
     onDelete={() => {}}
@@ -54,6 +55,7 @@ const cells = [...tags("th"), ...tags("td")].map(classes)
 
 test("renders exactly one table and no card list", () => {
   assert.equal(tableHtml.match(/<table/g)?.length, 1)
+  assert.match(tableHtml, /data-component="data-table"/)
   assert.ok(!tableHtml.includes("<ul"))
   assert.ok(!tableHtml.includes("md:hidden"))
   assert.ok(!tableHtml.includes("hidden md:table"))
@@ -106,14 +108,59 @@ const toolbarHtml = renderToStaticMarkup(
   />
 )
 
-test("toolbar stacks below lg and the search takes full width", () => {
-  const outer = /^<div class="([^"]*)"/.exec(toolbarHtml)![1].split(/\s+/)
-  assert.ok(outer.includes("flex-col"))
-  assert.ok(outer.includes("lg:flex-row"))
-  const searchWrapper = /<form class="([^"]*)"/
-    .exec(toolbarHtml)![1]
-    .split(/\s+/)
-  assert.ok(searchWrapper.includes("w-full"))
-  assert.ok(!searchWrapper.includes("sm:w-64"))
-  assert.ok(!toolbarHtml.includes("sm:w-64"))
+test("filter controls use a full-width responsive two-column grid", () => {
+  const grid = /data-slot="wordpress-filter-grid" class="([^"]*)"/.exec(
+    toolbarHtml
+  )?.[1]
+  assert.ok(grid, "filter grid is present")
+  for (const className of [
+    "grid",
+    "grid-cols-1",
+    "md:grid-cols-2",
+    "gap-3",
+    "w-full",
+  ]) {
+    assert.ok(
+      grid.split(/\s+/).includes(className),
+      `${className} on filter grid`
+    )
+  }
+
+  const searchWrapper =
+    /data-slot="wordpress-search-filter" class="([^"]*)"/.exec(toolbarHtml)?.[1]
+  const categoryWrapper =
+    /data-slot="wordpress-category-filter" class="([^"]*)"/.exec(
+      toolbarHtml
+    )?.[1]
+  assert.ok(searchWrapper, "search wrapper is present")
+  assert.ok(categoryWrapper, "category wrapper is present")
+  for (const wrapper of [searchWrapper, categoryWrapper]) {
+    const classes = wrapper.split(/\s+/)
+    assert.ok(classes.includes("w-full"))
+    assert.ok(classes.includes("min-w-0"))
+  }
+  assert.match(
+    toolbarHtml,
+    /data-slot="wordpress-search-filter" class="w-full min-w-0"><div class="w-full min-w-0">/
+  )
+  assert.match(
+    toolbarHtml,
+    /data-slot="wordpress-category-filter" class="w-full min-w-0"><section class="[^"]*w-full min-w-0/
+  )
+  const searchInputClasses =
+    /data-slot="input"[^>]*class="([^"]*)"/
+      .exec(toolbarHtml)?.[1]
+      .split(/\s+/) ?? []
+  assert.ok(searchInputClasses.includes("w-full"))
+  assert.ok(searchInputClasses.includes("min-w-0"))
+  assert.match(toolbarHtml, /data-slot="combobox-chips"[^>]*class="[^"]*w-full/)
+  assert.ok(!toolbarHtml.includes("max-w-"))
+  assert.ok(!toolbarHtml.includes("lg:flex-row"))
+  assert.match(toolbarHtml, /role="search"/)
+})
+
+test("untitled category filter has no empty title row and matches input height", () => {
+  assert.ok(!toolbarHtml.includes("<h3"))
+  assert.match(toolbarHtml, /data-slot="combobox-chips"[^>]*class="[^"]*h-8/)
+  assert.match(toolbarHtml, /data-slot="input"[^>]*class="[^"]*h-8/)
 })

@@ -1,14 +1,16 @@
 import { redirect, useLocation, useNavigate, useParams } from "react-router"
 import { ArrowRightIcon } from "lucide-react"
+import * as React from "react"
 
 import { ChannelMessagesPane } from "@/components/channel-explorer/channel-messages-pane"
+import { ChannelCopyDialog } from "@/components/channel-explorer/channel-copy-dialog"
 import { Button } from "@workspace/ui/components/button"
 import { EmptyState } from "@/components/states"
 import { hiddenNavSection, pageMeta } from "@/lib/page"
 import { ApiError, apiRequest } from "@/lib/api"
 import { LOGIN_REDIRECT_TO, requireSession } from "@/lib/session"
 import { strip, requestURL } from "@/path"
-import type { ChannelDetail } from "@/lib/types"
+import type { ChannelDetail, LocalChannelDetailData } from "@/lib/types"
 
 import type { Route } from "./+types/channel-messages"
 
@@ -50,12 +52,17 @@ async function loadChannel(
     // record's client_key names the Telegram client the channel lives in and
     // its account_id names who it belongs to; both are read here because the
     // public channel object does not carry them.
-    const { data } = await apiRequest<{
-      channel?: ChannelDetail
-      client_key?: string
-      account_id?: string
-    }>("GET", `/local/channels/${id}`, { token })
-    if (!data?.channel || typeof data.channel.id !== "string") {
+    const { data } = await apiRequest<LocalChannelDetailData>(
+      "GET",
+      `/local/channels/${id}`,
+      { token }
+    )
+    if (
+      !data?.channel ||
+      typeof data.channel.id !== "string" ||
+      !data.account_id ||
+      !data.client_key
+    ) {
       return {
         state: "unavailable",
         message: "پاسخ سرویس کانال را نداشت.",
@@ -65,8 +72,8 @@ async function loadChannel(
     return {
       state: "ok",
       channel: data.channel,
-      clientKey: data.client_key ?? "",
-      accountId: data.account_id ?? data.channel.account_id ?? "",
+      clientKey: data.client_key,
+      accountId: data.account_id,
     }
   } catch (error) {
     if (error instanceof ApiError) {
@@ -111,6 +118,7 @@ export default function ChannelMessages({
   const { lookup } = loaderData
   const navigate = useNavigate()
   const location = useLocation()
+  const [copyHistoryOpen, setCopyHistoryOpen] = React.useState(false)
   // The URL's id is the local record id: it addresses the record and its
   // messages. The channel object's id is Telegram's and is never used as one.
   const localId = Number(params.id)
@@ -153,12 +161,23 @@ export default function ChannelMessages({
   }
 
   return (
-    <ChannelMessagesPane
-      channel={lookup.channel}
-      channelId={localId}
-      client={lookup.clientKey}
-      accountId={lookup.accountId}
-      onBack={back}
-    />
+    <>
+      <ChannelMessagesPane
+        channel={lookup.channel}
+        channelId={localId}
+        client={lookup.clientKey}
+        accountId={lookup.accountId}
+        onBack={back}
+        onCopyHistory={() => setCopyHistoryOpen(true)}
+      />
+      <ChannelCopyDialog
+        open={copyHistoryOpen}
+        onOpenChange={setCopyHistoryOpen}
+        token={loaderData.token}
+        sourceAccountID={lookup.accountId}
+        sourceChannelID={lookup.channel.id}
+        sourceTitle={lookup.channel.title}
+      />
+    </>
   )
 }

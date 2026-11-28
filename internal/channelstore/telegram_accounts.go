@@ -20,6 +20,9 @@ var (
 	// one, are this answer too: an id never confirms that an account exists to
 	// someone it is not theirs to know about.
 	ErrAccountNotFound = errors.New("channelstore: telegram account not found")
+	// ErrAccountIdentityMismatch means a live profile belongs to a different
+	// Telegram user than the identity bound to this account session.
+	ErrAccountIdentityMismatch = errors.New("channelstore: telegram account identity mismatch")
 	// ErrDuplicateAccount means the owner already holds that remote identity on
 	// that server.
 	ErrDuplicateAccount = errors.New("channelstore: that remote account is already registered for this owner")
@@ -63,7 +66,10 @@ type Account struct {
 	OwnerUserID                       int64
 	RemoteUserID                      int64
 	RemoteUsername, RemoteDisplayName string
+	RemoteFirstName, RemoteLastName   string
 	PhoneNumberMasked                 string
+	AvatarPhotoID                     int64
+	ProfileUpdatedAt                  time.Time
 	Status                            string
 	// Session is the sealed session box. Its zero value means there is none.
 	Session                             secrets.Box
@@ -71,6 +77,17 @@ type Account struct {
 	CreatedAt, AuthorizedAt             time.Time
 	LastConnectedAt, LastDisconnectedAt time.Time
 	LastErrorCode                       string
+}
+
+// AccountProfile is a successful self-profile snapshot from the account's
+// active Telegram session. The phone value is masked before reaching storage.
+type AccountProfile struct {
+	RemoteUserID      int64
+	FirstName         string
+	LastName          string
+	Username          string
+	PhoneNumberMasked string
+	AvatarPhotoID     int64
 }
 
 // AccountIdentity is one confirmed remote identity and the user it was
@@ -146,10 +163,13 @@ func (s *Store) CompletePending(ctx context.Context, ownerUserID int64, id strin
 	displayName := strings.TrimSpace(strings.TrimSpace(user.RemoteFirstName) + " " + strings.TrimSpace(user.RemoteLastName))
 	res, err := s.db.ExecContext(ctx, `
 UPDATE telegram_accounts
-SET remote_user_id = ?, remote_username = ?, remote_display_name = ?,
-	phone_number_masked = ?, status = ?, authorized_at = ?, updated_at = ?
-WHERE id = ? AND owner_user_id = ? AND status = ? AND remote_user_id = 0 AND deleted_at IS NULL`,
-		user.RemoteUserID, user.RemoteUsername, displayName, user.PhoneMasked,
+	SET remote_user_id = ?, remote_username = ?, remote_display_name = ?,
+	remote_first_name = ?, remote_last_name = ?, phone_number_masked = ?,
+	profile_updated_at = ?, status = ?, authorized_at = ?, updated_at = ?
+	WHERE id = ? AND owner_user_id = ? AND status = ? AND remote_user_id = 0 AND deleted_at IS NULL`,
+		user.RemoteUserID, user.RemoteUsername, displayName,
+		strings.TrimSpace(user.RemoteFirstName), strings.TrimSpace(user.RemoteLastName),
+		user.PhoneMasked, formatTime(s.now()),
 		AccountStatusConnected, formatTime(s.now()), formatTime(s.now()),
 		id, ownerUserID, AccountStatusConnecting)
 	if err != nil {
@@ -200,13 +220,15 @@ func (s *Store) Create(ctx context.Context, a Account) (Account, error) {
 INSERT INTO telegram_accounts (
 	id, owner_user_id, server_key, network_type,
 	remote_user_id, remote_username, remote_display_name, phone_number_masked,
+	remote_first_name, remote_last_name, avatar_photo_id, profile_updated_at,
 	status,
 	session_enc_version, session_nonce, session_ciphertext, session_enc_key_version,
 	created_at, authorized_at, last_connected_at, last_disconnected_at,
 	last_error_code, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.OwnerUserID, a.ServerKey, a.NetworkType,
 		a.RemoteUserID, a.RemoteUsername, a.RemoteDisplayName, a.PhoneNumberMasked,
+		a.RemoteFirstName, a.RemoteLastName, a.AvatarPhotoID, nullableTime(a.ProfileUpdatedAt),
 		a.Status,
 		a.Session.Version, a.Session.Nonce, a.Session.Ciphertext, a.SessionEncKeyVersion,
 		formatTime(a.CreatedAt), nullableTime(a.AuthorizedAt), nullableTime(a.LastConnectedAt),
@@ -225,6 +247,54 @@ INSERT INTO telegram_accounts (
 		return Account{}, fmt.Errorf("channelstore: create telegram account %s: %w", a.ID, err)
 	}
 	return s.ByID(ctx, a.OwnerUserID, a.ID)
+}
+
+// UpdateProfile writes a successful profile refresh without changing the
+// account/session binding. Missing optional phone/photo data retains the last
+// known value; a different Telegram user is rejected.
+func (s *Store) UpdateProfile(ctx context.Context, id string, profile AccountProfile) error {
+	id = strings.TrimSpace(id)
+	if id == "" || profile.RemoteUserID <= 0 || profile.AvatarPhotoID < 0 {
+		return fmt.Errorf("%w: account id, remote user id and non-negative photo id are required", ErrInvalidAccount)
+	}
+	firstName := strings.TrimSpace(profile.FirstName)
+	lastName := strings.TrimSpace(profile.LastName)
+	displayName := strings.TrimSpace(firstName + " " + lastName)
+	phoneMasked := strings.TrimSpace(profile.PhoneNumberMasked)
+	now := formatTime(s.now())
+	res, err := s.db.ExecContext(ctx, `
+UPDATE telegram_accounts
+SET remote_first_name = CASE WHEN ? = '' THEN remote_first_name ELSE ? END,
+	remote_last_name = CASE WHEN ? = '' THEN remote_last_name ELSE ? END,
+	remote_display_name = CASE WHEN ? = '' THEN remote_display_name ELSE ? END,
+	remote_username = CASE WHEN ? = '' THEN remote_username ELSE ? END,
+	phone_number_masked = CASE WHEN ? = '' THEN phone_number_masked ELSE ? END,
+	avatar_photo_id = CASE WHEN ? = 0 THEN avatar_photo_id ELSE ? END,
+	profile_updated_at = ?, updated_at = ?
+WHERE id = ? AND remote_user_id = ? AND deleted_at IS NULL AND status != ?`,
+		firstName, firstName, lastName, lastName, displayName, displayName,
+		strings.TrimPrefix(strings.TrimSpace(profile.Username), "@"),
+		strings.TrimPrefix(strings.TrimSpace(profile.Username), "@"),
+		phoneMasked, phoneMasked, profile.AvatarPhotoID, profile.AvatarPhotoID,
+		now, now, id, profile.RemoteUserID, AccountStatusQuarantined)
+	if err != nil {
+		return fmt.Errorf("channelstore: update telegram account %s profile: %w", id, err)
+	}
+	if changed, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("channelstore: inspect telegram account %s profile update: %w", id, err)
+	} else if changed > 0 {
+		return nil
+	}
+	var remoteUserID int64
+	err = s.db.QueryRowContext(ctx, `SELECT remote_user_id FROM telegram_accounts
+WHERE id = ? AND deleted_at IS NULL AND status != ?`, id, AccountStatusQuarantined).Scan(&remoteUserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAccountNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("channelstore: verify telegram account %s: %w", id, err)
+	}
+	return ErrAccountIdentityMismatch
 }
 
 // Ensure returns the account of one owner for one confirmed remote identity,
@@ -348,6 +418,68 @@ func (s *Store) ListByOwner(ctx context.Context, ownerUserID int64) ([]Account, 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("channelstore: list telegram accounts: %w", err)
+	}
+	return out, nil
+}
+
+// ListOperationalAccounts returns all non-deleted, owner-bound accounts that
+// belong in the cross-account operational status page. Unlike
+// ListRunnerAccounts, it includes accounts that are not eligible for a worker
+// (for example, authentication-required and disabled accounts), so their state
+// is not silently omitted from monitoring.
+func (s *Store) ListOperationalAccounts(ctx context.Context) ([]Account, error) {
+	return s.listOperationalAccounts(ctx, 0)
+}
+
+// ListOperationalAccountsForOwner returns operational accounts belonging to
+// one local user. Statistics uses this before any aggregation.
+func (s *Store) ListOperationalAccountsForOwner(ctx context.Context, ownerUserID int64) ([]Account, error) {
+	if ownerUserID <= 0 {
+		return nil, fmt.Errorf("channelstore: list operational telegram accounts: invalid owner")
+	}
+	return s.listOperationalAccounts(ctx, ownerUserID)
+}
+
+func (s *Store) listOperationalAccounts(ctx context.Context, ownerUserID int64) ([]Account, error) {
+	query := `
+		SELECT id, owner_user_id, server_key, network_type, remote_user_id,
+			remote_username, remote_display_name, phone_number_masked,
+			remote_first_name, remote_last_name, avatar_photo_id, profile_updated_at,
+			status, created_at, last_disconnected_at
+		FROM telegram_accounts
+		WHERE owner_user_id IS NOT NULL AND deleted_at IS NULL AND status != ?`
+	args := []any{AccountStatusQuarantined}
+	if ownerUserID > 0 {
+		query += ` AND owner_user_id = ?`
+		args = append(args, ownerUserID)
+	}
+	query += ` ORDER BY created_at DESC, id DESC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("channelstore: list operational telegram accounts: %w", err)
+	}
+	defer rows.Close()
+	out := []Account{}
+	for rows.Next() {
+		var (
+			rec                                   Account
+			owner                                 sql.NullInt64
+			profileUpdated, created, disconnected sql.NullString
+		)
+		if err := rows.Scan(&rec.ID, &owner, &rec.ServerKey, &rec.NetworkType,
+			&rec.RemoteUserID, &rec.RemoteUsername, &rec.RemoteDisplayName, &rec.PhoneNumberMasked,
+			&rec.RemoteFirstName, &rec.RemoteLastName, &rec.AvatarPhotoID, &profileUpdated,
+			&rec.Status, &created, &disconnected); err != nil {
+			return nil, fmt.Errorf("channelstore: list operational telegram accounts: %w", err)
+		}
+		rec.OwnerUserID = owner.Int64
+		rec.ProfileUpdatedAt = parseTime(profileUpdated.String)
+		rec.CreatedAt = parseTime(created.String)
+		rec.LastDisconnectedAt = parseTime(disconnected.String)
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("channelstore: list operational telegram accounts: %w", err)
 	}
 	return out, nil
 }
@@ -582,6 +714,7 @@ WHERE NOT EXISTS (SELECT 1 FROM telegram_accounts WHERE id = ?)`,
 
 const selectAccountColumns = `SELECT id, owner_user_id, server_key, network_type,
 	remote_user_id, remote_username, remote_display_name, phone_number_masked,
+	remote_first_name, remote_last_name, avatar_photo_id, profile_updated_at,
 	status,
 	session_enc_version, session_nonce, session_ciphertext, session_enc_key_version,
 	created_at, authorized_at, last_connected_at, last_disconnected_at,
@@ -589,14 +722,15 @@ const selectAccountColumns = `SELECT id, owner_user_id, server_key, network_type
 
 func scanAccount(row scanner) (Account, error) {
 	var (
-		a                                   Account
-		owner                               sql.NullInt64
-		nonce, ciphertext                   []byte
-		authorized, connected, disconnected sql.NullString
-		created, updated                    string
+		a                                                   Account
+		owner                                               sql.NullInt64
+		nonce, ciphertext                                   []byte
+		authorized, connected, disconnected, profileUpdated sql.NullString
+		created, updated                                    string
 	)
 	if err := row.Scan(&a.ID, &owner, &a.ServerKey, &a.NetworkType,
 		&a.RemoteUserID, &a.RemoteUsername, &a.RemoteDisplayName, &a.PhoneNumberMasked,
+		&a.RemoteFirstName, &a.RemoteLastName, &a.AvatarPhotoID, &profileUpdated,
 		&a.Status,
 		&a.Session.Version, &nonce, &ciphertext, &a.SessionEncKeyVersion,
 		&created, &authorized, &connected, &disconnected,
@@ -610,6 +744,7 @@ func scanAccount(row scanner) (Account, error) {
 	a.AuthorizedAt = parseTime(authorized.String)
 	a.LastConnectedAt = parseTime(connected.String)
 	a.LastDisconnectedAt = parseTime(disconnected.String)
+	a.ProfileUpdatedAt = parseTime(profileUpdated.String)
 	return a, nil
 }
 

@@ -75,6 +75,12 @@ func (p *mismatchedAccountProber) ReadyAccount(ctx context.Context, socket strin
 	return p.fakeProber.Ready(ctx, socket)
 }
 
+type accountLifecycleProber struct{ *fakeProber }
+
+func (p accountLifecycleProber) ReadyAccount(ctx context.Context, socket string, _ supervisor.AccountMetadata) error {
+	return p.fakeProber.Ready(ctx, socket)
+}
+
 type readyOnlyProber struct{}
 
 func (readyOnlyProber) Ready(context.Context, string) error { return nil }
@@ -615,6 +621,58 @@ func TestSupervisorLogsCarryOnlyAnOpaqueAccountID(t *testing.T) {
 	for _, forbidden := range []string{"+98", "0912", "phone", "session bytes", "api_hash", "APIHash"} {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("the log leaked %q:\n%s", forbidden, out)
+		}
+	}
+}
+
+// A PID-only liveness message cannot be correlated to a send's persisted
+// account. The per-account probe line must name the same opaque account ID as
+// the surrounding lifecycle events.
+func TestAccountLivenessProbeLogNamesTheAccount(t *testing.T) {
+	logs := &logLines{}
+	opts := accountOptions(t)
+	opts.Logf = logs.logf
+	opts.LivenessInterval = 5 * time.Millisecond
+	opts.LivenessFailures = 1
+	opts.MaxRestartAttempts = 0
+	opts.Sleep = (&noSleep{}).sleep
+
+	launcher := &fakeLauncher{}
+	prober := newProber()
+	sup := supervisor.New(opts, launcher, accountLifecycleProber{fakeProber: prober})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = sup.RunAccounts(ctx, nil)
+	}()
+	ref := account("acc_aaaaaaaaaaaaaaaaaaaaaaaaaa", 1)
+	if err := sup.Add(ref); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	waitFor(t, func() bool {
+		state, ok := sup.AccountState(ref.ID)
+		return ok && state.Phase == supervisor.PhaseRunning
+	}, "account worker to become ready")
+
+	paths, err := supervisor.AccountPaths(opts.RunDir, opts.SessionDir, opts.PeerDir, ref.ID)
+	if err != nil {
+		t.Fatalf("AccountPaths: %v", err)
+	}
+	prober.setFailure(paths.SocketPath, errors.New("probe failed"))
+	waitFor(t, func() bool {
+		return strings.Contains(logs.all(), "probe 1/1 failed")
+	}, "the account liveness failure to be logged")
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the account supervisor did not stop")
+	}
+
+	for _, line := range strings.Split(logs.all(), "\n") {
+		if strings.Contains(line, "probe 1/1 failed") && !strings.Contains(line, ref.ID) {
+			t.Fatalf("liveness probe log cannot be correlated to account %s: %q", ref.ID, line)
 		}
 	}
 }

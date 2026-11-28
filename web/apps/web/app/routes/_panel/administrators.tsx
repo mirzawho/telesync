@@ -1,7 +1,7 @@
 import {
-  Link,
   redirect,
   useNavigation,
+  useRevalidator,
   useSearchParams,
   useSubmit,
 } from "react-router"
@@ -15,11 +15,18 @@ import {
 } from "@/components/administrators/administrator-dialogs"
 import { AdministratorPermissionsDialog } from "@/components/administrators/permissions-dialog"
 import { ConfirmDialog } from "@/components/confirm-dialog"
+import { DataPagination } from "@/components/data-pagination"
+import { DataTable, type DataTableColumn } from "@/components/data-table"
+import { DataToolbar } from "@/components/data-toolbar"
 import { PageHeader } from "@/components/page-header"
 import { PageError, PageShell, pageMeta, section } from "@/lib/page"
-import { faDateTime, faDigits } from "@/components/persian-digits"
-import { SearchInput } from "@/components/search-input"
-import { EmptyState, ErrorState, LoadingState } from "@/components/states"
+import { faDateTime } from "@/components/persian-digits"
+import {
+  EmptyState,
+  EmptyStateSurface,
+  ErrorState,
+  LoadingState,
+} from "@/components/states"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -29,23 +36,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@workspace/ui/components/table"
 import { useToast } from "@workspace/ui/components/toast"
 
-import { ApiError, apiRequest } from "@/lib/api"
-import {
-  catalogFromForm,
-  draftFromForm,
-  resourceGrants,
-  type PermissionsPayload,
-} from "@/lib/admin-permissions"
+import { ApiError, apiRequest, isConnectionError } from "@/lib/api"
+import { ensureAppResource, invalidateAppResource } from "@/lib/app-resources"
+import type { PermissionsPayload } from "@/lib/admin-permissions"
 import {
   createUserBody,
   describeWriteFailure,
@@ -53,19 +48,24 @@ import {
   updateUserBody,
   type AdministratorFieldErrors,
 } from "@/lib/admin-users"
-import { LOGIN_REDIRECT_TO, listAll, requireSession } from "@/lib/session"
+import {
+  invalidateCurrentUser,
+  LOGIN_REDIRECT_TO,
+  requireSession,
+} from "@/lib/session"
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
+  pageCorrectionHref,
+  pageParams,
+  readPageSize,
+} from "@/lib/pagination"
 import { strip, requestURL } from "@/path"
-import type {
-  Category,
-  Channel,
-  GlobalPermission,
-  User,
-  WordPressSite,
-} from "@/lib/types"
+import type { User } from "@/lib/types"
 
 import type { Route } from "./+types/administrators"
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = DEFAULT_PAGE_SIZE
 
 interface UserList {
   users: User[]
@@ -102,6 +102,9 @@ type LoaderData =
       status: "ok"
       users: User[]
       currentPage: number
+      pageSize: number
+      total: number | null
+      totalPages: number | null
       hasMore: boolean
       q: string
       canManage: boolean
@@ -126,22 +129,37 @@ function loginRedirect(request: Request): Response {
 export async function clientLoader({
   request,
   context,
-}: Route.LoaderArgs): Promise<LoaderData> {
+}: Route.LoaderArgs): Promise<LoaderData | Response> {
   const { token, me } = await requireSession(request)
   const url = requestURL(request)
   const q = (url.searchParams.get("q") ?? "").trim()
   const currentPage = positiveInt(url.searchParams.get("page"))
+  const pageSize = readPageSize(url.searchParams.get("per_page"))
   const page: PageTitle = { title: "مدیرها" }
 
   try {
-    const { data, meta } = await apiRequest<UserList>("GET", "/local/users", {
+    const { data, meta } = await ensureAppResource<UserList>(
       token,
-      query: { page: currentPage, per_page: PAGE_SIZE, q: q || undefined },
-    })
+      "/local/users",
+      { page: currentPage, per_page: pageSize, q: q || undefined }
+    )
+    const total = meta.total ?? null
+    const totalPages = meta.total_pages ?? null
+    const correction = pageCorrectionHref(
+      url,
+      currentPage,
+      pageSize,
+      total,
+      totalPages
+    )
+    if (correction) return redirect(strip(correction))
     return {
       status: "ok",
       users: data.users ?? [],
       currentPage,
+      pageSize,
+      total,
+      totalPages,
       hasMore: meta.has_more ?? false,
       q,
       canManage: Boolean(me.access?.users),
@@ -166,6 +184,7 @@ export async function clientLoader({
 
 interface AdminActionData {
   error?: string
+  connectionError?: boolean
   intent?: string
   values?: {
     id?: string
@@ -177,14 +196,6 @@ interface AdminActionData {
   // Successful permission load, served through the permissions fetcher.
   permissions?: PermissionsPayload
   permissionsError?: string
-  // The catalog the pickers choose from; null when it could not be loaded or
-  // was not asked for.
-  channels?: Channel[] | null
-  categories?: Category[] | null
-  // The WordPress sites this administrator may see. Unlike the other two there
-  // is no /auth/me access flag for them, so the listing itself decides (it
-  // answers 403 when none is visible) and null means "not loaded".
-  sites?: WordPressSite[] | null
 }
 
 const intents = new Set([
@@ -252,6 +263,7 @@ export async function clientAction({
             password,
           }),
         })
+        invalidateAppResource(token, "/local/users")
         return redirect(strip(requestURL(request).pathname))
       }
       case "update": {
@@ -267,6 +279,8 @@ export async function clientAction({
           token,
           body: updateUserBody({ fullname, username, is_active: isActive }),
         })
+        invalidateAppResource(token, "/local/users")
+        if (id === me.id) invalidateCurrentUser(token)
         return redirect(strip(requestURL(request).pathname))
       }
       case "password": {
@@ -282,6 +296,8 @@ export async function clientAction({
           token,
           body: passwordBody(password),
         })
+        invalidateAppResource(token, "/local/users")
+        if (id === me.id) invalidateCurrentUser(token)
         return redirect(strip(requestURL(request).pathname))
       }
       case "delete": {
@@ -290,7 +306,9 @@ export async function clientAction({
           userPath(id as number),
           { token }
         )
-        return redirect(strip(requestURL(request).pathname))
+        invalidateAppResource(token, "/local/users")
+        const url = requestURL(request)
+        return redirect(strip(`${url.pathname}${url.search}`))
       }
       case "permissions-load": {
         const { data } = await apiRequest<UserResponse>(
@@ -300,56 +318,8 @@ export async function clientAction({
         )
         const permissions: PermissionsPayload = {
           global: data.user.permissions?.global ?? [],
-          channels: data.user.permissions?.channels ?? [],
-          categories: data.user.permissions?.categories ?? [],
-          // Omitted when the shape carried no field, so a save that ran against
-          // such a shape posts no site list at all rather than revoking them.
-          wordpress: data.user.permissions?.wordpress,
         }
-        // The pickers need the whole catalog, not just the rows the subject may
-        // see. Loaded only when the dialog can show a picker at all.
-        const canPickChannels =
-          me.access?.channels || permissions.channels.length > 0
-        const canPickCategories =
-          me.access?.categories || permissions.categories.length > 0
-        // WordPress sits behind no /auth/me access flag: the listing itself is
-        // the only answer to "may this administrator see sites". A refusal
-        // (403, or an unconfigured store) becomes a null catalog and the save
-        // then keeps whatever is stored.
-        const [channels, categories, sites] = await Promise.all([
-          canPickChannels
-            ? pickOrNull(
-                listAll<Channel>(
-                  token,
-                  "/local/channels",
-                  (d) => (d as { channels: Channel[] }).channels
-                )
-              )
-            : null,
-          canPickCategories
-            ? pickOrNull(
-                listAll<Category>(
-                  token,
-                  "/local/categories",
-                  (d) => (d as { categories: Category[] }).categories
-                )
-              )
-            : null,
-          // The collection is not paginated: GET /local/wordpress answers every
-          // visible site and refuses page/per_page as unknown query parameters,
-          // so listAll must not be used here.
-          pickOrNull(
-            apiRequest<{ sites: WordPressSite[] }>("GET", "/local/wordpress", {
-              token,
-            }).then((result) => ({ rows: result.data.sites ?? [] }))
-          ),
-        ])
-        return {
-          permissions,
-          channels,
-          categories,
-          sites,
-        }
+        return { permissions }
       }
       default: {
         // intent === "permissions": replace the whole set.
@@ -362,44 +332,32 @@ export async function clientAction({
         if (!me.access?.users) {
           return { error: "شما مجوز مدیریت دسترسی‌ها را ندارید.", intent }
         }
-        const draft = draftFromForm(form)
-        const body: Record<string, unknown> = {
-          global_permissions: draft.globals,
-          channel_permissions: resourceGrants(
-            draft,
-            "channels",
-            catalogFromForm(form, "channels")
-          ),
-          category_permissions: resourceGrants(
-            draft,
-            "categories",
-            catalogFromForm(form, "categories")
-          ),
-        }
-        // WordPress is optional on the PUT: `wordpress_permissions` present
-        // replaces the stored per-site grants (even as []), absent keeps them.
-        // The form posts `site_ids` only when it has a per-site shape to edit.
-        if (draft.sitesEditable) {
-          body.wordpress_permissions = resourceGrants(
-            draft,
-            "wordpress",
-            catalogFromForm(form, "wordpress")
-          )
+        const rawGlobals = String(form.get("global_permissions") ?? "[]")
+        const globals: unknown = JSON.parse(rawGlobals)
+        if (
+          !Array.isArray(globals) ||
+          globals.some((value) => typeof value !== "string")
+        ) {
+          throw new SyntaxError("invalid global permissions")
         }
         await apiRequest<unknown>(
           "PUT",
           `${userPath(id as number)}/permissions`,
           {
             token,
-            body,
+            body: { global_permissions: globals },
           }
         )
+        invalidateAppResource(token, "/local/users")
         return redirect(strip(requestURL(request).pathname))
       }
     }
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.status === 401) throw loginRedirect(request)
+      if (isConnectionError(error)) {
+        return { intent, values, connectionError: true }
+      }
       if (intent === "permissions-load") {
         return { permissionsError: error.message }
       }
@@ -435,7 +393,7 @@ type DialogState =
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   return (
     <PageShell title="مدیرها">
-      <PageError error={error} />
+      <PageError error={error} title="مدیران" />
     </PageShell>
   )
 }
@@ -445,6 +403,7 @@ export default function Administrators({
   actionData,
 }: Route.ComponentProps) {
   const navigation = useNavigation()
+  const revalidator = useRevalidator()
   const { toast } = useToast()
   const submit = useSubmit()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -467,6 +426,19 @@ export default function Administrators({
   const initialQ = loaderData.status === "ok" ? loaderData.q : ""
   const [q, setQ] = React.useState(initialQ)
   React.useEffect(() => setQ(initialQ), [initialQ])
+  const changePage = (page: number) => {
+    const next = pageParams(
+      searchParams,
+      page,
+      loaderData.status === "ok" ? loaderData.pageSize : PAGE_SIZE
+    )
+    setSearchParams(next, { preventScrollReset: true })
+  }
+  const changePageSize = (pageSize: number) => {
+    setSearchParams(pageParams(searchParams, 1, pageSize), {
+      preventScrollReset: true,
+    })
+  }
 
   // Reopen the dialog that produced an error, so the message appears in it.
   React.useEffect(() => {
@@ -492,7 +464,12 @@ export default function Administrators({
   React.useEffect(() => {
     // Only page-level submits (the dialog's own Save) close it; the fetcher's
     // permission loads never move the page navigation.
-    if (wasSubmitting.current && !submitting && !actionData?.error) {
+    if (
+      wasSubmitting.current &&
+      !submitting &&
+      !actionData?.error &&
+      !actionData?.connectionError
+    ) {
       setDialog(null)
       setDeleting(null)
       // A redirect has no payload, so the finished intent names the result.
@@ -572,43 +549,32 @@ export default function Administrators({
       />
 
       {loaderData.status !== "ok" ? (
-        <ErrorState
-          title={
-            loaderData.status === "forbidden" ? "دسترسی مجاز نیست" : undefined
-          }
-          message={loaderData.message}
-          onRetry={() => window.location.reload()}
-        />
+        loaderData.status === "forbidden" ? (
+          <ErrorState title="دسترسی مجاز نیست" message={loaderData.message} />
+        ) : (
+          <ErrorState
+            title="بارگذاری مدیرها ناموفق بود"
+            message={loaderData.message}
+            onRetry={() => revalidator.revalidate()}
+          />
+        )
       ) : (
         <>
-          <form
-            onSubmit={onSearch}
-            className="flex flex-wrap items-center gap-2"
-            role="search"
-          >
-            <SearchInput
-              name="q"
-              value={q}
-              onChange={setQ}
-              placeholder="جستجوی مدیر…"
-              className="w-full sm:w-72"
-            />
-            {loaderData.q && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setQ("")
-                  setSearchParams({})
-                }}
-              >
-                حذف جستجو
-              </Button>
-            )}
-          </form>
+          <AdministratorsToolbar
+            query={q}
+            onQueryChange={setQ}
+            onSearch={onSearch}
+            hasQuery={Boolean(loaderData.q)}
+            onClear={() => {
+              setQ("")
+              const next = new URLSearchParams(searchParams)
+              next.delete("q")
+              next.delete("page")
+              setSearchParams(next)
+            }}
+          />
 
-          <div className="rounded-xl border bg-card">
+          <EmptyStateSurface empty={!loading && loaderData.users.length === 0}>
             {loading ? (
               <LoadingState label="در حال بارگذاری مدیرها…" />
             ) : loaderData.users.length === 0 ? (
@@ -636,32 +602,35 @@ export default function Administrators({
                 onDelete={setDeleting}
               />
             )}
-          </div>
+          </EmptyStateSurface>
 
-          <nav
-            className="flex items-center justify-between"
-            aria-label="صفحه‌بندی"
-          >
-            <p className="text-xs text-muted-foreground">
-              صفحه {faDigits(loaderData.currentPage)}
-            </p>
-            <div className="flex items-center gap-2">
-              <PageLink
-                params={searchParams}
-                target={loaderData.currentPage - 1}
-                enabled={loaderData.currentPage > 1 && !loading}
-              >
-                صفحه قبل
-              </PageLink>
-              <PageLink
-                params={searchParams}
-                target={loaderData.currentPage + 1}
-                enabled={loaderData.hasMore && !loading}
-              >
-                صفحه بعد
-              </PageLink>
-            </div>
-          </nav>
+          <DataPagination
+            pagination={{
+              ...(loaderData.total === null
+                ? {
+                    kind: "unknown-total" as const,
+                    previousPage:
+                      loaderData.currentPage > 1
+                        ? loaderData.currentPage - 1
+                        : undefined,
+                    nextPage: loaderData.hasMore
+                      ? loaderData.currentPage + 1
+                      : undefined,
+                  }
+                : {
+                    kind: "known-total" as const,
+                    total: loaderData.total,
+                    totalPages: loaderData.totalPages ?? undefined,
+                  }),
+              page: loaderData.currentPage,
+              pageSize: loaderData.pageSize,
+              allowedPageSizes: [...PAGE_SIZE_OPTIONS],
+              pageItemCount: loaderData.users.length,
+              disabled: loading,
+              onPageChange: changePage,
+              onPageSizeChange: changePageSize,
+            }}
+          />
         </>
       )}
 
@@ -760,11 +729,76 @@ export default function Administrators({
 
 // Physical left, not RTL start: the actions column stays pinned while the
 // table scrolls under it, and bg-background keeps text from showing through.
-const ACTIONS_HEAD = "sticky left-0 z-20 w-12 bg-background text-end"
+const ACTIONS_HEAD = "w-12 text-end"
 const ACTIONS_CELL = "sticky left-0 z-10 bg-background text-end"
+
+const administratorColumns: DataTableColumn<User>[] = [
+  {
+    id: "name",
+    header: "نام مستعار",
+    cell: (user) => <span className="font-medium">{user.fullname}</span>,
+  },
+  {
+    id: "username",
+    header: "نام کاربری",
+    cell: (user) => user.username,
+    className: "text-muted-foreground",
+    dir: "ltr",
+  },
+  {
+    id: "status",
+    header: "وضعیت",
+    cell: (user) =>
+      user.is_active ? (
+        <Badge variant="success">فعال</Badge>
+      ) : (
+        <Badge variant="muted">غیرفعال</Badge>
+      ),
+  },
+  {
+    id: "created-at",
+    header: "تاریخ ایجاد",
+    cell: (user) => faDateTime(user.created_at),
+    className: "text-muted-foreground",
+  },
+]
 
 // Single-line cells keep row heights even; the shared Table's container scrolls
 // instead of the page.
+export function AdministratorsToolbar({
+  query,
+  onQueryChange,
+  onSearch,
+  hasQuery,
+  onClear,
+}: {
+  query: string
+  onQueryChange: (value: string) => void
+  onSearch: (event: React.FormEvent<HTMLFormElement>) => void
+  hasQuery: boolean
+  onClear: () => void
+}) {
+  return (
+    <form onSubmit={onSearch} role="search" className="w-full">
+      <DataToolbar
+        search={{
+          name: "q",
+          value: query,
+          onChange: onQueryChange,
+          placeholder: "جستجوی مدیر…",
+        }}
+        actions={
+          hasQuery ? (
+            <Button type="button" variant="ghost" size="sm" onClick={onClear}>
+              حذف جستجو
+            </Button>
+          ) : null
+        }
+      />
+    </form>
+  )
+}
+
 export function AdministratorsTable({
   users,
   canManage,
@@ -783,51 +817,26 @@ export function AdministratorsTable({
   onDelete: (user: User) => void
 }) {
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>نام مستعار</TableHead>
-          <TableHead>نام کاربری</TableHead>
-          <TableHead>وضعیت</TableHead>
-          <TableHead>تاریخ ایجاد</TableHead>
-          <TableHead className={ACTIONS_HEAD}>
-            <span className="sr-only">عملیات</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {users.map((user) => (
-          <TableRow key={user.id}>
-            <TableCell className="font-medium">{user.fullname}</TableCell>
-            <TableCell className="text-muted-foreground" dir="ltr">
-              {user.username}
-            </TableCell>
-            <TableCell>
-              {user.is_active ? (
-                <Badge variant="success">فعال</Badge>
-              ) : (
-                <Badge variant="muted">غیرفعال</Badge>
-              )}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {faDateTime(user.created_at)}
-            </TableCell>
-            <TableCell className={ACTIONS_CELL}>
-              {canManage && (
-                <UserMenu
-                  user={user}
-                  self={user.id === meId}
-                  onEdit={() => onEdit(user)}
-                  onPassword={() => onPassword(user)}
-                  onPermissions={() => onPermissions(user)}
-                  onDelete={() => onDelete(user)}
-                />
-              )}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <DataTable<User>
+      rows={users}
+      columns={administratorColumns}
+      getRowKey={(user) => user.id}
+      actionsHeader={<span className="sr-only">عملیات</span>}
+      actionsHeaderClassName={ACTIONS_HEAD}
+      actionsCellClassName={ACTIONS_CELL}
+      actions={(user) =>
+        canManage ? (
+          <UserMenu
+            user={user}
+            self={user.id === meId}
+            onEdit={() => onEdit(user)}
+            onPassword={() => onPassword(user)}
+            onPermissions={() => onPermissions(user)}
+            onDelete={() => onDelete(user)}
+          />
+        ) : null
+      }
+    />
   )
 }
 
@@ -882,44 +891,4 @@ function UserMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   )
-}
-
-function PageLink({
-  params,
-  target,
-  enabled,
-  children,
-}: {
-  params: URLSearchParams
-  target: number
-  enabled: boolean
-  children: React.ReactNode
-}) {
-  const next = new URLSearchParams(params)
-  if (target <= 1) next.delete("page")
-  else next.set("page", String(target))
-  const query = next.toString()
-  const to = query ? `?${query}` : "?"
-
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      disabled={!enabled}
-      render={enabled ? <Link to={to} preventScrollReset /> : undefined}
-    >
-      {children}
-    </Button>
-  )
-}
-
-// pickOrNull resolves a catalog listing to its rows, or null when it could not
-// be loaded: the dialog then shows its picker empty rather than failing to
-// open because a side list did not arrive.
-async function pickOrNull<T>(listing: Promise<{ rows: T[] }>) {
-  try {
-    return (await listing).rows
-  } catch {
-    return null
-  }
 }

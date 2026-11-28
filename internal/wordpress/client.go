@@ -41,6 +41,31 @@ type SiteInfo struct {
 	SiteIconURL *string
 }
 
+// HealthProbeStatus is a sanitized outcome for an independent, read-only
+// health request. It never contains remote error text.
+type HealthProbeStatus string
+
+const (
+	HealthProbeHealthy            HealthProbeStatus = "healthy"
+	HealthProbeUnavailable        HealthProbeStatus = "unavailable"
+	HealthProbeInvalidCredentials HealthProbeStatus = "invalid_credentials"
+	HealthProbePermissionDenied   HealthProbeStatus = "permission_denied"
+	HealthProbeTimeout            HealthProbeStatus = "timeout"
+	HealthProbeTLSError           HealthProbeStatus = "tls_error"
+	HealthProbeUnexpectedResponse HealthProbeStatus = "unexpected_response"
+	HealthProbeUnknown            HealthProbeStatus = "unknown"
+)
+
+// HealthProbeResult contains only bounded, curated response metadata. User
+// identity is populated only by a successful authenticated current-user probe.
+type HealthProbeResult struct {
+	Status         HealthProbeStatus
+	HTTPStatus     int
+	ResponseTimeMS *int64
+	UserID         *int64
+	Username       string
+}
+
 // Client talks to WordPress sites.
 type Client struct {
 	policy   Policy
@@ -123,6 +148,142 @@ func (c *Client) Probe(ctx context.Context, baseURL, username, password string) 
 		}
 	}
 	return info, nil
+}
+
+// CheckPublicWebsite performs an unauthenticated GET of the registered base
+// URL. Any HTTP response proves that the host answered; 401/403 are not
+// conflated with network unavailability.
+func (c *Client) CheckPublicWebsite(ctx context.Context, baseURL string) HealthProbeResult {
+	return c.healthGET(ctx, baseURL, "", "", "", func(status int, _ http.Header, _ []byte) HealthProbeStatus {
+		if status >= 200 && status < 500 {
+			return HealthProbeHealthy
+		}
+		if status >= 500 {
+			return HealthProbeUnexpectedResponse
+		}
+		return HealthProbeUnknown
+	})
+}
+
+// CheckPublicREST performs an unauthenticated GET of the WordPress REST index
+// and requires a JSON object containing the standard routes index.
+func (c *Client) CheckPublicREST(ctx context.Context, baseURL string) HealthProbeResult {
+	return c.healthGET(ctx, baseURL, "/wp-json/", "", "", func(status int, headers http.Header, body []byte) HealthProbeStatus {
+		if status < 200 || status >= 300 || !isJSONContentType(headers.Get("Content-Type")) {
+			return HealthProbeUnexpectedResponse
+		}
+		var index struct {
+			Routes map[string]json.RawMessage `json:"routes"`
+		}
+		if json.Unmarshal(body, &index) != nil || len(index.Routes) == 0 {
+			return HealthProbeUnexpectedResponse
+		}
+		return HealthProbeHealthy
+	})
+}
+
+// CheckAuthentication validates the site's configured Basic Authentication
+// with a read-only current-user request. A generic 403 is not enough to call a
+// credential invalid; WordPress's REST error code distinguishes permissions.
+func (c *Client) CheckAuthentication(ctx context.Context, baseURL, username, password string) HealthProbeResult {
+	if username == "" {
+		return HealthProbeResult{Status: HealthProbeUnknown}
+	}
+	return c.healthGET(ctx, baseURL, "/wp-json/wp/v2/users/me?context=edit", username, password,
+		func(status int, headers http.Header, body []byte) HealthProbeStatus {
+			var payload struct {
+				ID   int64  `json:"id"`
+				Slug string `json:"slug"`
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(body, &payload)
+			switch {
+			case status == http.StatusUnauthorized && (payload.Code == "rest_not_logged_in" ||
+				payload.Code == "incorrect_password" || payload.Code == "invalid_username"):
+				return HealthProbeInvalidCredentials
+			case status == http.StatusForbidden && (payload.Code == "rest_forbidden" ||
+				payload.Code == "rest_user_cannot_view"):
+				return HealthProbePermissionDenied
+			case status < 200 || status >= 300 ||
+				!isJSONContentType(headers.Get("Content-Type")):
+				return HealthProbeUnexpectedResponse
+			case payload.ID <= 0 || payload.Slug == "":
+				return HealthProbeUnexpectedResponse
+			default:
+				return HealthProbeHealthy
+			}
+		})
+}
+
+type healthResponseClassifier func(int, http.Header, []byte) HealthProbeStatus
+
+func (c *Client) healthGET(
+	ctx context.Context,
+	baseURL, path, username, password string,
+	classify healthResponseClassifier,
+) HealthProbeResult {
+	base, err := NormalizeBaseURL(baseURL, c.policy)
+	if err != nil {
+		return HealthProbeResult{Status: HealthProbeUnknown}
+	}
+	target := base + path
+	started := time.Now()
+	requestCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return HealthProbeResult{Status: HealthProbeUnknown}
+	}
+	if username != "" {
+		req.SetBasicAuth(username, password)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "telesync")
+	client := c.httpClient()
+	resp, err := client.Do(req)
+	if err != nil {
+		status := HealthProbeUnavailable
+		if isTimeout(err) || errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
+			status = HealthProbeTimeout
+		} else if strings.Contains(strings.ToLower(err.Error()), "certificate") ||
+			strings.Contains(strings.ToLower(err.Error()), "tls") {
+			status = HealthProbeTLSError
+		}
+		return HealthProbeResult{Status: status, ResponseTimeMS: elapsedMilliseconds(time.Since(started))}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
+	if err != nil || int64(len(body)) > c.maxBody {
+		return HealthProbeResult{
+			Status: HealthProbeUnexpectedResponse, HTTPStatus: resp.StatusCode,
+			ResponseTimeMS: elapsedMilliseconds(time.Since(started)),
+		}
+	}
+	result := HealthProbeResult{
+		Status: classify(resp.StatusCode, resp.Header, body), HTTPStatus: resp.StatusCode,
+		ResponseTimeMS: elapsedMilliseconds(time.Since(started)),
+	}
+	if result.Status == HealthProbeHealthy && username != "" {
+		var identity struct {
+			ID   int64  `json:"id"`
+			Slug string `json:"slug"`
+		}
+		if json.Unmarshal(body, &identity) == nil && identity.ID > 0 && identity.Slug != "" {
+			result.UserID = &identity.ID
+			result.Username = identity.Slug
+		}
+	}
+	return result
+}
+
+func elapsedMilliseconds(elapsed time.Duration) *int64 {
+	value := int64(elapsed / time.Millisecond)
+	return &value
+}
+
+func isJSONContentType(raw string) bool {
+	mediaType := contentTypeOf(raw)
+	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 }
 
 // httpClient is the one client every request uses.

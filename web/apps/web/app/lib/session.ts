@@ -1,17 +1,27 @@
 import { redirect } from "react-router"
 
 import { requestURL, strip } from "@/path"
-import { ApiError, apiRequest, type PageMeta } from "./api"
+import { ApiError, apiRequest, setAuthLostHandler, type PageMeta } from "./api"
+import { ensureAppResource, resetAuthenticatedAppState } from "./app-resources"
 
 // The browser's session: the access token the login issued, and the account it
 // names. The token is kept in sessionStorage, which is per tab and gone when
 // the tab is; a new tab starts from the login page.
 //
-// The API is the authority on the token: /auth/me is asked on every panel
-// navigation, so a token that expired or was revoked ends the session on the
-// next click rather than as an error inside a page.
+// The API is the authority on the token. Current-user data is cached for this
+// tab's authenticated session and refreshed when that identity is replaced,
+// invalidated after a profile change, or rejected with 401.
 
 const tokenKey = "telesync.panel.token"
+
+interface CurrentUserCache {
+  token: string
+  generation: number
+  request: Promise<Me>
+}
+
+let currentUserCache: CurrentUserCache | undefined
+let sessionGeneration = 0
 
 export function getToken(): string | null {
   try {
@@ -22,6 +32,7 @@ export function getToken(): string | null {
 }
 
 export function setToken(token: string | null) {
+  const previousToken = getToken()
   try {
     if (token) {
       window.sessionStorage.setItem(tokenKey, token)
@@ -31,6 +42,8 @@ export function setToken(token: string | null) {
   } catch {
     // A browser that refuses storage runs the session for this page only.
   }
+  if (previousToken !== token) resetAuthenticatedAppState()
+  invalidateCurrentUser()
 }
 
 export interface Me {
@@ -47,6 +60,9 @@ export interface Me {
     categories: boolean
     users: boolean
     servers: boolean
+    stats?: boolean
+    stats_all_resources?: boolean
+    stats_hardware?: boolean
     // automation is the "automation.view" global permission: the automation
     // area and its histories. A summary that omits the flag grants nothing.
     automation: boolean
@@ -60,11 +76,43 @@ export interface PanelSession {
 
 export const LOGIN_REDIRECT_TO = "/login"
 
+// Current-user data belongs to the authenticated session, not to a route or
+// selected channel. Call this after a successful operation that changes the
+// signed-in user's profile or permissions.
+export function invalidateCurrentUser(token?: string) {
+  if (token && token !== getToken()) return
+  currentUserCache = undefined
+  sessionGeneration++
+}
+
+setAuthLostHandler((token) => {
+  if (token && token === getToken()) setToken(null)
+})
+
+function currentUser(token: string): Promise<Me> {
+  const generation = sessionGeneration
+  if (
+    currentUserCache?.token === token &&
+    currentUserCache.generation === generation
+  ) {
+    return currentUserCache.request
+  }
+
+  const request = apiRequest<Me>("GET", "/auth/me", { token }).then(
+    ({ data }) => data
+  )
+  const entry = { token, generation, request }
+  currentUserCache = entry
+  void request.catch(() => {
+    if (currentUserCache === entry) currentUserCache = undefined
+  })
+  return request
+}
+
 // requireSession is the guard every page that needs an account calls first,
-// in its loader. No token sends the browser straight to the login page; with
-// one, /auth/me decides whether it is still usable. An unreachable API is a
-// page-level error, not a logout: a network blip must not discard a valid
-// session.
+// in its loader. No token sends the browser straight to the login page. The
+// current-user response is cached for the lifetime of this session identity;
+// any API 401 clears that identity, while a network failure does not.
 //
 // The path is the router's own, without the basename (/login, /dashboard):
 // react-router adds the basename when it navigates, so a path that already
@@ -81,15 +129,27 @@ export async function requireSession(request: Request): Promise<PanelSession> {
 
   let me: Me
   try {
-    me = (await apiRequest<Me>("GET", "/auth/me", { token })).data
+    me = await currentUser(token)
   } catch (error) {
     if (error instanceof ApiError && error.isAuthLost) {
-      setToken(null)
+      const currentToken = getToken()
+      if (currentToken && token !== currentToken) {
+        return requireSession(request)
+      }
+      if (token === currentToken) setToken(null)
       throw redirect(
         `${LOGIN_REDIRECT_TO}?expired=1&next=${encodeURIComponent(redirectTo)}`
       )
     }
     throw error
+  }
+  // Do not let a response for an old session win a race with logout/login or
+  // an explicit current-user refresh.
+  if (
+    token !== getToken() ||
+    currentUserCache?.generation !== sessionGeneration
+  ) {
+    return requireSession(request)
   }
   return { token, me }
 }
@@ -106,9 +166,10 @@ export async function listAll<T>(
   const rows: T[] = []
   let meta: PageMeta = {}
   for (let page = 1; page <= limit; page++) {
-    const result = await apiRequest<unknown>("GET", path, {
-      token,
-      query: { ...query, page, per_page: 100 },
+    const result = await ensureAppResource<unknown>(token, path, {
+      ...query,
+      page,
+      per_page: 100,
     })
     rows.push(...pick(result.data))
     meta = result.meta

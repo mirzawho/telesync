@@ -126,7 +126,6 @@ func newAutoServices(t *testing.T, store *channelstore.Store, box webhooks.Secre
 	enqueuer := queue.NewEnqueuer(store, 5)
 	hooks, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: publicBaseURL,
-		BasePath:      basePath,
 		Webhooks: appconfig.WebhookConfig{
 			Timeout:                 15 * time.Second,
 			MaxAttempts:             5,
@@ -162,6 +161,7 @@ type autoEnv struct {
 	// no owning account is refused rather than run as somebody else.
 	accountID string
 	ownerUser int64
+	owner     identity
 	// basePath and publicBaseURL are the two deployment settings the media link
 	// in a webhook payload is built from, so a test can move either one and see
 	// what the payload says.
@@ -179,16 +179,23 @@ func newAutoEnv(t *testing.T, mutate ...func(*gateway.Config)) *autoEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := env.account(t, "automation-owner")
+	// The shared automation principal owns this Telegram account, so standard
+	// route fixtures exercise caller-owned account binding rather than the
+	// deployment operator credential.
+	owner := env.account(t, "automation-owner", channelstore.GlobalPermissions()...)
 	accountID := env.sessionAccount(t, owner, "official", channelstore.NetworkTelegram, readyWorker())
 	e := &autoEnv{
 		accountEnv:    env,
 		accountID:     accountID,
 		ownerUser:     owner.user.ID,
+		owner:         owner,
 		transport:     &autoTransport{status: http.StatusOK, response: `{"received":true}`},
 		encrypter:     encrypter,
 		publicBaseURL: autoPublicBaseURL,
 	}
+	// Automation route tests use the account-owning principal by default.
+	// Tests for the deployment token pass operatorToken explicitly.
+	e.session = owner.token
 	e.rewire(t, mutate...)
 	return e
 }
@@ -224,7 +231,7 @@ func (e *autoEnv) rewire(t *testing.T, mutate ...func(*gateway.Config)) {
 	cfg.AutomationStatus = e.services.status
 	cfg.AutomationEnabled = true
 	cfg.AutomationWorkers = 2
-	cfg.BasePath = e.basePath
+	cfg.AdminBasePath = e.basePath
 	cfg.PublicBaseURL = e.publicBaseURL
 	for _, fn := range mutate {
 		fn(&cfg)
@@ -242,12 +249,11 @@ func (e *autoEnv) restart(t *testing.T, method, who, path, body string) *httptes
 }
 
 // call sends one request and hands back the raw recorder, so a test can read the
-// exact bytes, the status and the headers the gateway wrote. The path is the one
-// the API documents, without the mount; the suite's own BasePath is applied
-// here, so a test written against /api/v1 runs the same under /admin.
+// exact bytes, the status and the headers the gateway wrote. API paths always
+// remain origin-rooted, irrespective of the test's admin mount.
 func (e *autoEnv) call(t *testing.T, who, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, e.basePath+path, strings.NewReader(body))
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("X-Request-Id", "auto-test")
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -664,8 +670,9 @@ func autoCreated(t *testing.T, rec *httptest.ResponseRecorder) {
 // autoWebhookPOST is the create body every test starts from. It is enabled
 // because the standard environment does name api.public_base_url, and a
 // disabled webhook is one no delivery will run.
-func autoWebhookPOST(name string, channelIDs ...int64) string {
+func autoWebhookPOST(accountID, name string, channelIDs ...int64) string {
 	body := map[string]any{
+		"account_id":         accountID,
 		"name":               name,
 		"description":        "one outbound webhook",
 		"enabled":            true,

@@ -366,6 +366,29 @@ func (s *Store) UpdateWebhook(ctx context.Context, rec automation.Webhook, secre
 	if !found {
 		return automation.Webhook{}, false, ErrWebhookNotFound
 	}
+	accountID := strings.TrimSpace(rec.AccountID)
+	// An empty value is also what callers written before account-scoped
+	// webhooks send. Preserve the stored binding in that case; clearing it is
+	// never an update operation. A legacy unbound webhook stays unbound unless
+	// the caller explicitly supplies an account.
+	if accountID == "" {
+		accountID = existing.AccountID
+	}
+	if accountID != "" && accountID != existing.AccountID {
+		var owner sql.NullInt64
+		err := s.db.QueryRowContext(ctx, `
+SELECT owner_user_id FROM telegram_accounts
+WHERE id = ? AND deleted_at IS NULL AND status != ?`, accountID, AccountStatusQuarantined).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !owner.Valid) {
+			return automation.Webhook{}, false, fmt.Errorf("%w: account is not available to this webhook owner", ErrInvalidWebhook)
+		}
+		if err != nil {
+			return automation.Webhook{}, false, fmt.Errorf("channelstore: update webhook account: %w", err)
+		}
+		if existing.OwnerUserID <= 0 || owner.Int64 != existing.OwnerUserID {
+			return automation.Webhook{}, false, fmt.Errorf("%w: account belongs to a different webhook owner", ErrInvalidWebhook)
+		}
+	}
 	// What the webhook will have after this update: a nil secret keeps the
 	// stored one, a non-nil empty box removes it, a sealed box replaces it.
 	stored := existing.HasSecret
@@ -384,12 +407,12 @@ func (s *Store) UpdateWebhook(ctx context.Context, rec automation.Webhook, secre
 		return automation.Webhook{}, false, err
 	}
 	row.createdBy = author
-	// The binding is carried over from the stored row and never from the
-	// request: an update changes what a webhook does, never whose it is.
+	// The owner is carried over from the stored row and never from the request.
+	// An explicit account change is accepted only above for that same owner.
 	row.rec.OwnerUserID = existing.OwnerUserID
-	row.rec.AccountID = existing.AccountID
+	row.rec.AccountID = accountID
 	for _, channelID := range rec.SourceChannelIDs {
-		if err := s.requireOwnedWebhookSource(ctx, existing.AccountID, channelID); err != nil {
+		if err := s.requireOwnedWebhookSource(ctx, accountID, channelID); err != nil {
 			return automation.Webhook{}, false, err
 		}
 	}
@@ -412,11 +435,11 @@ func (s *Store) UpdateWebhook(ctx context.Context, rec automation.Webhook, secre
 	args := append([]any{row.rec.Name, row.rec.Description, boolInt(row.rec.Enabled), row.rec.URL,
 		row.rec.Method, row.rec.AuthMode, row.rec.AuthHeader}, secretArgs...)
 	args = append(args, row.rec.Timeout.Milliseconds(), row.rec.MaxAttempts,
-		boolInt(row.rec.AllowLocalhost), formatTime(now), rec.ID)
+		boolInt(row.rec.AllowLocalhost), nullableText(accountID), formatTime(now), rec.ID)
 
 	res, err := tx.ExecContext(ctx, `
 UPDATE webhooks SET name = ?, description = ?, enabled = ?, url = ?, method = ?, auth_mode = ?, auth_header = ?, `+
-		secretSQL+`timeout_ms = ?, max_attempts = ?, allow_localhost = ?, updated_at = ? WHERE id = ?`, args...)
+		secretSQL+`timeout_ms = ?, max_attempts = ?, allow_localhost = ?, account_id = ?, updated_at = ? WHERE id = ?`, args...)
 	if err != nil {
 		return automation.Webhook{}, false, fmt.Errorf("channelstore: update webhook %d: %w", rec.ID, err)
 	}

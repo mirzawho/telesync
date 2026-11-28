@@ -59,6 +59,7 @@ func (e *wfEnv) input() automation.WorkflowInput {
 	dest.AccountID = e.account
 	return automation.WorkflowInput{
 		ManagedChannelID: e.channel.ID,
+		Name:             "Workflow",
 		AccountID:        e.account,
 		CreatedBy:        e.user.ID,
 		Destinations:     []automation.WorkflowDestination{dest},
@@ -86,6 +87,30 @@ func TestCreateWorkflowStoresTheConfiguration(t *testing.T) {
 	}
 	if silent, ok := wf.Destinations[0].Options["silent"].(bool); !ok || !silent {
 		t.Fatalf("options = %+v", wf.Destinations[0].Options)
+	}
+}
+
+func TestWorkflowMetadataIsTrimmedAndRoundTrips(t *testing.T) {
+	env := newWFEnv(t)
+	in := env.input()
+	in.Name = "  Daily briefing  "
+	in.Description = "  Morning updates  "
+	created, err := env.store.CreateWorkflow(context.Background(), in)
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+	if created.Name != "Daily briefing" || created.Description != "Morning updates" {
+		t.Fatalf("created metadata = (%q, %q)", created.Name, created.Description)
+	}
+
+	in.Name = "  Evening briefing "
+	in.Description = "  Updated summary "
+	updated, found, err := env.store.UpdateWorkflow(context.Background(), created.ID, in)
+	if err != nil || !found {
+		t.Fatalf("UpdateWorkflow: found=%v err=%v", found, err)
+	}
+	if updated.Name != "Evening briefing" || updated.Description != "Updated summary" {
+		t.Fatalf("updated metadata = (%q, %q)", updated.Name, updated.Description)
 	}
 }
 
@@ -146,6 +171,7 @@ func TestCreateWorkflowRefusesASecondWorkflowForOneChannel(t *testing.T) {
 func TestCreateWorkflowRefusesAnEnabledWorkflowWithoutDestinations(t *testing.T) {
 	env := newWFEnv(t)
 	draft := automation.WorkflowInput{
+		Name:             "Draft",
 		AccountID:        env.account,
 		ManagedChannelID: env.channel.ID, CreatedBy: env.user.ID, Enabled: true,
 	}
@@ -201,6 +227,7 @@ func TestCreateWorkflowRefusesADestinationThatMixesTypes(t *testing.T) {
 	}
 
 	wordpress := automation.WorkflowInput{
+		Name:             "WordPress workflow",
 		AccountID:        env.account,
 		ManagedChannelID: env.channel.ID,
 		CreatedBy:        env.user.ID,

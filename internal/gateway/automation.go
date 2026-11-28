@@ -30,6 +30,7 @@ const (
 
 type webhookView struct {
 	ID             int64                       `json:"id"`
+	AccountID      string                      `json:"account_id"`
 	Name           string                      `json:"name"`
 	Description    string                      `json:"description"`
 	Enabled        bool                        `json:"enabled"`
@@ -108,6 +109,9 @@ type attemptView struct {
 type workflowView struct {
 	ID                 int64                     `json:"id"`
 	ManagedChannelID   int64                     `json:"managed_channel_id"`
+	Name               string                    `json:"name"`
+	Description        string                    `json:"description"`
+	AccountID          string                    `json:"account_id"`
 	Enabled            bool                      `json:"enabled"`
 	AIEnabled          bool                      `json:"ai_enabled"`
 	AIPrompt           string                    `json:"ai_prompt"`
@@ -222,6 +226,7 @@ type statusFailureView struct {
 // a non-nil value replaces it. No response ever carries one back.
 
 type webhookRequest struct {
+	AccountID        *string `json:"account_id"`
 	Name             *string `json:"name"`
 	Description      *string `json:"description"`
 	Enabled          *bool   `json:"enabled"`
@@ -238,6 +243,9 @@ type webhookRequest struct {
 
 type workflowRequest struct {
 	ManagedChannelID   *int64                        `json:"managed_channel_id"`
+	AccountID          *string                       `json:"account_id"`
+	Name               *string                       `json:"name"`
+	Description        *string                       `json:"description"`
 	Enabled            *bool                         `json:"enabled"`
 	AIEnabled          *bool                         `json:"ai_enabled"`
 	AIPrompt           *string                       `json:"ai_prompt"`
@@ -507,6 +515,9 @@ func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request, requestID
 		return
 	}
 	in := webhookInputOf(req, automation.WebhookInput{CreatedBy: actorOf(r).user.ID})
+	if !s.webhookAccountOwned(w, r, requestID, in.AccountID) {
+		return
+	}
 	if !s.webhookLocalhostAllowed(w, r, requestID, in.AllowLocalhost) {
 		return
 	}
@@ -552,11 +563,15 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request, requestID
 		URL: existing.URL, Method: existing.Method, AuthMode: existing.AuthMode,
 		AuthHeader: existing.AuthHeader, Timeout: existing.Timeout,
 		MaxAttempts: existing.MaxAttempts, SourceChannelIDs: existing.SourceChannelIDs,
+		AccountID: existing.AccountID,
 		// The setting is part of the record an update starts from: a request
 		// that says nothing about it leaves it exactly where it was.
 		AllowLocalhost: existing.AllowLocalhost,
 	}
 	in := webhookInputOf(req, seed)
+	if in.AccountID != "" && !s.webhookAccountOwned(w, r, requestID, in.AccountID) {
+		return
+	}
 	if !s.webhookLocalhostAllowed(w, r, requestID, in.AllowLocalhost) {
 		return
 	}
@@ -879,6 +894,7 @@ func (s *Server) createWorkflow(w http.ResponseWriter, r *http.Request, requestI
 	in, ok := s.workflowInputOf(w, r, requestID, req,
 		automation.WorkflowInput{
 			ManagedChannelID: *req.ManagedChannelID,
+			Enabled:          req.Enabled == nil || *req.Enabled,
 			CreatedBy:        actorOf(r).user.ID,
 		})
 	if !ok {
@@ -935,6 +951,8 @@ func (s *Server) updateWorkflow(w http.ResponseWriter, r *http.Request, requestI
 	}
 	seed := automation.WorkflowInput{
 		ManagedChannelID: existing.ManagedChannelID, Enabled: existing.Enabled,
+		Name: existing.Name, Description: existing.Description,
+		AccountID: existing.AccountID,
 		AIEnabled: existing.AIEnabled, AIPrompt: existing.AIPrompt,
 		AISendImages: existing.AISendImages, AIPublishOnFailure: existing.AIPublishOnFailure,
 		Destinations: existing.Destinations,
@@ -1197,6 +1215,12 @@ func singleParam(q map[string][]string, key string) (string, bool) {
 // method, the authentication mode and the header name. It returns a reason to
 // refuse, or "" when the request is acceptable.
 func (s *Server) webhookPreflight(r *http.Request, req webhookRequest, creating bool) string {
+	if creating && (req.AccountID == nil || strings.TrimSpace(*req.AccountID) == "") {
+		return "account_id is required and must name one of your Telegram accounts."
+	}
+	if req.AccountID != nil && strings.TrimSpace(*req.AccountID) == "" {
+		return "account_id must not be empty; omit it to preserve the existing account."
+	}
 	if req.Method != nil {
 		switch *req.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch:
@@ -1288,6 +1312,9 @@ func (s *Server) webhookLocalhostAllowed(w http.ResponseWriter, r *http.Request,
 
 func webhookInputOf(req webhookRequest, seed automation.WebhookInput) automation.WebhookInput {
 	in := seed
+	if req.AccountID != nil {
+		in.AccountID = strings.TrimSpace(*req.AccountID)
+	}
 	if req.Name != nil {
 		in.Name = *req.Name
 	}
@@ -1348,12 +1375,45 @@ func (s *Server) webhookSourcesAllowed(w http.ResponseWriter, r *http.Request, r
 	return true
 }
 
+// webhookAccountOwned refuses an account that is not owned by the authenticated
+// caller. Operator credentials are not user accounts and cannot create a
+// personal-account-scoped webhook.
+func (s *Server) webhookAccountOwned(w http.ResponseWriter, r *http.Request, requestID, accountID string) bool {
+	owner := actorOf(r).user.ID
+	if owner <= 0 || s.cfg.Accounts == nil || accountID == "" {
+		s.notFound(w, requestID)
+		return false
+	}
+	if _, err := s.cfg.Accounts.ByID(r.Context(), owner, accountID); err != nil {
+		if errors.Is(err, channelstore.ErrAccountNotFound) {
+			s.notFound(w, requestID)
+			return false
+		}
+		s.storeError(w, "automation_webhook_account_lookup", err, requestID)
+		return false
+	}
+	return true
+}
+
 // workflowInputOf merges a workflow request onto a seed and refuses any
 // destination the caller cannot see. A destination is a place content will be
 // sent, so naming one is not enough: the caller must already be able to post
 // there. It writes its own refusal and reports false in that case.
 func (s *Server) workflowInputOf(w http.ResponseWriter, r *http.Request, requestID string, req workflowRequest, seed automation.WorkflowInput) (automation.WorkflowInput, bool) {
 	in := seed
+	if req.Name != nil {
+		in.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.Description != nil {
+		in.Description = strings.TrimSpace(*req.Description)
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		s.fail(w, http.StatusBadRequest, CodeInvalidInput, "name is required.", requestID)
+		return automation.WorkflowInput{}, false
+	}
+	if req.AccountID != nil {
+		in.AccountID = strings.TrimSpace(*req.AccountID)
+	}
 	if req.Enabled != nil {
 		in.Enabled = *req.Enabled
 	}
@@ -1441,6 +1501,16 @@ func (s *Server) workflowInputOf(w http.ResponseWriter, r *http.Request, request
 					where+" must name a site_id.", requestID)
 				return automation.WorkflowInput{}, false
 			}
+			_, found, err := s.getOwnedWordPressSite(r.Context(), authr, d.SiteID)
+			if err != nil {
+				s.storeError(w, "automation_destination_site_lookup", err, requestID)
+				return automation.WorkflowInput{}, false
+			}
+			if !found {
+				s.fail(w, http.StatusForbidden, CodeAutomationDestDenied,
+					where+" is not visible to this account.", requestID)
+				return automation.WorkflowInput{}, false
+			}
 			if !visible(authr, channelstore.KindWordPress, channelstore.ActionView, d.SiteID) {
 				s.fail(w, http.StatusForbidden, CodeAutomationDestDenied,
 					where+" is not visible to this account.", requestID)
@@ -1478,7 +1548,7 @@ func (s *Server) automationWriteError(w http.ResponseWriter, op string, err erro
 
 func webhookViewOf(hook automation.Webhook) webhookView {
 	v := webhookView{
-		ID: hook.ID, Name: hook.Name, Description: hook.Description,
+		ID: hook.ID, AccountID: hook.AccountID, Name: hook.Name, Description: hook.Description,
 		Enabled: hook.Enabled, URL: hook.URL, Method: hook.Method,
 		AuthMode: hook.AuthMode, AuthHeader: hook.AuthHeader, HasSecret: hook.HasSecret,
 		TimeoutMS: hook.Timeout.Milliseconds(), MaxAttempts: hook.MaxAttempts,
@@ -1539,7 +1609,8 @@ func deliveryViewOf(d automation.WebhookDelivery) deliveryView {
 
 func workflowViewOf(wf automation.Workflow) workflowView {
 	v := workflowView{
-		ID: wf.ID, ManagedChannelID: wf.ManagedChannelID, Enabled: wf.Enabled,
+		ID: wf.ID, ManagedChannelID: wf.ManagedChannelID, Name: wf.Name, Description: wf.Description,
+		AccountID: wf.AccountID, Enabled: wf.Enabled,
 		AIEnabled: wf.AIEnabled, AIPrompt: wf.AIPrompt, AISendImages: wf.AISendImages,
 		AIPublishOnFailure: wf.AIPublishOnFailure, ConfigRevision: wf.ConfigRevision,
 		Destinations: make([]workflowDestinationView, 0, len(wf.Destinations)),

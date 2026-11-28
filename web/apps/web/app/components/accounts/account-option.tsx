@@ -1,12 +1,22 @@
 import { cn } from "@workspace/ui/lib/utils"
-import { UserRoundIcon } from "lucide-react"
+import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
+import { Badge } from "@workspace/ui/components/badge"
+import { ArrowLeftIcon, UserRoundIcon } from "lucide-react"
 
 import {
+  accountStatusTone,
   accountStatusText,
-  isAccountConnected,
   serverLabel,
 } from "@/lib/telegram-account"
 import type { TelegramAccount } from "@/lib/types"
+
+const STATUS_VARIANT = {
+  ok: "success",
+  busy: "secondary",
+  warn: "warning",
+  off: "muted",
+  bad: "destructive",
+} as const
 
 /** A non-sensitive primary label: never a phone number or opaque account ID. */
 export function accountOptionLabel(account: TelegramAccount): string {
@@ -18,59 +28,63 @@ export function accountOptionLabel(account: TelegramAccount): string {
 }
 
 /**
- * Shared personal-account option rendering for both single and multiple
- * selectors. Props are intentionally UI-only; callers supply only accounts
- * returned by the authenticated personal-account API.
+ * Shared personal-account identity/status rendering for selectors and lists.
+ * Props are UI-only; callers supply the authenticated personal-account API's
+ * account records.
  */
-export function AccountOption({
+export function TelegramAccountIdentity({
   account,
-  layout = "stacked",
   className,
+  arrow = false,  
 }: {
   account: TelegramAccount
-  layout?: "stacked" | "inline"
   className?: string
+  arrow?: boolean
 }) {
-  const connected = isAccountConnected(account)
   const label = accountOptionLabel(account)
   const username = account.remote_username?.trim()
   const showUsername = Boolean(username && label !== `@${username}`)
   const networkLabel = serverLabel(account.server_key, account.network_type)
   return (
-    <span
-      className={cn(
-        "flex w-full min-w-0 items-center gap-2",
-        className
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "bg-muted text-muted-foreground flex shrink-0 items-center justify-center rounded-full",
-          layout === "stacked" ? "size-8" : "size-7"
-        )}
-      >
-        <UserRoundIcon className="size-4" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="min-w-0 truncate text-sm">{label}</span>
-        {showUsername && (
-          <span className="text-muted-foreground truncate text-xs" dir="ltr">
-            @{username}
-          </span>
-        )}
-        <span className="text-muted-foreground truncate text-xs">
-          {networkLabel}
-        </span>
-      </span>
-      <span
-        className={cn(
-          "shrink-0 text-xs",
-          connected ? "text-muted-foreground" : "text-amber-700"
-        )}
-      >
-        {accountStatusText(account)}
-      </span>
-    </span>
+    <div className={cn("flex w-full min-w-0 items-center gap-2", className)}>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <strong className="min-w-0 truncate text-sm">{label}</strong>
+        <div className="flex min-w-0 flex-nowrap items-center gap-1 overflow-hidden">
+          <Badge
+            variant={STATUS_VARIANT[accountStatusTone(account)]}
+            className="shrink-0 px-1.5 py-0 text-[0.65rem] leading-4"
+          >
+            {accountStatusText(account)}
+          </Badge>
+          {showUsername && (
+            <Badge
+              variant="muted"
+              className="max-w-[8rem] min-w-0 truncate px-1.5 py-0 text-[0.65rem] leading-4"
+              dir="ltr"
+              title={`@${username}`}
+            >
+              @{username}
+            </Badge>
+          )}
+          <Badge
+            variant="muted"
+            className="max-w-[8rem] min-w-0 truncate px-1.5 py-0 text-[0.65rem] leading-4"
+            title={networkLabel}
+          >
+            {networkLabel}
+          </Badge>
+        </div>
+      </div>
+      {arrow && <ArrowLeftIcon size={16} />}
+    </div>
   )
+}
+
+/** Compatibility facade for existing account-option consumers. */
+export function AccountOption(props: {
+  account: TelegramAccount
+  layout?: "stacked" | "inline"
+  className?: string
+}) {
+  return <TelegramAccountIdentity {...props} />
 }

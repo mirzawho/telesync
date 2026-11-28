@@ -59,7 +59,6 @@ func newEngine(t *testing.T, hook *testReceiver) *engine {
 	store := newFakeStore()
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout:                 5 * time.Second,
 			MaxAttempts:             5,

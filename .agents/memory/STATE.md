@@ -1,5 +1,1025 @@
 # Current state
 
+**Telegram account identity resolution — IMPLEMENTING 2026-11-28:**
+Explicit approval of `.agents/handoffs/telegram-account-identity-resolution.md`
+was recorded. Added migration 34 and durable account profile fields/update with
+remote-user-ID mismatch rejection and last-known optional values retained.
+Startup backfill/periodic profile sync reads worker `Profile` over each account's
+existing worker; successful login also syncs once. Statistics now emits
+Telegram ID, first/last name and profile-sync time, uses a distinct hashed
+connection fallback, and shares a profile identity presentation in Overview and
+Telegram. OpenAPI/types and contract assertions were extended. Fixed a deployment
+startup crash: `runnerAccountColumns` now projects the four new profile columns
+in the order expected by `scanAccount`; the runner-list test verifies profile
+round-tripping.
+
+Focused channelstore/telemetry/docs tests pass using an overlay to exclude
+unrelated untracked hardware tests; `go build ./...` and web production build
+pass. Web typecheck remains blocked by existing channel-dialog props and stale
+hardware fixtures. Gateway stats tests remain blocked by untracked hardware API
+compile drift and unrelated permission-test failures. Account-avatar retrieval,
+cache/authorization/API URL, live self-photo sync, and focused shared-identity UI
+tests are not implemented or verified; handoff remains `IMPLEMENTING`. Preserve
+the heavily dirty source and generated panel work.
+
+**Automation tabs and search on one row — VERIFYING 2026-11-28:**
+On explicit approval of `.agents/handoffs/automation-tabs-search-same-row.md`,
+changed shared `DataToolbar` so filters preceding search size to content and
+keep their intrinsic width; other toolbar orders and filter-only layouts keep
+full width. The new SSR test, automation route suite, shared DataToolbar suite,
+and responsive automation suite pass (40 total). Production build and focused
+Prettier check pass. `npm run typecheck` still reports four existing unrelated
+errors in the channel-information dialog/test and Stats fixtures. No browser
+geometry check; the pre-existing dirty automation route and generated embedded
+assets were left untouched.
+
+**WordPress statistics and health monitoring dashboard — AWAITING_APPROVAL
+2026-11-28:** Graphify and source inspection confirmed that WordPress Statistics
+currently shows only the site count, while Telegram monitoring already provides
+a configurable background collector, durable samples, range aggregation and
+cards/timeline. WordPress records keep a sealed credential; the shared client
+uses Basic Auth and its current settings probe requires `manage_options`, so
+auth validity and permission need separate read-only checks. Added a
+behavior-first health precedence test and handoff
+`.agents/handoffs/wordpress-statistics-health-dashboard.md`. The unfiltered test
+is blocked by existing dirty hardware test/API drift; an overlay excluding only
+that unrelated test verifies a compile-time Red for the documented classifier
+contract. No production code changed. Preserve existing dirty Statistics,
+telemetry, hardware and generated asset work.
+
+**Statistics Overview dashboard redesign — VERIFYING 2026-11-28:**
+Implemented a data-backed Overview with current Telegram health, selected-range
+activity KPIs/charts, a bounded account list, range-preserving detail links,
+honest WordPress count, sampled hardware capacity indicators, and active issues.
+No API/backend, permission, dedicated-tab, polling, or embedded-asset changes.
+All three new Overview assertions pass. `node scripts/test-panel.mjs` still
+fails eight other tests (channel-information/message-action, two Telegram
+refactor expectations, and hardware lifetime totals). `npm run build`,
+scoped Prettier, and scoped `git diff --check` pass. Typecheck remains blocked
+by existing channel-dialog errors and two stale Stats fixtures using
+`total_rx_bytes` not in `HardwareResourcePoint`. No browser/live verification.
+Handoff `.agents/handoffs/redesign-statistics-overview-dashboard.md` is
+`VERIFYING`; preserve the dirty worktree and embedded assets.
+
+**Refactor Telegram Accounts Statistics UI — VERIFYING 2026-11-28:**
+Implemented the handoff. The gateway now preserves observed zero send counts
+and additively returns a configured `server_name` without exposing server keys
+or backend configuration. Telegram stats now show five KPIs; compact account
+identity/server/uptime/send/error/last-check/timeline summaries; six
+supplementary detail values; and a send-outcome donut. Telegram RTT charts,
+expanded stability history, and error-history UI are removed; backend telemetry
+collection/storage is unchanged. Other stats tabs and the Overview chart's
+zero-data behavior were preserved. The old stats test assertion requiring the
+removed response-time KPI was updated.
+
+Task UI tests pass 2/2; the focused zero-count/server gateway operational tests
+pass using a temporary overlay for an unrelated compile-broken untracked
+hardware test; the focused telemetry OpenAPI contract passes. `npm run build`,
+scoped Prettier, changed-Go gofmt, scoped `git diff --check`, and `go build
+./...` pass. Broader checks remain red due existing dirty-tree channel
+information/message-action/hardware UI assertions, hardware API compile drift,
+workflow/docs/gotd failures, stale frontend channel-dialog/hardware fixture
+type errors, and repository-wide whitespace. `go vet ./...` and full `go test
+./...` do not pass. The embedded panel was not rebuilt because its dirty asset
+directory is pruned by the build script. No browser/live daemon/Telegram check.
+Handoff `.agents/handoffs/refactor-telegram-account-statistics-ui.md` remains
+`VERIFYING`; preserve all unrelated dirty source and generated assets.
+
+**Remove account statistics from details dialog — VERIFYING 2026-11-28:** On
+approval of `.agents/handoffs/remove-account-statistics-from-details-dialog.md`,
+removed the statistics button/view/fetch from `AccountDetailsDialog` and removed
+its token prop at the caller. Profile and logout remain. Both focused behavior
+tests pass, and `npm run build` passes. The full accounts script still fails in
+unrelated profile/selector/login assertions; `npm run typecheck` fails on
+unrelated channel-dialog and stats fixture errors. Prettier reports formatting
+issues already present in both HEAD versions of the touched component/tests;
+`git diff --check` reports existing whitespace in `account-option.tsx`. No
+browser verification. Preserve the heavily dirty worktree.
+
+**Telegram source-edit propagation — VERIFYING 2026-11-28:** Approved handoff
+`.agents/handoffs/fix-telegram-source-edit-propagation.md` is implementing
+source update ingestion, content-revision deduplication (migration 32),
+confirmed Channel Copy mapping lookup, and durable per-target native edit
+acceptance. Focused gotd/event/editing/worker/RPC/channelcopy tests, `go build
+./...`, scoped `go vet`, and runtime compile check pass. Channelstore tests are
+blocked at compile by unrelated dirty hardware network telemetry tests
+referencing missing API symbols; complete gotd tests have an unrelated sticker
+readback failure. Full-suite docs OpenAPI and workflow fixture tests also fail
+on dirty-tree contract/config mismatches. Error detail retention, edit-specific
+correlated attempt logs, source media replacement, multi-destination partial
+failure tests, and live Telegram verification remain incomplete. `git diff --check` flags
+unrelated existing whitespace in `web/apps/web/app/components/accounts/account-option.tsx`.
+Preserve all dirty work and graphify output.
+
+**Redesign channel information dialog — AWAITING_APPROVAL 2026-11-28:**
+Graphify reports 12,408 nodes, 57,031 edges, and 32 communities, but its
+baseline/freshness is unverified against the heavily modified worktree. Source
+inspection verified that `ChannelInformationDialog` currently renders
+description/warning/verification metadata, an account/capability accordion and
+copy-ID/more actions; the route already owns the category editor and existing
+`ChannelCopyDialog`. Added behavior-first SSR assertions for the requested
+identity-only content and three actions. `node scripts/test-panel.mjs` exits 1:
+new assertions fail on the old dialog, alongside unrelated message-action
+positioning and lifetime-network-total failures. No production code changed.
+Handoff `.agents/handoffs/redesign-channel-information-dialog.md` awaits
+explicit approval by name. Preserve existing dirty route/dialog work and all
+generated embedded assets.
+
+**Shared category visibility/manage-all — VERIFYING 2026-11-28:** Implemented
+shared category reads behind `categories.view`, owner/manage-all writes,
+explicit view-deny precedence, cross-owner category assignment without
+cross-user channel leakage, and caller-specific `can_manage` UI/API capability.
+The administrator permission editor includes `categories.manage_all`, which
+requires category view. Focused gateway tests (using the narrow overlay),
+administrator tests, category responsive tests, focused OpenAPI tests, and
+`go build ./...` pass. Broader Go/docs/frontend checks remain blocked by
+unrelated dirty-tree hardware API/test drift, stale local-channel/hardware
+OpenAPI assertions, and unrelated panel type errors. Handoff
+`.agents/handoffs/shared-category-visibility-and-manage-all.md` remains
+`VERIFYING`; no complete suite pass is claimed.
+
+**Move channel history copy into channel row menu — VERIFYING
+2026-11-28:** Discovery confirms the existing «کپی تاریخچه» trigger and
+`ChannelCopyDialog` are owned by `ChannelMessagesPane`; the requested menu is in
+`ChannelListItem`. The list `Channel` type has source identity fields but no
+`permissions.read`, while the current action is gated by detail-level read
+permission. The approved implementation adds a row-menu action for explicit
+account/client/channel identities, refreshes that local managed-channel detail
+in the route without navigating, and opens the existing dialog only when exact
+identity and the existing read gate pass. The header also offers the same
+action from its freshly loaded account-bound detail. New behavior assertions
+pass; the panel suite still has unrelated message-action-positioning and
+lifetime-network-total failures. The production build passes; typecheck remains
+blocked by existing dialog-layout and stats-fixture errors. Prettier and diff
+checks report unrelated dirty-tree formatting/whitespace. Handoff
+`.agents/handoffs/move-channel-history-copy-to-channel-menu.md` remains
+`VERIFYING`. No API or embedded assets changed; preserve other existing edits
+and generated files.
+
+**Persian duplicate-category error — AWAITING_APPROVAL 2026-11-28:** The
+duplicate category conflict handler still returns the English message
+`A category with that name already exists.` Added an exact Persian-message
+assertion to `TestCreateCategoryRejectsADuplicateName`; with a temporary overlay
+excluding only the unrelated untracked hardware test, the test fails on that
+message while confirming the existing conflict behavior. No production code
+changed. Handoff `.agents/handoffs/persian-category-duplicate-error.md` awaits
+explicit approval by name.
+
+**Persian digits in Telegram login phone numbers — VERIFYING 2026-11-28:**
+Approved handoff `.agents/handoffs/normalize-telegram-login-phone-digits.md` is
+implemented. Shared phone digit conversion now runs at the login-attempt
+gateway, account-auth service, and config normalization; config keeps its prior
+format stripping, while API/service inputs preserve punctuation. OpenAPI
+describes Persian-to-ASCII conversion. Focused appconfig/accountauth/gateway
+login and OpenAPI tests, `go build ./...`, scoped gofmt and scoped go vet pass.
+Full `go test ./...` and `go vet ./...` remain blocked by dirty-tree hardware
+test compile failures; the full tests also expose workflow fixture and existing
+OpenAPI/gotd failures. Full docs tests fail existing local-channel/hardware
+contract assertions. Repository `git diff --check` flags trailing whitespace in
+unrelated dirty UI files; task-scoped check is clean. Handoff remains
+`VERIFYING`; preserve extensive existing dirty work and generated assets.
+
+**Category name owner isolation — VERIFYING 2026-11-28:** Approved handoff
+`.agents/handoffs/category-name-owner-isolation.md` is implemented. Migration 31
+rebuilds categories with case-insensitive uniqueness on
+`(name_scope_user_id, name)`; the immutable scope survives owner deletion while
+`owner_user_id` still controls visibility. Added store, gateway, migration
+preservation, and OpenAPI contract tests. Focused category gateway/store tests
+pass, the full channelstore package passes with an overlay excluding only the
+untracked hardware-network test, the focused OpenAPI contract passes, and
+`go build ./...` passes. `go test ./...` is not green: unrelated untracked
+hardware tests reference missing APIs, docs contract assertions disagree with
+the dirty OpenAPI paths/hardware totals, workflow tests omit the now-required
+name, and gotd sticker readback fails. Full gateway tests also fail broadly on
+dirty-tree route/authz/account/workflow fixtures. `go vet ./...` is blocked by
+the same missing hardware-test APIs. Scoped gofmt is clean; `git diff --check`
+reports pre-existing trailing whitespace in
+`web/apps/web/app/components/accounts/account-option.tsx`. These broader
+failures are not proven clean-baseline failures. Preserve all unrelated dirty
+source and generated work.
+
+**Global backend CORS — VERIFYING 2026-11-28:** User approved
+`.agents/handoffs/global-backend-cors.md`. Added standard-library CORS middleware
+at `gateway.New`, outside `Server.ServeHTTP`: arbitrary origins, explicit common
+methods plus valid requested extension methods, requested header names plus
+explicit Authorization, exposed response headers, and 86400-second
+unauthenticated preflight. No credentials header is emitted. Added tests for
+preflight across login/protected/admin paths, Bearer and unauthorized requests,
+400/404/405, panel/docs, 403/429/500, and streamed media; updated the OpenAPI
+description and its focused test.
+
+Focused gateway CORS/Scalar tests pass using a temporary Go overlay to exclude
+only unrelated untracked `stats_hardware_expanded_test.go`; focused CORS OpenAPI
+test passes. Standard gateway package tests and full regression are blocked by
+pre-existing dirty-tree test/API mismatches; docs contract tests also fail
+existing canonical local-channel and hardware totals assertions. `go build
+./...`, scoped formatting, and `git diff --check` pass; `go vet ./...` is blocked
+by missing test APIs. No in-repository reverse-proxy CORS directives were found;
+external proxy behavior is unknown. Handoff remains VERIFYING. Preserve all
+existing dirty/untracked work.
+
+**Admin-panel localStorage endpoint — VERIFYING 2026-11-28:**
+Approved handoff `.agents/handoffs/admin-panel-localstorage-endpoint.md` is
+implemented. `apiURL()` reads `localStorage.endpoint` per request, accepts
+absolute HTTP(S) base URLs and appends `/api/v1`; missing/blank values retain
+the panel origin, invalid values reject without fallback. Shared API requests,
+login, avatars, message media/downloads and cached media use the resolver.
+Endpoint tests pass. Panel suite: 252 pass, 1 unrelated lifetime-network-totals
+assertion fails. Production build passes; typecheck remains blocked by existing
+`total_rx_bytes` fixture errors in `stats.test.tsx:300,373`. Scoped formatting
+and `git diff --check` pass. No live CORS verification or embedded-asset sync;
+preserve existing dirty work and generated assets.
+
+**WordPress responsive filter grid — VERIFYING 2026-11-28:**
+Approved `.agents/handoffs/wordpress-responsive-filter-grid.md` and replaced
+the WordPress search/category flex toolbar with a mobile one-column / `md`
+two-column full-width grid. Filter callbacks, form submission, URL/API behavior,
+and clear action are unchanged. Responsive SSR suite passes 70/70, web
+production build, focused Prettier, and `git diff --check` pass.
+`npm run typecheck` remains blocked by existing `total_rx_bytes` fixture errors
+in `_panel/stats.test.tsx:300,373`; browser/Playwright is unavailable, so
+computed geometry at mobile/tablet/desktop remains unverified. No other
+management page had the same equal-width two-filter issue. Preserve dirty work
+and generated assets; handoff remains VERIFYING.
+
+**Workflow and webhook settings forms — VERIFYING 2026-11-28:**
+Implemented workflow name/description across domain, migration 30, store,
+gateway, OpenAPI, frontend model/forms/listing. Migration backfills from source
+title with a stable fallback and preserves existing configuration/state;
+omitted create `enabled` now defaults to true, while explicit false and the
+active-destination guard remain. Both forms use shared responsive RTL settings
+sections, account-scoped source selection, and independent Cancel actions; route
+loaders no longer fetch server inventory. Automation tests pass 216/216,
+focused channelstore/migration and gateway workflow tests pass using buildable
+source-file selections, focused OpenAPI contracts pass, frontend production
+build passes, and scoped formatting/diff checks pass.
+
+The actual asset pipeline is now run: `make build` synchronized all 170 current
+frontend files into `internal/panel/files` and rebuilt `bin/telesync`; source and
+embedded trees match byte-for-byte. The configured Compose app was force-
+recreated and is running from the image matching `telesync:local`; health is
+200 and its served form bundles match the embedded files. The database was
+already at schema 30 before startup and remains there; selected channel/workflow/
+destination/run/webhook counts are unchanged.
+
+Root-cause evidence: the previous host binary was dated Nov 27 and did not
+contain the workflow metadata/layout markers, and the source panel build had
+not been mirrored. The stopped Compose image was already carrying the new UI,
+so its assets were not stale; at investigation time no Telesync process was
+running. Headless Chrome loaded all four requested URLs but redirected to login
+because no authenticated session was available. SafariDriver enablement needs
+the macOS administrator password; Chrome AppleEvents JavaScript is disabled.
+No authenticated visual or desktop/tablet/mobile verification or form
+screenshots are claimed. App typecheck remains blocked by two unrelated
+`total_rx_bytes` Stats fixture errors; broader dirty-tree Go failures remain.
+Handoff `.agents/handoffs/workflow-webhook-settings-forms.md` stays VERIFYING
+until authenticated browser verification. Preserve all pre-existing work.
+
+**Lifetime network traffic totals — AWAITING_APPROVAL 2026-11-28:** Discovery
+verified the existing hardware collector persists only derived RX/TX rates in
+retention-pruned samples; `/current` reads the live source and exposes no
+cumulative totals. Added behavior-first tests for collector snapshot forwarding,
+per-interface persistent delta accounting across restart/reset/scope changes,
+concurrent duplicates, retention independence, current API/OpenAPI and three
+shared metric cards. New storage/API tests fail to compile on the deliberately
+missing contracts; the OpenAPI contract fails on missing fields; panel tests are
+248/249 with the new section assertion failing. No production code or migration
+changed. Existing rate history cannot prove exact lifetime bytes, so tracking
+must start at first valid baseline without backfill. Handoff
+`.agents/handoffs/add-lifetime-network-traffic.md` awaits explicit approval by
+name. Preserve all existing dirty/untracked work.
+
+**Hardware dashboard network follow-up — VERIFYING 2026-11-28:**
+Implemented nullable network RX/TX byte-rate collection from real Linux
+`/proc/net/dev` counters, SQLite migration 29/persistence, protected current,
+history and summary API fields, and OpenAPI contract documentation. Live and
+collector source instances have independent rate baselines. The hardware UI now
+has a single history-only range selector, independent live refresh, themed
+Network charts, and no available-memory card or raw-samples table; raw API and
+storage remain. Focused telemetry/channelstore/gateway and OpenAPI tests pass,
+including SQLite reopen and multi-sample aggregation. Panel tests, app/UI
+typechecks, web build, Go vet/build, cmd tests, Linux/arm64 cross-compilation,
+scoped formatting and `git diff --check` pass. Broader OpenAPI tests still fail
+on canonical local-channel path assertions. Full `go test ./... -count=1`
+exceeded 120 seconds and was terminated; the docs failures were reported before
+termination, while `cmd/telesync` and numerous packages passed. No complete
+full-suite pass is claimed.
+No browser/live container metrics were verified, and embedded panel assets were
+not rebuilt because their directory contains extensive dirty generated work.
+Handoff `.agents/handoffs/refine-hardware-network-dashboard.md` is `VERIFYING`;
+preserve all unrelated dirty/untracked work.
+
+**Hardware monitoring dashboard redesign — VERIFYING 2026-11-28:**
+Approved handoff `.agents/handoffs/redesign-hardware-monitoring-dashboard.md`
+is implemented. Hardware now has separately polled live metrics and selectable
+historical ranges, three themed charts, raw-sample summaries and sortable,
+server-paged history. Four protected API routes use the existing
+`stats.view_hardware` permission; live readings share the one runtime source
+with daemon collection and never persist on read. Collector defaults are 60s
+sampling/30d retention, configurable under `runtime.hardware_sample_interval`
+and `runtime.hardware_retention`. Focused hardware telemetry/store/config/
+gateway/OpenAPI tests pass, as do web typecheck, 247/247 panel tests, UI
+typecheck, production build, Go vet/build, scoped formatting and diff checks.
+Full Go regression fails in dirty-tree docs/channel OpenAPI, broad gateway
+authorization/routes, automation and gotdclient tests. It exposed an
+inadvertent 12h enum change on connection telemetry; that unrelated change was
+reverted and focused connection/hardware OpenAPI contracts now pass. The broader
+docs suite still fails canonical local-channel path assertions; baseline
+comparison is unavailable. `gofmt -l .` reports unrelated existing files.
+No browser/live container metric or embedded asset mirror was verified;
+preserve all existing dirty work and generated assets.
+
+**Simplify Telegram server selection UI — VERIFYING 2026-11-28:**
+Approved handoff `.agents/handoffs/simplify-telegram-server-selection-ui.md`.
+Optional config `name` defaults to `key` and flows through runtime/API; wizard,
+account table and account details render configured names while selection/login
+remains keyed by `key`. The OpenAPI response schema documents `name`. Focused
+Go config/runtime/gateway tests, accounts tests (158/158), web build,
+`go vet ./...`, `go build ./...`, scoped formatting and diff checks pass.
+Validation remains blocked by dirty-tree OpenAPI inconsistencies, typecheck
+errors only in the existing Stats route, and broad Go-suite failures in
+permission/route/automation/stats/gotdclient tests. These were not compared
+against a clean baseline. No browser/live Telegram check or embedded asset
+generation was performed; existing dirty/generated work was preserved.
+
+**Telegram account statistics completion — VERIFYING 2026-11-28:**
+User approved `.agents/handoffs/complete-telegram-account-statistics.md`.
+Telegram summary now uses the shared metric card, responsive 1/2/3 layout,
+safe account identity/reference, and footer detail toggle. Operational stats
+include range-filtered send counts/activity, safe bounded error history,
+permission-filtered managed-channel counts, and known telemetry sample/coverage
+metrics. OpenAPI and UI types were extended. Actual Telegram RTT remains
+unavailable: worker `Health` duration is not Telegram latency and is not shown
+as such. Remaining acceptance gaps include a real RTT probe/series, paginated
+error history, complete summary/detail metrics and shadcn chart wrappers.
+Focused gateway/storage/telemetry and OpenAPI/Scalar tests pass; Stats UI tests,
+web typecheck/build, `go vet ./...`, and `go build ./...` pass. Full Go tests
+fail across dirty-tree docs, gateway, and gotdclient tests; docs include an
+unrelated Hardware range enum mismatch and canonical local-channel path drift.
+Baseline comparison is unavailable. The worktree was already heavily dirty;
+preserve unrelated changes/generated assets. No live Telegram, browser, or
+daemon/database restart verification was done.
+
+**Docker build memory/cache optimization — VERIFYING 2026-11-27:**
+Approved `.agents/handoffs/optimize-docker-build-caching.md`. Dockerfile now
+uses cached npm/Go dependencies, builds the panel independently from Go source,
+and compiles with configurable `GOGC=30`, `GOMAXPROCS=2`, `-p 1`. Compose
+forwards all three settings. Focused tests pass (7/7), Compose config passes,
+and a cold `docker compose build` produced `linux/arm64` as `nonroot`. A
+temporary copied context with one no-op Go source addition reused npm, panel,
+module and compiler caches; rebuild took 1.9s. An explicit AMD64 build could
+not fetch its Go base-image layer due a registry EOF. The
+user's `docker compose up --build` built and created a container but startup
+failed because `/etc/telesync/telesync.json` was a directory. Compose currently
+uses an image-provided no-client config; `.env` is optional. User approved
+`.agents/handoffs/compose-empty-bootstrap.md`. Empty `clients` now validates;
+the owner chose to disable account login/session restore without a session key.
+Focused appconfig/runtime/CLI/cmd tests (including the no-client/no-key daemon
+startup), gateway test for `503 login_not_configured`, Docker contract tests
+(7/7), image build, config validation, and Compose config in-repo and in an
+isolated no-config/no-`.env` directory pass.
+The empty existing `telesync_sessdata` volume root was changed to UID/GID 65532;
+new image volumes initialize with that ownership. The no-client bootstrap opts
+into a container-wide listener and Compose publishes it only on host loopback
+(`127.0.0.1:8080`). The user approved this unauthenticated, local-only panel;
+no secret is generated. The user then requested use of `~/.telesync/config.json`;
+Compose's ignored local override mounts that existing config/data and sets
+container-only listener/runtime socket paths. The config's JWT is present.
+`/admin` returns 200. The original config was not modified.
+`telesync.json` was not touched. Full `go test ./...` remains red in dirty-tree
+docs, gateway, and gotdclient tests; `gofmt -l .` reports unrelated files.
+The earlier container had no published ports and only logged its startup; that
+explains why the panel appeared unavailable and `up` showed no fresh logs. The
+user's Ctrl+C caused its clean stop. Focused config/runtime/Docker tests, image
+build, Compose config, and live localhost HTTP checks pass. Feature handoff
+remains VERIFYING for repository-wide validation.
+The prior `503 login_not_configured` is gone: a deliberately empty POST to
+`/api/v1/auth/login` returns 401 (credentials omitted), confirming login is
+configured. Existing administrator credentials were not read or changed.
+The configured worker initially connected, then experienced disconnect/reconnect
+cycles and RPC timeouts; a supervisor probe reported it was not authorized/ready.
+The attached run later stopped with exit 0 (graceful shutdown). At the latest
+check a fresh container was running with restart count 0, but worker stability
+and Telegram authorization remain unverified.
+The Go GC/parallel settings reduce memory pressure but are not a strict bound
+for one compiler process.
+
+**Statistics dashboard corrective redesign — VERIFYING (partial) 2026-11-27:**
+Approved handoff `.agents/handoffs/correct-statistics-dashboard-accounts-and-telemetry.md`
+is in progress. Telegram Statistics now omits global health/recent-problem/
+technical panels and has six compact KPIs, independently expandable account
+cards, safe remote display identity/username/masked phone, response-chart empty
+states, and per-account detail sections. The operational telemetry DTO now
+supplies safe identity and creation time; OpenAPI schema/test were updated.
+Expanded report fields are not yet backed by APIs: authenticated Telegram RTT,
+historical send/activity data, and paginated account-specific error history are
+unimplemented, so charts and detailed rows remain honestly unavailable. Overview
+is permission-aware; WordPress remains count-only and Hardware remains current
+resource cards plus sampled rows, with prior collection/permission behavior
+preserved but full requirement audit incomplete. Focused Stats UI tests pass
+18/18; telemetry/gateway focused tests, relevant OpenAPI contract, typecheck,
+production web build, Go vet/build and `git diff --check` pass. Full `go test
+./... -count=1` still fails in dirty-tree OpenAPI canonical-route, broad gateway
+authorization/resource, and gotdclient sticker/readback tests; baseline
+classification is unavailable. No browser automation/browser executable was
+found, so interactive expansion/range-refresh persistence, responsive RTL and
+screenshots are unverified. Preserve the heavily modified worktree and embedded
+panel assets; no embed mirror/prune was run.
+
+**Statistics monitoring dashboard redesign — VERIFYING 2026-11-27:**
+Implementation approved and underway in
+`.agents/handoffs/statistics-monitoring-dashboard-redesign.md`. Added the two
+independent global grants and `/auth/me` summaries; Statistics navigation/page
+no longer requires legacy `stats.view`; the URL-backed overview/Telegram/
+WordPress/hardware tab shell is in place, with hardware hidden absent its grant.
+Existing telemetry is scoped to caller-owned accounts unless
+`stats.view_all_resources` is granted, and filtered before aggregation.
+Existing WordPress counts can widen only for that Statistics permission.
+Focused permission, UI, telemetry/API, and OpenAPI tests pass; `go vet ./...`,
+`go build ./...`, and web production build pass.
+
+Hardware is now automatically collected by a daemon runner every 30 seconds and
+persisted in SQLite migration 28 with 90-day retention. Linux samples use
+cgroup-v2 CPU/memory and the data-directory filesystem; the permission-protected
+history API returns bounded real observations. Missing runtime metrics are null,
+and UI says they are automatically collected/unavailable rather than asking for
+configuration. Hardware repository/collector/API tests, web typecheck/build,
+focused panel/responsive tests, `go vet ./...`, `go build ./...`, and
+`git diff --check` pass. The broader feature remains incomplete: WordPress
+monitoring history and cross-path publish outcomes are not implemented. Full
+Go/docs tests have dirty-tree failures (docs canonical routes, authorization,
+automation, gotdclient, dashboard counts); a clean baseline and live Docker/Linux
+metric verification are unavailable. Preserve the extensive user work and
+generated embedded assets.
+
+**Comprehensive admin UI/UX remediation — IMPLEMENTING 2026-11-27:** Shared
+design contracts have been tightened: typed `DataTable` retains existing data
+during refresh/errors, uses shared loading/empty states and 44px tokenized
+density; `DataToolbar` and compact `EmptyState` are available. Navigation has
+stable ordered IDs/groups, fail-closed permission filtering for gated sections
+(Statistics is intentionally ungated in `nav.ts` and its route tests), and a
+44px mobile overflow target. Account identity uses shared Avatar/Badge and
+selector primitives; Channel Explorer imports the canonical selector directly,
+and channel-copy uses canonical account selection plus shared Select. All
+identified standard tables (categories, admins, WordPress, workflows, webhooks,
+runs, deliveries, and accounts) use `DataTable`. `DataToolbar` is adopted by
+categories, admins, WordPress, automation, and Channel Explorer search/filter
+rows; dashboard and channel-information account summaries reuse
+`TelegramAccountIdentity`. Stats uses shared Select. Collection failures on
+categories, admins, WordPress, stats, automation lists/histories, and My Accounts
+show actionable recovery. The admin UI Skill documents these APIs and semantic
+tokens.
+
+Latest verification: panel 246/246, responsive 68/68, accounts 155/155, web
+typecheck, production web build, focused formatting, and `git diff --check`.
+Automation remains 210/216; its six webhook/workflow server-picker assertions
+are tracked separately. Source scan found no native `<select>` in app TSX and no
+route-owned raw table markup; message history remains domain-specific. Browser
+visual, keyboard, portal/dialog interaction and full responsive-matrix
+verification are unavailable; independent QA and the remaining route/error
+inventory remain open. Preserve all unrelated dirty work and generated assets.
+
+**Account statistics dialog header/navigation — AWAITING_APPROVAL 2026-11-27:**
+Inspected `AccountDetailsDialog`, `AccountStatisticsContent`, and shared
+`DialogContent`; added two test-only account UI assertions and verified genuine
+Red. Handoff:
+`.agents/handoffs/fix-account-statistics-dialog-header.md`. Implementation is
+gated by explicit approval naming that handoff per the prepare/implement
+workflow. No browser visual review has been performed; Graphify query found
+relevant nodes but graph freshness/stats are unavailable. Preserve the dirty
+UI checkout.
+
+**Global server-connection error refactor — IMPLEMENTING 2026-11-27:** User
+approved `.agents/handoffs/standardize-server-connection-errors.md`. Partial
+frontend implementation adds API failure notification plumbing/root Toast
+bridge and updates selected page, route, dialog and form paths. Panel tests and
+full `web/apps/web` `npm test` pass; `cd web && npm run build` passes;
+`git diff --check` passes. Typecheck remains blocked by two
+`WorkflowDraft.sourceChannels` test fixture errors. Coverage is incomplete,
+browser outage/recovery scenarios were not tested, and a provisional
+message-based suppression map requires review. Handoff remains IMPLEMENTING;
+all inventory rows remain open. Preserve the already heavily modified worktree
+and generated panel assets.
+
+**Comprehensive admin UI/UX audit — phase 1 complete, implementation gated
+2026-11-27:** Seven independent read-only agents audited architecture,
+design-system/shadcn usage, routes/page UX, data presentation, RTL/accessibility,
+navigation/permissions, and prior UI work/Skill; additional route inventory and
+future-Skill simulation were completed. Verified gaps include feature-composed
+tables without a generic DataTable layer, an account selector compatibility
+facade still consumed by `channel-list.tsx`, incomplete design-token/typography/
+density guidance, no navigation groups, sparse portal/drawer RTL interaction
+coverage, and `PageError` returning only a header on connection failures.
+Previous UI implementation is substantial but browser, complete adoption, and
+full regression remain unverified. The user clarified they want the shared top
+header removed entirely. `_panel/layout.tsx` no longer renders AppHeader and
+`page-header.tsx` no longer exports the breadcrumb-only component; each page's
+in-content PageHeader remains. The regression asserts no global top-header
+component is rendered. Panel tests pass 231/231; web production build and
+`go test ./internal/panel` pass; focused Prettier and `git diff --check` pass.
+Typecheck remains blocked by the existing two `WorkflowDraft.sourceChannels`
+fixture errors in `workflow-form.test.tsx:278,297`. No browser was used, per
+user instruction. The full embed mirror/prune was avoided; the current embedded
+layout output was updated to remove the top-bar render and the rebuilt HTML
+references current chunks, preserving unrelated generated assets. Graphify
+report is stale (2026-11-09), stats unavailable. Remaining comprehensive
+remediation is in progress, not complete. Preserve the heavily modified
+worktree and generated assets.
+
+**Simplify admin header page titles — AWAITING_APPROVAL 2026-11-27:**
+Graphify query located route-title resolution in `_panel/layout.tsx` and
+presentation in `components/page-header.tsx`; `graphify stats` is unsupported
+and graph freshness is unverified. Added a focused SSR regression: the panel
+runner passes 226 existing tests and the new assertion fails as expected
+because the single current title is not bold. No production code changed.
+Handoff `.agents/handoffs/simplify-admin-header-page-titles.md` awaits explicit
+approval by name. Preserve the heavily modified worktree and generated assets.
+
+**Telegram account profile/statistics/logout redesign — VERIFYING (partial)
+2026-11-27:** Implemented a cleaner Persian profile/settings list with added
+account timestamps, account-scoped persisted send/connection summary API and
+range selector, and unified confirmed Telesync account retirement. Focused Go,
+frontend, OpenAPI, Go build/vet and production web build checks pass. The full
+Go suite fails in docs, gateway and gotdclient; full web typecheck is blocked by
+two unrelated `WorkflowDraft.sourceChannels` fixture errors. Remaining scope:
+real personal avatar retrieval, remote Telegram logout, detailed activity/
+timeseries/pagination and channel/automation analytics. No full baseline was
+available to classify all broad failures as pre-existing. Preserve dirty
+generated assets; no embedded asset mirror was intentionally run.
+
+**WordPress filter alignment — PARTIAL 2026-11-27:** Fixed the shared
+`MultiPicker` empty-title row (which added an 8px flex gap before the control)
+and matched its chips field height/padding to the shared `Input` (`h-8`).
+Added an SSR markup assertion in `wordpress.responsive.test.tsx`. The relevant
+WordPress assertions pass within the responsive suite; the suite overall is
+62/63 because an unrelated existing My Accounts removal-confirmation test
+fails. Actual browser computed-style/bounding-box verification was not possible
+in this environment (no browser automation tool or installed Chromium found),
+so rendered geometry, responsive/zoom/state checks remain unverified. Shared
+control behavior across all routes needs browser verification before calling
+this complete. Preserve the heavily modified worktree.
+
+**Global server-connection error refactor — AWAITING_APPROVAL 2026-11-27:**
+Audited the frontend error paths across route boundaries/loaders, cached
+resources, page sections, dialogs, forms, polling, publishing and Channel
+Explorer. The shared API maps fetch failures/timeouts to `ApiError` status 0;
+the existing root `ToastProvider` deduplicates identical messages for 2.5s.
+Connection errors currently render through `PageError`/`ErrorState` and several
+local error branches; many of those branches also carry legitimate validation,
+permission, business, operational or historical statuses and must be classified
+before changing presentation. The saved Graphify has 12,408 nodes and zero
+edges, so source inspection is the evidence; graph output was preserved.
+
+Added a focused frontend SSR regression for `PageError`; it fails as expected
+because the present output includes a destructive card, server message and retry
+button. No production code changed. The complete inventory, proposed migration,
+risks, and verification plan are in
+`.agents/handoffs/standardize-server-connection-errors.md`, which awaits
+explicit approval. Full frontend tests/build/typecheck and browser scenarios
+were not run. Preserve the heavily modified existing worktree.
+
+**Borderless admin empty states — VERIFYING 2026-11-27:** Added shared
+`EmptyStateSurface`, which retains `rounded-xl bg-card` and applies the
+surface border only for non-empty content. Applied to category/admin/WordPress
+and automation list surfaces; search/filter-empty branches lose the surrounding
+border while data tables retain it. Responsive surface tests pass 2/2; focused
+table/page responsive tests pass 26/26; panel tests pass 226/226; web build,
+scoped Prettier, and `git diff --check` pass. Full responsive tests are 61/62
+with an unrelated My Accounts logout-confirmation failure; typecheck is blocked
+by two `WorkflowDraft.sourceChannels` test-fixture errors. Full verification is
+not green. Embedded assets were not rebuilt because they are dirty user-owned
+generated files. Handoff
+`.agents/handoffs/borderless-admin-empty-states.md` remains VERIFYING.
+
+**Standardize admin pagination — VERIFYING 2026-11-27:** Implemented shared
+Base UI shadcn Pagination and Select primitives and composed them in
+`DataPagination`. Administrators, categories, automation overview, runs, and
+deliveries now accept URL `per_page` bounded to 100; size/search/filter changes
+reset the page and preserve other query state. Known-total UI displays only API
+`total_pages` and unknown-total UI uses supplied adjacent-page capability.
+Pagination panel tests pass 226/226; administrator tests pass 30/30; UI package
+typecheck, web production build, scoped formatting, and `git diff --check` pass.
+The automation suite passes 208/214: its six failures are from the separate
+unapproved server-picker handoff. App typecheck reports two existing `WorkflowDraft.sourceChannels`
+test-fixture errors. Browser visual/assistive verification and embedded-asset
+synchronization are unverified; the embed mirror/prune script was not run because
+generated assets are dirty user work. Handoff
+`.agents/handoffs/standardize-data-pagination.md` is VERIFYING. Graphify output
+and all unrelated worktree changes were preserved.
+
+**Admin UI design system — VERIFYING 2026-11-27:**
+Implemented the approved shared RTL admin UI contracts: `DataPagination` and
+stale-page recovery on categories, administrators, automation overview, runs,
+and deliveries; the canonical single/multiple `TelegramAccountSelector` and
+safe account identity; shared semantic tables with named, keyboard-focusable
+horizontal scrolling; page/state/navigation/accessibility refinements; and
+WordPress write-control gating by `wordpress.create`. Added
+`.agents/skills/telesync-admin-ui/SKILL.md` and its `AGENTS.md` reference.
+
+Verified: panel tests 221/221, accounts 142/142, responsive 60/60, automation
+overview route 30/30, UI-package typecheck, production web build, scoped
+Prettier, and `git diff --check`. Full automation tests are 207/213; the six
+failures are deliberate test-only Red cases in the separate
+`.agents/handoffs/remove-automation-telegram-server-picker.md`, which remains
+`AWAITING_APPROVAL`, and full `npm test --workspace web` stops there. App
+typecheck has two `WorkflowDraft.sourceChannels` test-fixture errors at
+`workflow-form.test.tsx:278,297` from those same tests. These blockers are not
+claimed as clean-baseline failures and were not changed under this handoff.
+
+Browser/assistive-technology geometry and safe synchronization of the embedded
+panel remain unverified. The embed mirror/prune script was not run because
+`internal/panel/files` contains dirty user-owned generated assets. WordPress
+navigation remains visible because `/auth/me` does not include per-site view
+grants. Graphify MCP `graph_stats` is unavailable and `graphify stats` is
+unsupported; saved graph counts are 12,408 nodes/57,031 links, dated
+2026-11-09, and freshness against current HEAD is unverified. Handoff
+`.agents/handoffs/admin-ui-design-system.md` remains `VERIFYING`; preserve all
+dirty user work.
+
+**Admin stats administrator-facing redesign — VERIFYING 2026-11-26:**
+Implemented the approved `.agents/handoffs/redesign-admin-stats-for-administrators.md`:
+grantable/revocable `stats.view`, `/auth/me` access summary, API authorization,
+curated per-connection live status/history, safe labels, outage/recovery
+summaries, Persian RTL UI, permission editor/navigation, OpenAPI, and regression
+tests. Authentication-required is distinct from a Telegram outage. Quality
+labels do not infer Telegram network RTT from daemon-to-worker Health RPC time.
+Focused Go and OpenAPI checks pass; responsive Stats/editor/navigation tests
+pass (34/34), Stats permission/navigation tests pass (23/23), `go vet ./...`,
+`go build ./...`, web production build, scoped formatting, and
+`git diff --check` pass.
+
+Wider checks are not green in this heavily modified worktree: `go test ./...
+-count=1` fails in docs local-channel contract assertions, many gateway
+route/authz/dashboard fixtures, and gotd sticker readback. `npm test
+--workspace web` reports 206/212 in the automation suite, with six source-server
+picker failures; web typecheck reports two `WorkflowDraft.sourceChannels`
+errors in automation tests. These results are not proven against a clean
+baseline. The embedded Stats bundle was inspected and still uses the old
+`servers.view` contract. The embed script prunes files and existing generated
+assets are dirty, so it was not run; the successful web build is not yet in the
+daemon's embedded bundle. No authenticated browser, live daemon/database, or
+Telegram verification was performed. Preserve all unrelated and generated
+user work; handoff remains `VERIFYING`.
+
+**Durable Telegram channel-history copy — VERIFYING 2026-11-26:**
+Implemented migration 27, durable copy operations/items and mappings, inclusive
+ID/date-range validation, acceptance-time high-water snapshots, exact-account
+source/destination checks, ordered message/album publishing, retry scheduling,
+and terminal unknown-delivery handling. Added account-scoped create/status/
+pause/resume/cancel routes and OpenAPI schemas. Channel Explorer now has a
+read-gated range-copy action, independent destination selection, date-offset
+validation, idempotent acceptance, ongoing status polling, mappings, and
+operation controls. Destination channel IDs remain decimal strings.
+
+Focused channelcopy/channelstore, gateway, runtime/cmd, OpenAPI, and panel tests
+pass; the panel runner passes 207/207. `go vet ./...`, `go build ./...`,
+`git diff --check`, and scoped frontend formatting pass. Full `go test ./...`
+remains red in docs canonical-local-channel assertions, numerous dirty-tree
+gateway authz/route fixtures, and gotd sticker readback. Full web tests stop at
+six existing automation source-server-picker failures (206/212 pass); web
+typecheck reports two existing `WorkflowDraft.sourceChannels` test errors. The
+web production build succeeds. These wider failures are not proven baseline.
+Seven files appear in global `gofmt -l .`, all outside this change.
+
+The embedded panel mirror was deliberately not run: its mirror/prune script
+could overwrite or remove already-dirty user-owned panel assets. Static
+inspection shows the existing dirty embedded channel-messages chunk contains
+the copy trigger/dialog, but it predates the latest frontend production build
+and is not verified to match current source/API code. No browser, live daemon,
+MTProto handshake, or Telegram send was verified.
+Handoff `.agents/handoffs/telegram-channel-history-copy.md` remains
+`VERIFYING` pending safe embedded-asset synchronization and broader green
+regression checks.
+
+**Admin stats operational telemetry — preserved foundation, superseded Stats
+contract (2026-11-26):** The approved
+`.agents/handoffs/admin-stats-operational-telemetry.md` added migration 26,
+minimal 90-day samples, the daemon-owned 30-second collector, unknown-gap-aware
+aggregation, and the original anonymous fleet contract. The administrator
+redesign above supersedes the Stats endpoint permission and page response while
+preserving the collector, history, and separate dashboard-count route. The
+embedded Stats chunk is not synchronized with the redesign yet; see the current
+VERIFYING entry above.
+
+Focused Go channelstore/telemetry/runtime/daemon tests, gateway telemetry and
+OpenAPI contract tests, stats UI tests (6/6), route/navigation tests (21/21),
+panel tests (204/204), `go vet ./...`, `go build ./...`, web production build,
+task-scoped formatting, and `git diff --check` pass. The full Go suite still
+fails in docs (separate channel-copy and canonical local-channel contract
+expectations), gateway (authorization/route/fixture failures), and gotdclient
+(sticker readback). Full `npm test --workspace web` stops at six unrelated
+dirty-tree source-server-picker tests (206/212 pass in the automation suite);
+typecheck reports two unrelated `WorkflowDraft.sourceChannels` test errors.
+`gofmt -l .` lists six files outside this task. These failures are not proven
+baseline. The broader OpenAPI/docs command is not green, though the telemetry
+contract test passes. `web/scripts/build-panel.mjs` mirrors and prunes
+`internal/panel/files`; because those generated assets are already dirty user
+work and there is no additive staging path, the embed step was deliberately
+skipped. The embedded bundle has a Stats chunk, but inspection confirms it still
+uses the old `servers.view` authorization; it is not the redesigned page.
+Graphify MCP `graph_stats` is unavailable and
+`graphify stats` is unsupported; the saved graph has 12,408 nodes, 57,031 links,
+and 32 communities, but freshness/call edges remain unverified. Generated
+embedded panel assets were not rebuilt or overwritten. No browser/live
+daemon/Telegram verification was performed. Handoff remains VERIFYING pending
+safe embed integration and green broader regression validation.
+
+**Automation form server picker — AWAITING_APPROVAL 2026-11-26:**
+The workflow and webhook source forms currently render a separate
+`SourceServerField` and disable their source pickers until it is chosen, despite
+the selected `TelegramAccount` carrying `server_key` and source channels carrying
+`account_id`. Added six behavior-first frontend tests: no server field, account
+alone enables source picking, and neither form loader requests
+`/api/v1/telegram`. The focused automation run compiled and ran 210 tests:
+204 passed and the six new tests failed as expected. No production code or
+embedded panel was changed. Saved Graphify is stale for these modified files;
+a fresh targeted graph was extracted in temp without overwriting dirty
+`graphify-out/`. Handoff
+`.agents/handoffs/remove-automation-telegram-server-picker.md` awaits explicit
+approval. The actual admin pages have not been verified by the owner.
+
+**Canonical automation account scope — VERIFYING 2026-11-26:**
+Implemented explicit caller-owned webhook account binding, validated webhook
+account moves with account-matched source registrations, preserved omitted
+PATCH bindings, and kept legacy unbound records unbound unless explicitly
+repaired. Workflows expose the source registration's canonical account and
+validate optional account claims; destination account identities remain
+independent. Webhook event sources now carry additive `account_id`; both
+automation forms block saves without explicit source scope; OpenAPI request,
+response and event-source schemas describe the contract.
+
+Focused gateway/store/payload/OpenAPI tests pass, as do both form suites (46/46
+each), `npm test --workspace web`, web typecheck, `go vet ./...`, `go build
+./...`, and `git diff --check`. `go test ./... -count=1` remains red in docs,
+gateway, and gotdclient in the heavily modified worktree; these failures are
+not proven baseline. The docs contract command fails separate local-channel
+path assertions, while the focused automation OpenAPI test passes. `gofmt -l
+.` lists six files outside this change. Graphify stats is unavailable and its
+saved graph is locator-only. No live Telegram, external webhook receiver,
+authenticated browser session, commit, or deployment was verified. Handoff
+`.agents/handoffs/canonical-automation-account-scope.md` remains `VERIFYING`;
+all dirty-tree work was preserved.
+
+**CLI database backup/restore/clear — implemented, VERIFYING 2026-11-26:**
+Added `telesync database backup <destination>`, `restore <backup> --yes`, and
+`delete --yes`. Commands use the configured `<runtime.data_dir>/channels.db`
+and refuse to run while `daemon.lock` is held. SQLite backup uses a consistent
+WAL-aware snapshot with mode 0600 and no-overwrite publication. Restore validates
+and migrates a staged copy before atomic replacement, handling SQLite sidecars;
+invalid input leaves the live DB untouched. Delete transactionally clears
+application rows while retaining the database file/schema and external files.
+Help, README, and runtime docs describe the command and safety contract.
+
+Focused CLI and full `internal/cli`/`internal/channelstore` package tests pass;
+`go vet ./...`, `go build ./...`, and `git diff --check` pass. Full `go test
+./...` remains red in unrelated dirty-tree `cmd/telesync`, docs, webhook,
+gateway, and gotdclient tests; these failures are not proven baseline.
+`gofmt -l .` reports six unrelated existing files; changed Go files are
+formatted. Handoff `.agents/handoffs/database-cli-backup-restore-clear.md` is
+VERIFYING pending a green full-suite regression. Existing unrelated edits and
+Graphify-generated worktree changes were preserved.
+
+**Async Telegram send routing — VERIFYING 2026-11-26:**
+Bound execution to the operation's exact account; classified preflight
+readiness/auth failures; made exhausted attempts terminal; added migration 25
+for account-scoped send idempotency; and added safe operation/account/attempt
+and supervisor account correlation. Restart tests preserve `RandomID`, and
+unknown outcomes remain terminal. The existing daemon wiring fixture now uses
+an account-only registry. Focused sending/publishing/channelstore/supervisor
+tests, the daemon wiring regression, concurrent acceptance under `-race`,
+`go vet ./...`, `go build ./...`, scoped formatting, and `git diff --check` pass.
+The final `go test ./... -count=1` run fails in `docs`,
+`internal/automation/webhooks`, `internal/channelstore`, `internal/gateway`, and
+`internal/gotdclient`. Task-related command/gateway manual-owner fixture failures
+were corrected and their focused tests pass. The remaining failures are in a
+heavily modified worktree and are not proven baseline or all unrelated. No live
+Telegram send, account-status check, or supplied-log attribution was verified.
+Graphify stats is unsupported and saved-graph queries were locator-only/noisy.
+User authorized careful edits preserving existing WordPress ownership and
+migration 24 work. Handoff
+`.agents/handoffs/repair-async-telegram-send-routing.md` remains VERIFYING.
+
+**Admin-panel shared application state — DONE 2026-11-26:**
+Implemented an in-memory keyed resource store with freshness, request
+deduplication, refresh/invalidation, stale-data retention and reset/race safety.
+The root React provider exposes subscription hooks; client loaders use the same
+store with centralized TTLs and query/page-specific keys. Shared reads now reuse
+accounts, Telegram servers, account-scoped channel lists, managed-channel
+pagination, category memberships, WordPress sites, admins/categories, dashboard
+stats and automation form options. Successful account/channel/category/user/
+WordPress/workflow mutations invalidate dependent data. Session token changes
+and active 401/logout clear protected resources; `/auth/me` continues using its
+existing token+generation session cache. Added store/API tests. `npm test
+--workspace web` passes all 801 tests; web typecheck/build, focused Prettier
+checks and `git diff --check` pass. Initial full-suite run found a test harness
+cache leak; reset the shared cache between independent webhook-form stubs and
+reran successfully. No manual authenticated browser/network trace was available.
+No backend/API contract or embedded panel bundle was changed for this task.
+Handoff `.agents/handoffs/admin-panel-shared-state.md` is DONE. Extensive
+unrelated dirty-tree edits were preserved.
+
+**Admin-panel shared application state preparation (historical) — 2026-11-26:**
+Verified the frontend is React 19 + React Router 8 with client loaders/actions,
+one shared `apiRequest` client, and no Redux/Zustand/TanStack Query/SWR
+dependency. Current dirty-tree `session.ts` caches `/auth/me` by token and
+generation; route navigation alone should not re-request it. The preparation
+added the initial store tests and recorded Graphify limitations. At that point
+the store was absent and the handoff awaited approval; the user subsequently
+approved it and implementation is recorded in the DONE entry above.
+
+**Telegram account/login API redesign — VERIFYING 2026-11-26:**
+Canonical account resources now use `/api/v1/telegram/accounts` and temporary
+login attempts use `/api/v1/telegram/login-attempts`; legacy
+`/api/v1/me/telegram-accounts...` routes return 404. Lifecycle request/response
+DTOs and OpenAPI schemas are explicit. The frontend resolves login completion
+only through the attempt's exact `account_id`. Disconnect, logout, deletion,
+owner isolation, login code/password/cancel, secret non-disclosure, legacy 404,
+and account-scoped channel route tests pass. The standalone OpenAPI contract and
+the 153-file embedded panel were refreshed.
+
+Targeted gateway/OpenAPI/Scalar tests, all frontend tests, web typecheck,
+`go vet ./...`, `go build ./...`, and `git diff --check` pass. Full `go test
+./... -count=1` remains red in unrelated dirty-tree gateway authorization,
+automation, channel, publishing/sending tests and the gotd sticker readback
+test. `go test ./docs` also fails separate local-channel canonical route
+assertions; the focused Telegram lifecycle OpenAPI contract test passes.
+`gofmt -l .` reports only unrelated existing files. These wider failures are not
+proven baseline. No live Telegram or browser verification, commit, or push.
+Handoff `.agents/handoffs/redesign-telegram-account-login-apis.md` is VERIFYING;
+the implementation scope is complete but full regression validation is not.
+Graphify CLI stats remains unavailable and the saved graph is stale/incomplete
+(11,333 nodes, zero edges); conclusions were verified against source and tests.
+
+**Redundant current-user request on channel selection — BLOCKED 2026-11-25:**
+User reports a `/admin/api/v1/me` request on every channel switch, but current
+frontend source and the locally served bundle build current-user lookup as
+`/admin/api/v1/auth/me`; source search found no bare `/me` caller. Channel row
+selection is a React Router link to the nested message route, whose loader calls
+`requireSession()` then fetches local channel detail. The session cache should
+make that guard a memory hit; `channels.shouldRevalidate()` suppresses parent
+workspace reloads. Existing panel tests pass (189/189), including ten direct
+loader runs asserting one `/auth/me`; this does not reproduce a browser request.
+The live daemon serves the current embedded cache bundle and healthz is 200.
+Runtime initiator tracing is unavailable: CDP 9222 is closed, Chrome
+AppleScript-JS is disabled, and Playwright is absent. No root cause or production
+fix is claimed. Handoff
+`.agents/handoffs/trace-me-request-channel-selection.md` is BLOCKED pending
+authenticated runtime request-initiator evidence. Graphify stats is unsupported
+and its saved graph is stale/incomplete. No browser switch count, reload,
+login/logout, account-isolation, or authz verification was performed.
+
+**Admin/API routing separation — VERIFYING 2026-11-25:** Approved handoff
+`.agents/handoffs/decouple-admin-api-routing.md` implemented. Gateway/runtime
+now use `AdminBasePath` only for the panel; API, health, and docs dispatch at
+the origin root. `/admin/api/...` is rejected before SPA fallback. Webhook media
+URLs, frontend helper/login/avatar requests, dev proxy and OpenAPI/Scalar use
+canonical root API paths. Rebuilt the embedded panel (153 files); an embed test
+checks root `/api/v1` usage and rejects `/admin/api/`. Focused routing/runtime,
+automation/webhook unit, panel, OpenAPI structural, frontend panel (189/189),
+typecheck, `go build ./...` and `git diff --check` pass. Full Go suite is not
+green: existing unrelated dirty-tree gateway authorization/account/automation/
+channel fixture failures, gotd sticker readback, and docs local-channel contract
+failures remain. Gateway webhook-delivery integration tests stop on
+`automation_owner_mismatch` before URL assertions. `go vet ./...` passes after
+correcting daemon wiring. Repository `/admin/api`
+matches remain only in negative tests and historical records, not runtime or
+frontend assets. Graphify remains stale/incomplete (11,333 nodes, 0 edges;
+`graph_stats` unavailable); findings were source-verified.
+
+**Current-user cache across channel navigation — DONE 2026-11-25:**
+Frontend `requireSession()` now shares `/auth/me` by current session token and
+cache generation, independently of route/channel state. Changing/clearing the
+token or calling `invalidateCurrentUser()` invalidates it; API 401s clear the
+matching active session, and a stale 401 cannot clear a replacement token.
+Successful self-profile/password updates explicitly invalidate current-user
+data. The channel-loader regression checks ten channel IDs: one `/auth/me` and
+ten matching channel-detail requests. Panel tests (189/189), full frontend
+tests, web typecheck, changed-file Prettier, diff check, and embedded panel
+build pass. No backend/API contract change. Browser/DevTools navigation was not
+performed. Handoff `.agents/handoffs/cache-current-user-between-channel-navigation.md`
+is DONE; no commit/push. Extensive unrelated working-tree changes were
+preserved.
+
+**Current-user refetch on channel navigation preparation — 2026-11-25:**
+Root cause verified in the frontend: `requireSession()` in
+`web/apps/web/app/lib/session.ts` always requests `/auth/me`; the nested
+`channel-messages` loader calls it each time its channel `:id` changes. The
+panel layout and channel workspace loaders also use it. There is no TanStack
+Query dependency or `invalidateQueries` usage in the app. Added a route-loader
+regression test: two channel IDs under one token must produce one `me` request
+and two channel-detail requests. `node scripts/test-panel.mjs` ran 186 tests:
+185 pass and the new test fails as expected (two `/auth/me` calls). No
+production code changed. Handoff
+`.agents/handoffs/cache-current-user-between-channel-navigation.md` awaits
+explicit approval. Graphify is known stale/incomplete (11,333 nodes, 0 edges;
+`graph_stats` unavailable); exact findings were verified by source inspection.
+The worktree has extensive pre-existing changes and was preserved.
+
+**Administrator resource ownership implementation — VERIFYING 2026-11-25:**
+Removed per-resource grants from the admin permissions API/frontend; the
+permissions store only loads/saves global permissions and leaves legacy grant
+rows intact. Migration 24 adds nullable owners for WordPress sites/categories.
+Ordinary administrators are scoped to their own sites/categories; category
+membership requires category and Telegram-account ownership to align. Existing
+unowned sites/categories remain operator-only; Telegram channels retain their
+account-derived ownership. Focused owner/API/migration tests, all
+`internal/channelstore` tests, publishing/workflows package tests, OpenAPI
+document/security tests, administrator frontend tests (30/30), frontend
+typecheck, `go build ./...`, `go vet ./...`, changed-Go gofmt, and
+`git diff --check` pass. `go test ./internal/gateway -count=1` remains red on
+legacy assignment-based authorization expectations and other dirty-tree
+route/identity/automation/send/publish fixtures; no full-suite pass is claimed.
+`go test ./docs -count=1` fails the separate pending canonical local-channel
+DELETE/leave route contract; focused OpenAPI structural tests pass. No live
+Telegram/WordPress verification. Handoff
+`.agents/handoffs/v0.0.5-resource-ownership-admin-assignments.md` is VERIFYING.
+Graphify is stale/incomplete (11,333 nodes, zero edges; `graph_stats`
+unavailable). The working tree contains extensive unrelated changes; they were
+preserved.
+
+**Local API channel route normalization preparation — 2026-11-25:** Confirmed
+the public local resource namespace is already `/api/v1/local/...`, including
+channels, categories, users, WordPress, and automation; no prior
+`/api/v1/managed-channels` route/reference was found. The remaining channel
+contract gap is that DELETE on `/local/channels/{id}` returns 405 and current
+deletion is POST `/{id}/leave`. User clarified DELETE should replace leave
+behavior, preserving its optional Telegram flag. Added gateway and OpenAPI Red
+tests; both fail on the missing canonical DELETE/path contract. No production,
+frontend, OpenAPI-source, or route documentation changes were made. Handoff
+`.agents/handoffs/normalize-local-api-channel-routes.md` awaits explicit
+approval. Graphify remains stale/incomplete (11,333 nodes, zero edges; stats
+tool unavailable); targeted source inspection verified findings.
+
+**Legacy key-based Telegram API removal — BLOCKED 2026-11-25:** User approved
+`.agents/handoffs/remove-legacy-keyed-telegram-api.md`. The required preflight
+rerun of its Red test now fails during package compilation, before tests execute:
+`internal/gateway/wordpress.go` has duplicate methods / mismatched call
+signatures, and `internal/gateway/users.go` has an unused `encoding/json` import.
+These are pre-existing changes in the user's dirty tree; they were not edited.
+No implementation started. Handoff is `BLOCKED`; resume when the unrelated
+compile failures are resolved or an isolated buildable worktree is available.
+
+**Legacy key-based Telegram API removal preparation — 2026-11-25:** Confirmed
+`serveAPI` still dispatches `/api/v1/telegram/{key}/...` to a handler that
+resolves `(owner, server_key)` to an account before shared Telegram routing;
+explicit account routes already select by owner-scoped `account_id`. Added
+`TestLegacyKeyedTelegramRoutesAreNotRegistered`; it fails as expected because
+the representative channels, profile, and message-history paths each return
+200. No production changes were made. Handoff
+`.agents/handoffs/remove-legacy-keyed-telegram-api.md` awaits explicit approval.
+The working tree has extensive pre-existing changes, preserved. Graphify stats
+is unavailable and its 11,333-node, zero-edge graph is stale/incomplete.
+Custom-emoji frontend requests still use a key, with no current explicit-account
+route accepted; the handoff records this as unresolved rather than inventing an
+equivalent. Broad tests and frontend checks were not run.
+
+**Administrator resource ownership preparation — 2026-11-25:** Discovery found
+legacy per-user channel/category/WordPress assignments in gateway DTOs and
+permission persistence, an administrator permissions dialog with resource
+catalog pickers, and unscoped WordPress site storage. Telegram channels already
+derive owner identity from their Telegram account; categories and WordPress
+sites currently have no owner field. Added Red tests for user response cleanup,
+WordPress owner isolation, and frontend selector/payload removal. Focused Go
+tests fail on returned legacy arrays and cross-user WordPress listing;
+administrator tests report 53 pass / 2 expected fail. No production code or
+schema was changed. Handoff
+`.agents/handoffs/v0.0.5-resource-ownership-admin-assignments.md` awaits explicit
+approval. Category/legacy-row ownership policy is unresolved. Graphify is stale
+against HEAD and incomplete (11,333 nodes reported; zero edges in JSON); the
+required `graph_stats` tool is unavailable.
+
+**Admin channel-message destination resolution — implemented, verification
+blocked 2026-11-25:** Local channel detail now returns the associated outer
+`account_id` alongside `client_key` and canonical `channel`; `channel.id`
+remains the Telegram ID string. The typed panel loader requires account/client
+identities and treats missing ones as an invalid response. Added large-ID
+regressions and documented the additive OpenAPI response. Frontend panel (185),
+publish (111), content (26), typecheck, frontend build, `go test ./docs`, and
+scoped diff check pass. Gateway tests, gateway OpenAPI tests, vet, and build are
+blocked by existing WordPress handler conflicts and an unused `users.go`
+import; full Go tests also report unrelated channelstore/gotd failures. Full
+web test stops at two administrator resource-picker tests. No live Telegram
+operation verified. Handoff
+`.agents/handoffs/fix-admin-channel-message-destination.md` is VERIFYING.
+
+**Scalar/OpenAPI docs migration — implemented 2026-11-24:** `/docs` serves the
+Scalar reference and `/docs/openapi.yaml` serves the embedded OpenAPI source;
+both work beneath `/admin` using relative URLs. The spec documents the gateway
+route inventory, Bearer security, known request models and response/error
+envelopes; some operation-specific request/response data schemas remain generic
+and are disclosed in the spec. Public-doc and protected-route tests pass. Fixed
+the blank Scalar page: its standalone loader must mount from
+`<script id="api-reference" data-url="…">`, not a `scalar-api-reference`
+element. Added a regression assertion and rebuilt the daemon. Removed the Markdown
+Make/CI steps, and Goldmark dependency. `go vet ./...`, `go build ./...`, the
+OpenAPI/Scalar tests, appconfig/CLI/runtime tests and `git diff --check` pass.
+`go test ./... -count=1` still fails in unrelated gateway authorization,
+automation/channel/send/publish cases and gotd media tests; baseline is not
+conclusively established. `gofmt -l .` lists six unchanged files outside this
+change; changed Go files are formatted. No live proxy/browser verification.
+Handoff `.agents/handoffs/scalar-openapi-docs.md` records outcomes.
+Graphify's currentness against HEAD remains unverified.
+
 **Add Telegram Account dialog UX — implemented 2026-11-14:** Redesigned the
 Persian RTL add-account wizard as a compact 440px dialog with only the shared X
 close control, friendly nonwrapping server rows, and consistent stacked
@@ -1545,3 +2565,25 @@ suite still encounters an unrelated sticker readback failure. Latest frontend
 typecheck fails in unrelated in-progress account-login UI files. No live
 Telegram/Cat destination was available; production request/source subtype remain
 unverified.
+
+**Telegram Channel History Copy preparation — AWAITING_APPROVAL 2026-11-26:**
+Prepared `.agents/handoffs/telegram-channel-history-copy.md` for a new
+account-isolated durable history-copy workflow. The proposed API is separate
+from existing single-message publish/copy and uses inclusive ID or
+offset-bearing RFC3339 date ranges, a captured snapshot high-water ID, ordered
+message/album delivery, persisted progress/mappings, retries, and pause/resume/
+cancel. Added test-only coverage for range semantics, migration tables,
+account-route method/permission behavior, and OpenAPI routes. Focused Red runs:
+channelstore, gateway, and docs tests compile/run but fail on absent schema,
+route/auth behavior, and paths; range tests compile-fail on the missing
+`channelcopy.Range` contract, documented exactly in the handoff. No production
+source, migration, OpenAPI YAML, frontend implementation, or embedded bundle
+was changed by this task. The graph stats command remains unsupported and the
+saved graph predates HEAD; dirty graph output was preserved. Worktree already
+contains extensive unrelated edits. No full regression or live Telegram test
+was run. Scoped `gofmt -l`, `git diff --check`, and trailing-whitespace checks
+for the new files are clean. Handoff awaits explicit approval; approval is not
+requested/granted.
+
+**WordPress statistics and health monitoring dashboard — VERIFYING 2026-11-28:**
+Approved `.agents/handoffs/wordpress-statistics-health-dashboard.md` and implemented the health classifier, safe read-only Website/REST/auth probes, migration 33 sample store, publication aggregation, background collector/runtime wiring, validated schedules, range/visibility-filtered Statistics API, OpenAPI response contract, Persian WordPress cards/status history/publication donut, and Overview status summary/issues. Unsupported ICMP and write capability remain explicit; Statistics GET performs no probes. Focused classifier/collector/client/store/gateway/config/OpenAPI-parse tests, `go build ./...`, and the dedicated WordPress Statistics rendering test pass. The full Stats test bundle passes 11/12; its lone failure is the existing unrelated hardware lifetime-traffic assertion. Full `go test ./...` and `go vet ./...` remain blocked/red on existing dirty hardware API drift and unrelated workflow/docs/gotd failures. Web typecheck reports existing channel-dialog and stale hardware fixture errors; broader panel tests also fail unrelated channel-information/message-action/hardware assertions. No browser, live WordPress, or embedded-asset verification. Preserve all dirty work; handoff remains VERIFYING.

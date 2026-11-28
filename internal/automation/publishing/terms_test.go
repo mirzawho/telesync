@@ -81,19 +81,19 @@ func TestVerifyTermsAcceptsOnlyTermsTheSiteReports(t *testing.T) {
 	svc, client := newTermService(true)
 	ctx := context.Background()
 
-	if err := svc.VerifyTerms(ctx, 3, publishing.TaxonomyCategories, []int{7, 8}); err != nil {
+	if err := svc.VerifyTerms(ctx, 0, 3, publishing.TaxonomyCategories, []int{7, 8}); err != nil {
 		t.Fatalf("VerifyTerms: %v", err)
 	}
-	if err := svc.VerifyTerms(ctx, 3, publishing.TaxonomyTags, []int{11}); err != nil {
+	if err := svc.VerifyTerms(ctx, 0, 3, publishing.TaxonomyTags, []int{11}); err != nil {
 		t.Fatalf("VerifyTerms: %v", err)
 	}
 	// A term id the site does not report is refused, and nothing is created in
 	// its place.
-	err := svc.VerifyTerms(ctx, 3, publishing.TaxonomyCategories, []int{7, 404})
+	err := svc.VerifyTerms(ctx, 0, 3, publishing.TaxonomyCategories, []int{7, 404})
 	if !errors.Is(err, automation.ErrInvalid) {
 		t.Fatalf("error = %v, want the unknown term refused", err)
 	}
-	if err := svc.VerifyTerms(ctx, 3, publishing.TaxonomyTags, []int{11, 12}); !errors.Is(err, automation.ErrInvalid) {
+	if err := svc.VerifyTerms(ctx, 0, 3, publishing.TaxonomyTags, []int{11, 12}); !errors.Is(err, automation.ErrInvalid) {
 		t.Fatalf("error = %v, want the unknown tag refused", err)
 	}
 	if client.createdTags != 0 || client.createdPosts != 0 {
@@ -123,7 +123,7 @@ func TestVerifyTermsRefusesAValueThatIsNotATermID(t *testing.T) {
 
 func TestVerifyTermsReportsAMissingSite(t *testing.T) {
 	svc, _ := newTermService(false)
-	err := svc.VerifyTerms(context.Background(), 3, publishing.TaxonomyCategories, []int{7})
+	err := svc.VerifyTerms(context.Background(), 0, 3, publishing.TaxonomyCategories, []int{7})
 	if code := publishing.CodeOf(err); code != publishing.CodePublishDestMissing {
 		t.Fatalf("code = %q, want %q (err %v)", code, publishing.CodePublishDestMissing, err)
 	}

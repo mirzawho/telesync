@@ -101,7 +101,7 @@ func decodeOptions(raw string) map[string]any {
 
 const workflowColumns = `w.id, w.managed_channel_id, w.enabled, w.ai_enabled, w.ai_prompt,
 	w.ai_send_images, w.ai_publish_on_failure, w.config_revision, w.created_at, w.updated_at,
-	COALESCE(w.owner_user_id, 0), COALESCE(w.account_id, '')`
+	COALESCE(w.owner_user_id, 0), COALESCE(w.account_id, ''), w.name, w.description`
 
 // scanWorkflowRow reads one workflow row. Destinations are read separately.
 func scanWorkflowRow(scan func(dest ...any) error) (automation.Workflow, error) {
@@ -113,7 +113,7 @@ func scanWorkflowRow(scan func(dest ...any) error) (automation.Workflow, error) 
 	)
 	if err := scan(&out.ID, &out.ManagedChannelID, &enabled, &aiEnabled, &out.AIPrompt,
 		&sendImages, &publishOnFail, &out.ConfigRevision, &createdAt, &updatedAt,
-		&out.OwnerUserID, &out.AccountID); err != nil {
+		&out.OwnerUserID, &out.AccountID, &out.Name, &out.Description); err != nil {
 		return automation.Workflow{}, err
 	}
 	out.Enabled = enabled != 0
@@ -184,6 +184,11 @@ func (s *Store) withDestinations(ctx context.Context, wf automation.Workflow) (a
 // workflow made through it has no owner: it is governed by the global
 // permission alone and is not removed when any account is.
 func (s *Store) CreateWorkflow(ctx context.Context, in automation.WorkflowInput) (automation.Workflow, error) {
+	in.Name = strings.TrimSpace(in.Name)
+	in.Description = strings.TrimSpace(in.Description)
+	if in.Name == "" {
+		return automation.Workflow{}, fmt.Errorf("%w: workflow name is required", ErrInvalidWorkflow)
+	}
 	if in.ManagedChannelID <= 0 {
 		return automation.Workflow{}, fmt.Errorf("%w: managed_channel_id must be a positive local channel id",
 			ErrInvalidWorkflow)
@@ -263,10 +268,10 @@ func (s *Store) CreateWorkflow(ctx context.Context, in automation.WorkflowInput)
 
 	now := s.now()
 	res, err := tx.ExecContext(ctx, `INSERT INTO workflows (
-	managed_channel_id, enabled, ai_enabled, ai_prompt, ai_send_images, ai_publish_on_failure,
+	managed_channel_id, name, description, enabled, ai_enabled, ai_prompt, ai_send_images, ai_publish_on_failure,
 	config_revision, created_by, created_at, updated_at, owner_user_id, account_id)
-	VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
-		in.ManagedChannelID, boolInt(in.Enabled), boolInt(in.AIEnabled), in.AIPrompt,
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+		in.ManagedChannelID, in.Name, in.Description, boolInt(in.Enabled), boolInt(in.AIEnabled), in.AIPrompt,
 		boolInt(in.AISendImages), boolInt(in.AIPublishOnFailure), nullableUserID(in.CreatedBy),
 		formatTime(now), formatTime(now),
 		nullableOwnerID(ownerUserID), nullableText(in.AccountID))
@@ -373,6 +378,11 @@ func replaceWorkflowDestinations(ctx context.Context, tx *sql.Tx, workflowID int
 // The revision is what a run records, so history says which configuration
 // produced it even after the workflow has been edited again.
 func (s *Store) UpdateWorkflow(ctx context.Context, id int64, in automation.WorkflowInput) (automation.Workflow, bool, error) {
+	in.Name = strings.TrimSpace(in.Name)
+	in.Description = strings.TrimSpace(in.Description)
+	if in.Name == "" {
+		return automation.Workflow{}, false, fmt.Errorf("%w: workflow name is required", ErrInvalidWorkflow)
+	}
 	if in.ManagedChannelID <= 0 {
 		return automation.Workflow{}, false, fmt.Errorf("%w: managed_channel_id must be a positive local channel id",
 			ErrInvalidWorkflow)
@@ -418,9 +428,9 @@ func (s *Store) UpdateWorkflow(ctx context.Context, id int64, in automation.Work
 
 	now := s.now()
 	res, err := tx.ExecContext(ctx, `UPDATE workflows SET
-	managed_channel_id = ?, enabled = ?, ai_enabled = ?, ai_prompt = ?, ai_send_images = ?,
+	managed_channel_id = ?, name = ?, description = ?, enabled = ?, ai_enabled = ?, ai_prompt = ?, ai_send_images = ?,
 	ai_publish_on_failure = ?, config_revision = config_revision + 1, updated_at = ? WHERE id = ?`,
-		in.ManagedChannelID, boolInt(in.Enabled), boolInt(in.AIEnabled), in.AIPrompt,
+		in.ManagedChannelID, in.Name, in.Description, boolInt(in.Enabled), boolInt(in.AIEnabled), in.AIPrompt,
 		boolInt(in.AISendImages), boolInt(in.AIPublishOnFailure), formatTime(now), id)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -552,9 +562,9 @@ func (s *Store) ListWorkflows(ctx context.Context, opts automation.WorkflowListO
 	}
 	if q := strings.TrimSpace(opts.Query); q != "" {
 		conds = append(conds,
-			"(CAST(w.id AS TEXT) LIKE ? ESCAPE '\\' OR c.title LIKE ? ESCAPE '\\' OR c.username LIKE ? ESCAPE '\\')")
+			"(CAST(w.id AS TEXT) LIKE ? ESCAPE '\\' OR w.name LIKE ? ESCAPE '\\' OR w.description LIKE ? ESCAPE '\\' OR c.title LIKE ? ESCAPE '\\' OR c.username LIKE ? ESCAPE '\\')")
 		like := "%" + escapeLike(q) + "%"
-		args = append(args, like, like, like)
+		args = append(args, like, like, like, like, like)
 	}
 	where := " WHERE " + strings.Join(conds, " AND ")
 

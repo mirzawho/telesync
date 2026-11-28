@@ -27,6 +27,7 @@ import {
 import { AccountOption } from "@/components/accounts/account-option"
 import { AccountCombobox } from "@/components/accounts/account-combobox"
 import { AccountMultiSelect } from "@/components/accounts/account-multi-select"
+import { TelegramAccountSelector } from "@/components/accounts/telegram-account-selector"
 import {
   emptyLoginDraft,
   loginViewState,
@@ -149,6 +150,7 @@ test("the accounts table renders identity, server, status, last connection and a
   )
   assert.match(out, /rounded-xl border bg-card/)
   assert.match(out, /data-slot="table"/)
+  assert.match(out, /data-component="data-table"/)
   assert.match(out, /حساب/)
   assert.match(out, /سرور/)
   assert.match(out, /وضعیت/)
@@ -171,6 +173,40 @@ test("the accounts table renders identity, server, status, last connection and a
   )
 })
 
+test("account server labels use configured names for each server key", () => {
+  const servers = [
+    { ...OFFICIAL, name: "تلگرام" },
+    { ...CAT, key: "custom-a", name: "سرور آلفا" },
+    { ...CAT, key: "custom-b", name: "سرور بتا" },
+  ]
+  const out = html(
+    <AccountList
+      accounts={[
+        ACCOUNT,
+        {
+          ...ACCOUNT,
+          id: "acc_custom_a",
+          server_key: "custom-a",
+          network_type: "custom",
+        },
+        {
+          ...ACCOUNT,
+          id: "acc_custom_b",
+          server_key: "custom-b",
+          network_type: "custom",
+        },
+      ]}
+      servers={servers as never}
+      onAction={() => undefined}
+      now={NOW}
+    />
+  )
+  assert.match(out, /تلگرام/)
+  assert.match(out, /سرور آلفا/)
+  assert.match(out, /سرور بتا/)
+  assert.doesNotMatch(out, /سرور اختصاصی|رسمی تلگرام/)
+})
+
 test("an account row never renders a credential or a full phone number", () => {
   const out = html(
     <AccountList accounts={[ACCOUNT]} onAction={() => undefined} now={NOW} />
@@ -182,18 +218,46 @@ test("an account row never renders a credential or a full phone number", () => {
   }
 })
 
-test("the details view shows the opaque id and still no credential", () => {
+test("the details view shows profile information without technical identity", () => {
   const out = html(<AccountDetailsContent account={ACCOUNT} now={NOW} />)
   assert.match(out, /data-slot="avatar"/)
   assert.match(out, /font-bold/)
   assert.match(out, /@mirza/)
-  assert.match(out, /وضعیت اتصال/)
-  assert.match(out, /جزئیات فنی/)
-  assert.match(out, /acc_01hxyz/)
-  assert.match(out, /کپی/)
-  assert.match(out, /جزئیات فنی/)
+  assert.match(out, /نام کاربری/)
+  assert.match(out, /تاریخ افزودن حساب/)
+  assert.doesNotMatch(out, /جزئیات فنی|کپی|acc_01hxyz|وضعیت اتصال/)
   assert.doesNotMatch(out, /\+989\d{9}/)
   assert.doesNotMatch(out, /session_ciphertext|session_nonce/i)
+})
+
+test("account details use the configured server name when available", () => {
+  const out = html(
+    <AccountDetailsContent
+      account={ACCOUNT}
+      servers={[{ ...OFFICIAL, name: "تلگرام" }] as never}
+      now={NOW}
+    />
+  )
+  assert.match(out, /تلگرام/)
+  assert.doesNotMatch(out, /رسمی تلگرام/)
+})
+
+test("the account profile is a clean settings list with no technical identity", () => {
+  const out = html(
+    <AccountDetailsContent
+      account={{
+        ...ACCOUNT,
+        created_at: "2026-11-01T12:00:00Z",
+      }}
+      now={NOW}
+    />
+  )
+  assert.match(out, /نام کاربری/)
+  assert.match(out, /شماره موبایل/)
+  assert.match(out, /تاریخ افزودن حساب/)
+  assert.equal((out.match(/@mirza/g) ?? []).length, 1)
+  assert.doesNotMatch(out, /جزئیات فنی|کپی|acc_01hxyz/)
+  assert.doesNotMatch(out, /وضعیت اتصال/)
 })
 
 test("unavailable account timestamps render an em dash", () => {
@@ -228,6 +292,8 @@ test("the list keeps every account as a table row and does not become cards", ()
   assert.match(out, /میرزا/)
   assert.match(out, /حساب دوم/)
   assert.equal((out.match(/data-slot="table-row"/g) ?? []).length, 3)
+  assert.match(out, /data-account-id="acc_01hxyz/)
+  assert.match(out, /data-account-id="acc_02hxyz/)
   assert.doesNotMatch(out, /data-slot="account-card"/)
 })
 
@@ -312,6 +378,273 @@ test("single and multiple account selectors share account labels and show persis
   assert.match(multi, /میرزا/)
 })
 
+test("the canonical selector keeps single and multiple selection modes distinct", () => {
+  const disconnected = {
+    ...ACCOUNT,
+    id: "acc_disconnected",
+    status: "disconnected",
+  }
+  const single = html(
+    <TelegramAccountSelector
+      mode="single"
+      accounts={[ACCOUNT, disconnected]}
+      value={disconnected.id}
+      onChange={() => undefined}
+    />
+  )
+  assert.match(single, /میرزا/)
+
+  const staleSingle = html(
+    <TelegramAccountSelector
+      mode="single"
+      accounts={[ACCOUNT, disconnected]}
+      value="acc_removed"
+      onChange={() => undefined}
+    />
+  )
+  assert.match(staleSingle, /— حساب را انتخاب کنید —/)
+  assert.doesNotMatch(staleSingle, /میرزا/)
+
+  const multiple = html(
+    <TelegramAccountSelector
+      mode="multiple"
+      accounts={[ACCOUNT, disconnected]}
+      selected={[disconnected.id]}
+      onToggle={() => undefined}
+      onSelectAll={() => undefined}
+    />
+  )
+  assert.match(multiple, /data-slot="account-multi-select"/)
+  assert.match(multiple, /aria-label="فیلتر حساب‌ها: میرزا"/)
+})
+
+test("canonical selector controls have unique accessible IDs and preserve supplied input IDs", () => {
+  const out = html(
+    <>
+      <TelegramAccountSelector
+        mode="single"
+        accounts={[ACCOUNT]}
+        value={undefined}
+        onChange={() => undefined}
+      />
+      <TelegramAccountSelector
+        mode="single"
+        accounts={[ACCOUNT]}
+        value={undefined}
+        onChange={() => undefined}
+        id="custom-account-input"
+      />
+      <TelegramAccountSelector
+        mode="multiple"
+        accounts={[ACCOUNT]}
+        selected={[]}
+        onToggle={() => undefined}
+        onSelectAll={() => undefined}
+      />
+      <TelegramAccountSelector
+        mode="multiple"
+        accounts={[ACCOUNT]}
+        selected={[]}
+        onToggle={() => undefined}
+        onSelectAll={() => undefined}
+      />
+    </>
+  )
+  const ids = [...out.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id)
+  assert.equal(new Set(ids).size, ids.length)
+  assert.ok(ids.includes("custom-account-input"))
+  const selectorSource = readFileSync(
+    "app/components/accounts/telegram-account-selector.tsx",
+    "utf8"
+  )
+  assert.match(selectorSource, /const searchId = React\.useId\(\)/)
+  assert.match(selectorSource, /htmlFor=\{searchId\}/)
+  assert.match(selectorSource, /id=\{searchId\}/)
+})
+
+test("canonical account selector keeps its trigger touch-sized and multi-selection compact", () => {
+  const many = html(
+    <TelegramAccountSelector
+      mode="multiple"
+      accounts={[ACCOUNT]}
+      selected={["one", "two", "three"]}
+      onToggle={() => undefined}
+      onSelectAll={() => undefined}
+    />
+  )
+  assert.match(many, /account-multi-select[^>]*class="[^"]*\bh-11\b/)
+  assert.match(many, /max-w-32/)
+  assert.match(many, />۳ حساب</)
+  assert.doesNotMatch(many, /@mirza/)
+})
+
+test("account identity metadata is compact, RTL ordered, and deliberately truncatable", () => {
+  const out = html(
+    <AccountOption
+      account={{
+        ...ACCOUNT,
+        remote_username: "a_very_long_username_for_a_test",
+      }}
+      layout="inline"
+    />
+  )
+  assert.match(out, /flex-nowrap/)
+  assert.match(out, /max-w-/)
+  assert.match(out, /truncate/)
+  assert.ok(
+    out.indexOf("متصل") < out.indexOf("@a_very_long_username_for_a_test")
+  )
+  assert.ok(
+    out.indexOf("@a_very_long_username_for_a_test") < out.indexOf("رسمی تلگرام")
+  )
+  assert.equal((out.match(/data-slot="badge"/g) ?? []).length, 3)
+  assert.match(out, /data-slot="avatar"/)
+  assert.match(out, /data-slot="avatar-fallback"/)
+})
+
+test("account identity uses shared avatar fallback and status badge variants without image data", () => {
+  const disconnected = html(
+    <AccountOption
+      account={{
+        ...ACCOUNT,
+        status: "disconnected",
+        remote_display_name: "",
+        remote_username: "",
+      }}
+    />
+  )
+  assert.match(disconnected, /data-slot="avatar-fallback"/)
+  assert.match(disconnected, /lucide-user-round/)
+  assert.match(disconnected, /data-slot="badge"[^>]*bg-muted/)
+  assert.match(disconnected, /حساب تلگرام/)
+  assert.match(disconnected, /رسمی تلگرام/)
+  assert.doesNotMatch(disconnected, /phone_number_masked|acc_01hxyz|\+98/)
+})
+
+test("canonical selector uses shared Input and Button primitives for search and recovery actions", () => {
+  const source = readFileSync(
+    "app/components/accounts/telegram-account-selector.tsx",
+    "utf8"
+  )
+  assert.match(source, /from "@workspace\/ui\/components\/input"/)
+  assert.match(source, /<Input\b/)
+  assert.match(source, /from "@workspace\/ui\/components\/button"/)
+  assert.match(source, /<Button\b[^>]*type="button"/)
+  assert.match(source, /variant="link"/)
+  assert.match(source, /بازنشانی/)
+  assert.match(source, /جستجو در حساب‌ها/)
+  assert.doesNotMatch(source, /<input\b/)
+  assert.doesNotMatch(source, /<button[^>]*>بازنشانی<\/button>/)
+  assert.doesNotMatch(source, /<button[^>]*>تلاش دوباره<\/button>/)
+})
+
+test("multiple account checkboxes place identity before the checkbox at RTL logical end", () => {
+  const source = readFileSync(
+    "app/components/accounts/telegram-account-selector.tsx",
+    "utf8"
+  )
+  const option = source.slice(
+    source.indexOf("{matches.map((account) => ("),
+    source.indexOf("{matches.length === 0")
+  )
+  assert.ok(option.indexOf("<TelegramAccountIdentity") >= 0)
+  assert.ok(
+    option.indexOf("<Checkbox") > option.indexOf("<TelegramAccountIdentity")
+  )
+})
+
+test("selector empty states use the compact shared EmptyState contract", () => {
+  const source = readFileSync(
+    "app/components/accounts/telegram-account-selector.tsx",
+    "utf8"
+  )
+  assert.match(
+    source,
+    /import \{ EmptyState, LoadingState \} from "@\/components\/states"/
+  )
+  const comboboxEmpty = source.slice(
+    source.indexOf("<ComboboxEmpty>"),
+    source.indexOf("</ComboboxEmpty>")
+  )
+  assert.match(comboboxEmpty, /<EmptyState/)
+  assert.match(comboboxEmpty, /variant="compact"/)
+  assert.match(comboboxEmpty, /title=\{accounts\.length === 0/)
+  assert.match(source, /variant="compact"[\s\S]*?title="حسابی متصل نیست\."/)
+  assert.match(source, /variant="compact"[\s\S]*?title="حسابی یافت نشد\."/)
+})
+
+test("single account selector exposes loading, safe error, and retry props without replacing selection", () => {
+  const selector = readFileSync(
+    "app/components/accounts/telegram-account-selector.tsx",
+    "utf8"
+  )
+  const single = selector.slice(
+    selector.indexOf("export type TelegramAccountSingleSelectorProps"),
+    selector.indexOf("export type TelegramAccountMultipleSelectorProps")
+  )
+  const implementation = selector.slice(
+    selector.indexOf("function SingleAccountSelector"),
+    selector.indexOf("function MultipleAccountSelector")
+  )
+  assert.match(single, /loading\?: boolean/)
+  assert.match(single, /error\?: string/)
+  assert.match(single, /onRetry\?: \(\) => void/)
+  assert.match(implementation, /<LoadingState\b/)
+  assert.match(implementation, /role="alert"/)
+  assert.match(implementation, /onClick=\{onRetry\}/)
+  assert.match(implementation, /const chosen =/)
+  assert.match(
+    implementation,
+    /accounts\.find\(\(account\) => account\.id === value\) \?\? null/
+  )
+})
+
+test("single selector loading and error SSR stay busy and never render an empty state", () => {
+  for (const state of [
+    { loading: true },
+    { error: "upstream details are not shown" },
+  ]) {
+    const out = html(
+      <TelegramAccountSelector
+        mode="single"
+        accounts={[ACCOUNT]}
+        value={ACCOUNT.id}
+        onChange={() => undefined}
+        {...state}
+      />
+    )
+    assert.match(out, /aria-busy="true"/)
+    assert.match(out, /میرزا/)
+    assert.doesNotMatch(out, /data-slot="empty"/)
+  }
+
+  const source = readFileSync(
+    "app/components/accounts/telegram-account-selector.tsx",
+    "utf8"
+  )
+  assert.match(
+    source,
+    /\{!loading && !error && \(\s*<ComboboxEmpty>[\s\S]*?<\/ComboboxEmpty>\s*\)\}/
+  )
+})
+
+test("empty username, server labels, and avatar data stay safe", () => {
+  const out = html(
+    <AccountOption
+      account={{
+        ...ACCOUNT,
+        remote_display_name: "",
+        remote_username: "",
+        server_key: "",
+        network_type: "telegram",
+      }}
+    />
+  )
+  assert.match(out, /حساب تلگرام/)
+  assert.match(out, /lucide-user-round/)
+  assert.doesNotMatch(out, /@undefined|undefined|\+98|acc_01hxyz/)
+})
+
 test("an account option shows its name and username together", () => {
   const out = html(<AccountOption account={ACCOUNT} />)
   assert.match(out, /میرزا/)
@@ -376,7 +709,7 @@ test("the account menu offers only actions appropriate to its real status", () =
   const connected = accountActionsFor(ACCOUNT)
   assert.ok(connected.includes("disconnect"))
   assert.ok(connected.includes("logout"))
-  assert.ok(connected.includes("remove"))
+  assert.ok(!connected.includes("remove"))
   assert.match(
     html(
       <AccountList accounts={[ACCOUNT]} onAction={() => undefined} now={NOW} />
@@ -388,7 +721,7 @@ test("the account menu offers only actions appropriate to its real status", () =
   const needsLoginActions = accountActionsFor(needsLogin)
   assert.ok(needsLoginActions.includes("connect"))
   assert.ok(!needsLoginActions.includes("disconnect"))
-  assert.ok(!needsLoginActions.includes("logout"))
+  assert.ok(needsLoginActions.includes("logout"))
 })
 
 test("an already removed account has no empty actions menu", () => {
@@ -447,26 +780,79 @@ test("the wizard uses the single shared X close control and has no cancel footer
   )
 })
 
+test("account details keep profile and logout without a statistics view", () => {
+  const source = readFileSync(
+    "app/components/accounts/account-list.tsx",
+    "utf8"
+  )
+  const dialogSource = readFileSync(
+    "../../packages/ui/src/components/dialog.tsx",
+    "utf8"
+  )
+  const dialogStart = source.indexOf("export function AccountDetailsDialog(")
+  const dialogEnd = source.indexOf(
+    "export const ACCOUNT_DETAILS_DIALOG_CLASS",
+    dialogStart
+  )
+  const detailsDialog = source.slice(dialogStart, dialogEnd)
+
+  assert.match(detailsDialog, /<AccountDetailsContent/)
+  assert.match(detailsDialog, /خروج از حساب کاربری/)
+  assert.doesNotMatch(
+    detailsDialog,
+    /آمار این حساب|آمار حساب|AccountStatisticsContent/
+  )
+  assert.doesNotMatch(detailsDialog, /setView\("stats"\)/)
+  assert.match(detailsDialog, /DialogContent/)
+  assert.match(dialogSource, /data-slot="dialog-close-x"/)
+})
+
+test("account details do not fetch or import account statistics", () => {
+  const source = readFileSync(
+    "app/components/accounts/account-list.tsx",
+    "utf8"
+  )
+  assert.doesNotMatch(source, /getAccountStatistics|TelegramAccountStatistics/)
+  assert.doesNotMatch(source, /بازهٔ زمانی|ارسال‌شده|وضعیت اتصال/)
+})
+
 // --- step 1: server --------------------------------------------------------
 
 test("server options are compact nonwrapping rows with the icon right and arrow left", () => {
   const out = html(
     <ServerStep
-      servers={[OFFICIAL, CAT]}
+      servers={[
+        { ...OFFICIAL, name: "تلگرام" } as WizardServer,
+        { ...CAT, name: "سرور آلفا" } as WizardServer,
+        { ...CAT, key: "custom-b", name: "سرور بتا" } as WizardServer,
+      ]}
       chosen="official"
       onChoose={() => undefined}
     />
   )
-  assert.match(out, /تلگرام رسمی/)
-  assert.match(out, /سرور اختصاصی/)
+  assert.match(out, /تلگرام/)
+  assert.match(out, /سرور آلفا/)
+  assert.match(out, /سرور بتا/)
   assert.match(out, /flex-nowrap/)
   assert.match(out, /justify-between/)
   assert.match(out, /min-w-0/)
   assert.match(out, /hover:bg-muted\/60/)
   assert.match(out, /focus-visible:ring/)
   assert.match(out, /lucide-arrow-left/)
+  assert.match(out, /lucide-send/)
+  assert.match(out, /lucide-server/)
   assert.doesNotMatch(out, /\bofficial\b|\bcat\b|ورود با شماره/)
+  assert.doesNotMatch(out, /سرور اختصاصی|رسمی تلگرام|custom-a|custom-b/)
   assert.doesNotMatch(out, /انصراف/)
+})
+
+test("add-account server step keeps the title and uses the concise server prompt", () => {
+  const source = readFileSync(
+    "app/components/accounts/account-login-wizard.tsx",
+    "utf8"
+  )
+  assert.match(source, /view\.step === "server"[\s\S]*?"افزودن حساب تلگرام"/)
+  assert.match(source, /"سرور موردنظر خود را انتخاب کنید\."/)
 })
 
 test("a phone-only server remains selectable without technical secondary text", () => {

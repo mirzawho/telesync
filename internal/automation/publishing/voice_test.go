@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/mirza/telesync/internal/automation/publishing"
 	"github.com/mirza/telesync/internal/channelstore"
@@ -126,6 +127,54 @@ func TestManualPublishingSendsSelectedSourceAlbumAsOneNativeAlbum(t *testing.T) 
 	}
 	if len(result.Messages) != 2 || result.GroupedID != "44" {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestManualPublishingUsesPersistedRandomIDsForSingleMessagesAndAlbums(t *testing.T) {
+	w := newWorld(t)
+	w.grant(t, channelstore.PermissionContentPublish, channelstore.PermissionChannelsView)
+	req := requestFor(w)
+	req.RandomID = 9001
+	if _, err := w.service.PublishTelegram(context.Background(), actorFor(t, w), "dest", req); err != nil {
+		t.Fatalf("PublishTelegram: %v", err)
+	}
+	if len(w.worker.sends) != 1 || w.worker.sends[0].RandomID != 9001 {
+		t.Fatalf("single send random_id = %#v, want 9001", w.worker.sends)
+	}
+
+	w.worker.page = rpc.MessagePage{Channel: rpc.Channel{ID: 555}, Messages: []rpc.Message{
+		{ID: 9, GroupedID: "group", Media: &rpc.Media{ID: "555:9", Type: "photo"}},
+		{ID: 10, GroupedID: "group", Media: &rpc.Media{ID: "555:10", Type: "photo"}},
+	}}
+	w.worker.media = []byte("media")
+	w.worker.albumResult = rpc.SendAlbumResult{
+		ChannelID: "777", GroupedID: "destination-group",
+		Messages: []rpc.Message{{ID: 90}, {ID: 91}},
+	}
+	album := requestFor(w)
+	album.Source.MessageIDs = []int{9, 10}
+	album.RandomIDs = map[int]int64{9: 9100, 10: 10100}
+	album.IdempotencyKey = "publish-album-1"
+	if _, err := w.service.PublishTelegram(context.Background(), actorFor(t, w), "dest", album); err != nil {
+		t.Fatalf("PublishTelegram album: %v", err)
+	}
+	if len(w.worker.albums) != 1 || len(w.worker.albums[0].Items) != 2 ||
+		w.worker.albums[0].Items[0].RandomID != 9100 || w.worker.albums[0].Items[1].RandomID != 10100 {
+		t.Fatalf("album random_ids = %#v", w.worker.albums)
+	}
+}
+
+func TestRateLimitedPublicationPreservesTheFloodWaitDelay(t *testing.T) {
+	w := newWorld(t)
+	w.grant(t, channelstore.PermissionContentPublish, channelstore.PermissionChannelsView)
+	w.worker.sendErr = rpc.NewError(rpc.CodeRateLimited, "wait", 17)
+	_, err := w.service.PublishTelegram(context.Background(), actorFor(t, w), "dest", requestFor(w))
+	if err == nil || publishing.CodeOf(err) != publishing.CodeRateLimited {
+		t.Fatalf("publish error = %v (code %q), want rate_limited", err, publishing.CodeOf(err))
+	}
+	var retryAfter interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &retryAfter) || retryAfter.RetryAfter() != 17*time.Second {
+		t.Fatalf("retry delay = %v, want 17 seconds", retryAfter)
 	}
 }
 

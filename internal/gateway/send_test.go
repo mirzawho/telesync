@@ -75,6 +75,7 @@ func sendEnv(t *testing.T, mutate ...func(*gateway.Config)) *sendSuite {
 
 	env := newAccountEnv(t, registry{"cat": worker}, mutate...)
 	env.signedIn = true
+	accountID := env.testEnv.account["cat"].ID
 
 	area, err := staging.Open(filepath.Join(t.TempDir(), "send-staging"), 1<<20)
 	if err != nil {
@@ -84,7 +85,7 @@ func sendEnv(t *testing.T, mutate ...func(*gateway.Config)) *sendSuite {
 	sender := &sending.Service{
 		Sender: &publishing.Service{
 			Workers: publishing.RegistryFunc(func(key string) (publishing.Worker, bool) {
-				if key != "cat" {
+				if key != accountID {
 					return nil, false
 				}
 				return worker, true
@@ -106,6 +107,27 @@ func sendEnv(t *testing.T, mutate ...func(*gateway.Config)) *sendSuite {
 	env.started.Send = sender
 	env.handler = gateway.New(env.started)
 	return suite
+}
+
+// executeOne performs the recorded operation using the queue owner persisted
+// alongside it. The send service requires this owner binding before dispatch.
+func (s *sendSuite) executeOne(t *testing.T, operationID string) error {
+	t.Helper()
+	op, found, err := s.store.SendOperation(context.Background(), operationID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		t.Fatalf("SendOperation(%q) was not found", operationID)
+	}
+	return s.sender.Execute(context.Background(), automation.Job{
+		EventID: operationID,
+		Attempt: 1,
+		Owner: automation.Owner{
+			OwnerUserID: op.UserID,
+			AccountID:   op.AccountID,
+		},
+	})
 }
 
 // grantSendPublish gives the caller the right to publish.
@@ -417,7 +439,7 @@ func TestHARecordingIsAcceptedAsVoice(t *testing.T) {
 		OperationID string `json:"operation_id"`
 	}
 	decodeData(t, resp, &accepted)
-	if err := s.sender.Execute(context.Background(), automation.Job{EventID: accepted.OperationID, Attempt: 1}); err != nil {
+	if err := s.executeOne(t, accepted.OperationID); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if s.worker.sendCalls != 1 {
@@ -693,7 +715,7 @@ func TestTACompletedSendReportsItsDestinationMessage(t *testing.T) {
 		OperationID string `json:"operation_id"`
 	}
 	decodeData(t, s.postJSON(t, jsonSend("hello")), &accepted)
-	if err := s.sender.Execute(context.Background(), automation.Job{EventID: accepted.OperationID, Attempt: 1}); err != nil {
+	if err := s.executeOne(t, accepted.OperationID); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 

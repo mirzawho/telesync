@@ -6,11 +6,24 @@ import { MemoryRouter } from "react-router"
 
 import { ChannelMessageItem } from "@/components/channel-explorer/message-item"
 import { ChannelMessagesPane } from "@/components/channel-explorer/channel-messages-pane"
-import { ChannelCategoryChips, ChannelListPane } from "@/components/channel-explorer/channel-list"
-import { accountOriginKey, needsAccountControl } from "@/lib/account-channel-scope"
+import {
+  ChannelCategoryChips,
+  ChannelListPane,
+} from "@/components/channel-explorer/channel-list"
+import {
+  accountOriginKey,
+  needsAccountControl,
+} from "@/lib/account-channel-scope"
 import { ChannelDeleteDialogContent } from "@/components/channel-explorer/channel-delete-dialog"
 import { deleteChannelForm } from "@/lib/channel-actions"
-import type { Category, Channel, ChannelDetail, ChannelMessage, TelegramAccount } from "@/lib/types"
+import { resolveChannelHistoryCopySource } from "@/lib/channel-copy-source"
+import type {
+  Category,
+  Channel,
+  ChannelDetail,
+  ChannelMessage,
+  TelegramAccount,
+} from "@/lib/types"
 import { AlertDialog } from "@workspace/ui/components/alert-dialog"
 
 // The panel is `dir="rtl"` end to end, so the logical utilities map to the
@@ -23,7 +36,9 @@ const html = (node: React.ReactNode) => renderToStaticMarkup(node)
 // A channel row carries a link, so a list with rows in it needs the router the
 // app runs it under. Empty lists render fine without one.
 const routed = (node: React.ReactNode) =>
-  renderToStaticMarkup(<MemoryRouter initialEntries={["/channels"]}>{node}</MemoryRouter>)
+  renderToStaticMarkup(
+    <MemoryRouter initialEntries={["/channels"]}>{node}</MemoryRouter>
+  )
 
 const TEXT_MESSAGE: ChannelMessage = {
   id: 24,
@@ -95,7 +110,10 @@ test("the publish action is a pill hanging off its own bubble", () => {
   // It lives inside the bubble's own wrapper, after the bubble, so it belongs
   // to that bubble rather than sitting in a column beside the message.
   assert.ok(out.includes('data-slot="message-bubble"'))
-  assert.ok(out.indexOf('data-slot="message-publish"') > out.indexOf('data-slot="bubble"'))
+  assert.ok(
+    out.indexOf('data-slot="message-publish"') >
+      out.indexOf('data-slot="bubble"')
+  )
   assert.match(out, /data-slot="message-publish"[^>]*class="[^"]*rounded-full/)
   assert.match(out, /ارسال این پیام/)
 })
@@ -121,7 +139,10 @@ test("the publish pill straddles the bubble's bottom edge on the physical right"
   )
   // Under RTL `justify-start` is the physical right, which is where the
   // product wants the action; the reactions stay on the opposite side.
-  assert.ok(row, "the action must sit in a row that puts it on the physical right")
+  assert.ok(
+    row,
+    "the action must sit in a row that puts it on the physical right"
+  )
 })
 
 test("the publish pill has no icon and the bubble keeps clear space for it", () => {
@@ -132,7 +153,9 @@ test("the publish pill has no icon and the bubble keeps clear space for it", () 
       onPublish={() => undefined}
     />
   )
-  const publish = out.match(/<button[^>]*data-slot="message-publish"[\s\S]*?<\/button>/)![0]
+  const publish = out.match(
+    /<button[^>]*data-slot="message-publish"[\s\S]*?<\/button>/
+  )![0]
   assert.doesNotMatch(publish, /<svg/)
   // The band the straddling control may cover is reserved below the text, so
   // it never lands on the message.
@@ -190,13 +213,21 @@ test("a message with no view count says so instead of inventing zero", () => {
 })
 
 test("reactions sit at the bottom left and never render when empty", () => {
-  const withReactions = html(<ChannelMessageItem message={MEDIA_ONLY} client="cat" />)
+  const withReactions = html(
+    <ChannelMessageItem message={MEDIA_ONLY} client="cat" />
+  )
   assert.match(withReactions, /data-slot="bubble-reactions"/)
-  assert.match(withReactions, /justify-end/, "reactions must be on the physical left")
+  assert.match(
+    withReactions,
+    /justify-end/,
+    "reactions must be on the physical left"
+  )
   assert.match(withReactions, /❤️/)
   assert.match(withReactions, /۲/)
 
-  const without = html(<ChannelMessageItem message={TEXT_MESSAGE} client="cat" />)
+  const without = html(
+    <ChannelMessageItem message={TEXT_MESSAGE} client="cat" />
+  )
   assert.doesNotMatch(without, /data-slot="bubble-reactions"/)
 })
 
@@ -352,7 +383,11 @@ test("category chips expose their pressed state to assistive tech", () => {
 
 test("an empty category list renders no chips at all", () => {
   const out = html(
-    <ChannelCategoryChips categories={[]} selected={[]} onToggle={() => undefined} />
+    <ChannelCategoryChips
+      categories={[]}
+      selected={[]}
+      onToggle={() => undefined}
+    />
   )
   assert.doesNotMatch(out, /aria-pressed/)
 })
@@ -377,10 +412,18 @@ test("channel list replaces the add button with the global channel menu trigger"
   assert.match(out, /aria-label="عملیات کانال‌ها"/)
   assert.doesNotMatch(out, /aria-label="کانال جدید"/)
   assert.match(out, /جستجو در کانال‌ها/)
+  assert.equal(
+    out.match(/data-slot="data-toolbar"/g)?.length,
+    2,
+    "search/actions and filters use the shared toolbar contract"
+  )
+  assert.match(out, /data-slot="data-toolbar-actions"/)
+  assert.match(out, /data-slot="data-toolbar-filters"/)
   assert.match(out, /data-slot="channel-filter-toolbar"/)
   assert.doesNotMatch(out, /data-slot="server-multi-select"/)
   assert.doesNotMatch(out, /همه سرورها/)
-  const toolbar = out.match(/data-slot="channel-filter-toolbar"[^>]*>/)?.[0] ?? ""
+  const toolbar =
+    out.match(/data-slot="channel-filter-toolbar"[^>]*>/)?.[0] ?? ""
   assert.match(toolbar, /dir="rtl"/)
   assert.match(toolbar, /min-w-0/)
   assert.match(out, /overflow-x-auto/)
@@ -424,35 +467,72 @@ const DETAIL: ChannelDetail = {
   participants_count: 1,
 }
 
-test("channel message viewer shows the composer only with new permission", () => {
+test("channel message header offers history copy only for readable scoped channels", () => {
   const writable = html(
-    <ChannelMessagesPane channel={DETAIL} channelId={7} client="cat" accountId="acc_test" />
+    <ChannelMessagesPane
+      channel={DETAIL}
+      channelId={7}
+      client="cat"
+      accountId="acc_test"
+      onCopyHistory={() => undefined}
+    />
   )
   assert.match(writable, /پیام خود را بنویسید/)
+  assert.match(writable, /data-slot="channel-history-copy-trigger"/)
   assert.doesNotMatch(writable, /ویرایش پیام|حذف پیام/)
 
   const readOnly = html(
     <ChannelMessagesPane
-      channel={{ ...DETAIL, permissions: { new: false, edit: false, delete: false, read: true } }}
+      channel={{
+        ...DETAIL,
+        permissions: { new: false, edit: false, delete: false, read: true },
+      }}
       channelId={7}
       client="cat"
       accountId="acc_test"
+      onCopyHistory={() => undefined}
     />
   )
   assert.doesNotMatch(readOnly, /پیام خود را بنویسید/)
+  assert.match(readOnly, /data-slot="channel-history-copy-trigger"/)
+
+  const unreadable = html(
+    <ChannelMessagesPane
+      channel={{
+        ...DETAIL,
+        permissions: { new: false, edit: false, delete: false, read: false },
+      }}
+      channelId={7}
+      client="cat"
+      accountId="acc_test"
+      onCopyHistory={() => undefined}
+    />
+  )
+  assert.doesNotMatch(unreadable, /data-slot="channel-history-copy-trigger"/)
 })
 
 test("a missing destination is distinct from a confirmed Send denial", () => {
-  const allGranted = { ...DETAIL, permissions: { new: true, edit: true, delete: true, read: true } }
+  const allGranted = {
+    ...DETAIL,
+    permissions: { new: true, edit: true, delete: true, read: true },
+  }
   const missingDestination = html(
-    <ChannelMessagesPane channel={allGranted} channelId={2} client="" accountId="acc_test" />
+    <ChannelMessagesPane
+      channel={allGranted}
+      channelId={2}
+      client=""
+      accountId="acc_test"
+    />
   )
   assert.match(missingDestination, /اطلاعات مقصد کانال در دسترس نیست/)
   assert.doesNotMatch(missingDestination, /مقصد یا مجوز کانال در دسترس نیست/)
 
   const deniedSend = html(
     <ChannelMessagesPane
-      channel={{ ...allGranted, permissions: { new: false, edit: true, delete: true, read: true } }}
+      channel={{
+        ...allGranted,
+        permissions: { new: false, edit: true, delete: true, read: true },
+      }}
       channelId={2}
       client="cat"
       accountId="acc_test"
@@ -602,11 +682,66 @@ const listProps = (channels: Channel[], accounts: TelegramAccount[]) => ({
   onDelete: () => undefined,
 })
 
+test("channel row menu exposes history copy for an account-scoped channel", () => {
+  const out = routed(
+    <ChannelListPane
+      {...listProps([ownChannel()], [ACCOUNT_ONE])}
+      onCopyHistory={() => undefined}
+    />
+  )
+  assert.match(
+    out,
+    /data-slot="channel-list-item"[^>]*data-copy-history-available=""/
+  )
+})
+
+test("channel row menu does not offer history copy for an account-less legacy row", () => {
+  const out = routed(
+    <ChannelListPane
+      {...listProps([ownChannel({ account_id: undefined })], [ACCOUNT_ONE])}
+      onCopyHistory={() => undefined}
+    />
+  )
+  assert.doesNotMatch(out, /data-copy-history-available/)
+})
+
+test("history copy uses only the matching account-scoped readable channel", () => {
+  const row = ownChannel({ id: 12, account_id: ACCOUNT_TWO.id, channel_id: 141 })
+  const detail = {
+    channel: { ...DETAIL, id: "141", title: "کانال مقصد نیست" },
+    client_key: row.client_key,
+    account_id: ACCOUNT_TWO.id,
+  }
+  assert.deepEqual(resolveChannelHistoryCopySource(row, detail), {
+    accountID: ACCOUNT_TWO.id,
+    channelID: "141",
+    title: "کانال مقصد نیست",
+  })
+  assert.equal(
+    resolveChannelHistoryCopySource(row, {
+      ...detail,
+      account_id: ACCOUNT_ONE.id,
+    }),
+    null,
+    "a different account must never be substituted"
+  )
+  assert.equal(
+    resolveChannelHistoryCopySource(row, {
+      ...detail,
+      channel: { ...detail.channel, permissions: { read: false } },
+    }),
+    null,
+    "copy requires Telegram read access"
+  )
+})
+
 test("two rows for one remote channel are told apart by their account", () => {
   const first = ownChannel({ id: 1, account_id: ACCOUNT_ONE.id })
   const second = ownChannel({ id: 2, account_id: ACCOUNT_TWO.id })
   const out = routed(
-    <ChannelListPane {...listProps([first, second], [ACCOUNT_ONE, ACCOUNT_TWO])} />
+    <ChannelListPane
+      {...listProps([first, second], [ACCOUNT_ONE, ACCOUNT_TWO])}
+    />
   )
   // Both rows are drawn: one is never collapsed into the other.
   assert.equal((out.match(/data-slot="channel-list-item"/g) ?? []).length, 2)
@@ -619,13 +754,23 @@ test("two rows for one remote channel are told apart by their account", () => {
 test("a row is never keyed by something two accounts would share", () => {
   // The same remote channel through two accounts would be one React key if it
   // were keyed by the channel; the list keys it by the account-scoped origin.
-  const first = ownChannel({ id: 1, account_id: ACCOUNT_ONE.id, channel_id: 100 })
-  const second = ownChannel({ id: 2, account_id: ACCOUNT_TWO.id, channel_id: 100 })
+  const first = ownChannel({
+    id: 1,
+    account_id: ACCOUNT_ONE.id,
+    channel_id: 100,
+  })
+  const second = ownChannel({
+    id: 2,
+    account_id: ACCOUNT_TWO.id,
+    channel_id: 100,
+  })
   assert.equal(first.channel_id, second.channel_id)
   assert.notEqual(accountOriginKey(first), accountOriginKey(second))
 
   const out = routed(
-    <ChannelListPane {...listProps([first, second], [ACCOUNT_ONE, ACCOUNT_TWO])} />
+    <ChannelListPane
+      {...listProps([first, second], [ACCOUNT_ONE, ACCOUNT_TWO])}
+    />
   )
   // An ambiguous row says "account unknown" rather than passing for one.
   assert.doesNotMatch(out, /حساب نامشخص/)

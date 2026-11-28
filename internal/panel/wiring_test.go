@@ -33,12 +33,46 @@ func TestEmbeddedPanelHasAPage(t *testing.T) {
 	}
 }
 
+func TestEmbeddedPanelAssetsUseRootAPIPaths(t *testing.T) {
+	var scripts int
+	var rootAPI bool
+	err := fs.WalkDir(Files(), "assets", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(path, ".js") {
+			return nil
+		}
+		scripts++
+		data, err := fs.ReadFile(Files(), path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), "/api/v1") {
+			rootAPI = true
+		}
+		if strings.Contains(string(data), "/admin/api/") {
+			t.Errorf("%s still generates an admin-prefixed API URL", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scripts == 0 {
+		t.Fatal("the embedded panel contains no JavaScript bundles")
+	}
+	if !rootAPI {
+		t.Fatal("embedded bundles contain no root-relative API URL")
+	}
+}
+
 // The daemon's wiring, end to end: the gateway mounted at /admin answers its
 // page for a client-side route and serves the built assets beside it.
 func TestPanelServedUnderTheBasePath(t *testing.T) {
 	h := gateway.New(gateway.Config{
-		BasePath: "/admin",
-		Panel:    http.StripPrefix("/admin", http.FileServerFS(Files())),
+		AdminBasePath: "/admin",
+		Panel:         http.StripPrefix("/admin", http.FileServerFS(Files())),
 	})
 
 	for _, path := range []string{"/admin", "/admin/login", "/admin/channels"} {

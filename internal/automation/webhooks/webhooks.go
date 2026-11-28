@@ -43,9 +43,6 @@ type Config struct {
 	// address a receiver can open. When it is empty no webhook may be created
 	// or enabled: there would be no honest address to put in the payload.
 	PublicBaseURL string
-	// BasePath is the path the HTTP gateway is mounted under, as
-	// gateway.Config.BasePath reports it. See MediaURL.
-	BasePath string
 	// Webhooks bounds delivery: timeouts, attempts, response size and how many
 	// deliveries run at once.
 	Webhooks appconfig.WebhookConfig

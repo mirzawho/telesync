@@ -21,10 +21,12 @@ import (
 
 	"github.com/mirza/telesync/internal/accountauth"
 	"github.com/mirza/telesync/internal/automation"
+	"github.com/mirza/telesync/internal/channelcopy"
 	"github.com/mirza/telesync/internal/channelstore"
 	"github.com/mirza/telesync/internal/editing"
 	"github.com/mirza/telesync/internal/rpc"
 	"github.com/mirza/telesync/internal/sending"
+	"github.com/mirza/telesync/internal/telemetry"
 )
 
 // Worker is the upstream operation set for one configured client.
@@ -79,6 +81,7 @@ type Config struct {
 	// Channels is the local managed-channel store. Nil disables join, and the
 	// avatar then streams without a persistent cache.
 	Channels         ManagedStore
+	HardwareSource   telemetry.HardwareSource
 	ChannelCreations ChannelCreationStore
 	// Avatars is the persistent avatar cache. Nil serves avatars directly.
 	Avatars AvatarCache
@@ -110,20 +113,17 @@ type Config struct {
 	// on a loopback listener. It authenticates as a caller holding every
 	// permission but is not a user account.
 	Operator string
-	// BasePath is the prefix the handler is mounted under, such as "/admin".
-	// The panel's links are absolute paths, so without it they would leave the
-	// mount; with it, every path the gateway redirects to or renders for the
-	// browser (login URL, documentation links) stays under the prefix.
-	BasePath string
+	// AdminBasePath is the mount prefix for the admin web application, such as
+	// "/admin". It never changes API, health, or documentation paths.
+	AdminBasePath string
 	// Now overrides the clock (tests).
 	Now func() time.Time
-	// Panel, when set, serves the admin panel's static build under BasePath:
+	// Panel, when set, serves the admin panel's static build under AdminBasePath:
 	// its assets as files, and its index.html for every other GET that asks
 	// for a document. Nil leaves the panel answers to the API's 404.
 	Panel http.Handler
-	// Docs, when set, renders the Markdown documentation site at /docs. The
-	// daemon builds it from the documentation directory; nil leaves /docs
-	// answering 404.
+	// Docs, when set, serves the API reference and OpenAPI contract at /docs.
+	// Nil leaves /docs answering 404.
 	Docs http.Handler
 	// OnCreated, when set, is told the kind and local id of every resource the
 	// API creates. The daemon does not use it; tests do, to model the "the
@@ -135,6 +135,10 @@ type Config struct {
 	// WordPressClient makes the authenticated request that validates a site.
 	// Nil answers the WordPress routes with 503.
 	WordPressClient WordPressClient
+	// WordPressSampleInterval is the daemon monitor cadence used to decide
+	// whether a persisted WordPress health sample is fresh. Zero uses the
+	// standard interval.
+	WordPressSampleInterval time.Duration
 	// Secrets seals and opens site credentials. Nil answers the WordPress
 	// routes with 503: without a key no credential can be stored safely.
 	Secrets SecretBox
@@ -149,6 +153,9 @@ type Config struct {
 	// Edit accepts and performs full replacements of existing Telegram
 	// messages in the background. Nil answers the edit routes with 503.
 	Edit *editing.Service
+	// ChannelCopies accepts and performs durable account-scoped history copies.
+	// Nil answers range-copy routes with 503.
+	ChannelCopies *channelcopy.Service
 	// PublicBaseURL is the externally reachable origin of this installation,
 	// the prefix a webhook receiver uses to open a media link. It is only read
 	// to refuse enabling a webhook that would have to send a relative URL; no
@@ -287,11 +294,92 @@ func New(cfg Config) http.Handler {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
-	return &Server{cfg: cfg}
+	return corsMiddleware(&Server{cfg: cfg})
+}
+
+const (
+	corsMethods = "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS"
+	corsExpose  = "X-Request-Id, Content-Disposition, Content-Range, Idempotent-Replay, Retry-After"
+)
+
+// corsMiddleware wraps the complete public gateway so CORS headers cover every
+// route and status, including panel responses and streamed media. Preflight is
+// answered here, before routing, authentication, or body validation.
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers := w.Header()
+		headers.Set("Access-Control-Allow-Origin", "*")
+		headers.Set("Access-Control-Allow-Methods", corsMethods)
+		headers.Set("Access-Control-Allow-Headers", corsAllowedHeaders(r.Header.Get("Access-Control-Request-Headers")))
+		headers.Set("Access-Control-Expose-Headers", corsExpose)
+
+		requestedMethod := strings.TrimSpace(r.Header.Get("Access-Control-Request-Method"))
+		if r.Method == http.MethodOptions &&
+			strings.TrimSpace(r.Header.Get("Origin")) != "" &&
+			isHTTPToken(requestedMethod) {
+			headers.Set("Access-Control-Allow-Methods", corsAllowMethods(requestedMethod))
+			headers.Set("Access-Control-Allow-Headers", corsAllowedHeaders(r.Header.Get("Access-Control-Request-Headers")))
+			headers.Set("Access-Control-Max-Age", "86400")
+			headers.Add("Vary", "Access-Control-Request-Method")
+			if r.Header.Get("Access-Control-Request-Headers") != "" {
+				headers.Add("Vary", "Access-Control-Request-Headers")
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func corsAllowMethods(requested string) string {
+	for _, method := range strings.Split(corsMethods, ",") {
+		if strings.TrimSpace(method) == requested {
+			return corsMethods
+		}
+	}
+	return corsMethods + ", " + requested
+}
+
+func corsAllowedHeaders(requested string) string {
+	allowed := []string{"Authorization", "Content-Type", "Idempotency-Key"}
+	seen := map[string]struct{}{
+		"authorization": {}, "content-type": {}, "idempotency-key": {},
+	}
+	for _, name := range strings.Split(requested, ",") {
+		name = strings.TrimSpace(name)
+		if !isHTTPToken(name) {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		allowed = append(allowed, http.CanonicalHeaderKey(name))
+	}
+	return strings.Join(allowed, ", ")
+}
+
+// isHTTPToken validates a method or header name against HTTP's token grammar.
+func isHTTPToken(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		ch := value[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') || strings.ContainsRune("!#$%&'*+-.^_`|~", rune(ch)) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // paths is the routing prefix; the client key follows it.
 const paths = "/api/v1/telegram/"
+const docsPath = "/docs"
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	requestID := requestIDFrom(r)
@@ -302,30 +390,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// page — the panel, the documentation, the health check — is served to
 	// whoever asks: none of them is account data, and the login page has to be
 	// reachable before there is a caller at all.
-	p := strings.TrimPrefix(r.URL.Path, s.cfg.BasePath)
-
 	switch {
-	case p == "/healthz":
+	case r.URL.Path == "/healthz":
 		s.gatewayHealth(w, r, requestID)
 		return
-	case p == docsPath || strings.HasPrefix(p, docsPath+"/"):
-		// A document group without its trailing slash is the same page, and
-		// with one every relative link beside it resolves from the group's
-		// directory rather than from its parent.
-		if r.Method == http.MethodGet && !strings.HasSuffix(p, "/") && s.docsGroup(p) {
-			target := s.fullPath(p) + "/"
-			if r.URL.RawQuery != "" {
-				target += "?" + r.URL.RawQuery
-			}
-			http.Redirect(w, r, target, http.StatusMovedPermanently)
-			return
-		}
+	case r.URL.Path == docsPath || strings.HasPrefix(r.URL.Path, docsPath+"/"):
 		s.docs(w, r, requestID)
 		return
-	case p == loginPath:
+	case r.URL.Path == loginPath:
 		s.login(w, r, requestID)
 		return
-	case underPath(p, "/api"):
+	case underPath(r.URL.Path, "/api"):
 		s.serveAPI(w, r, requestID)
 		return
 	}
@@ -338,10 +413,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.notFound(w, requestID)
 }
 
-// serveAPI is the JSON API under the mount, and the only place a credential is
+func (s *Server) docs(w http.ResponseWriter, r *http.Request, requestID string) {
+	if s.cfg.Docs == nil {
+		s.notFound(w, requestID)
+		return
+	}
+	s.cfg.Docs.ServeHTTP(w, r)
+}
+
+// serveAPI is the root-mounted JSON API, and the only place a credential is
 // checked.
 func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, requestID string) {
-	path := strings.TrimPrefix(r.URL.Path, s.cfg.BasePath)
+	path := r.URL.Path
 
 	switch {
 	case path == serversPath:
@@ -361,7 +444,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, requestID stri
 		return
 	case underPath(path, categoriesPrefix) || underPath(path, usersPrefix) ||
 		underPath(path, localChannelsPrefix) || underPath(path, wordpressPrefix) ||
-		underPath(path, statsPrefix) || underPath(path, automationPrefix):
+		underPath(path, statsPrefix) || underPath(path, telemetryStatsPrefix) ||
+		underPath(path, wordPressStatsPrefix) || underPath(path, hardwareStatsPrefix) ||
+		underPath(path, automationPrefix):
 		// Local users, categories, channels and the dashboard's counts are this
 		// application's data, not any one Telegram account's.
 		if underPath(path, statsPrefix) && s.missingStatsStores() {
@@ -381,8 +466,21 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, requestID stri
 			s.accounts(w, r, requestID)
 		})(w, r)
 		return
-	case strings.HasPrefix(path, accountsResources):
-		s.accountsResource(w, r, requestID)
+	case underPath(path, loginAttemptsPrefix):
+		s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			owner := actorOf(r).user.ID
+			if owner <= 0 {
+				s.forbidden(w, requestID)
+				return
+			}
+			rest, _ := strings.CutPrefix(r.URL.Path, s.fullPath(loginAttemptsPrefix))
+			rest = strings.Trim(rest, "/")
+			var segments []string
+			if rest != "" {
+				segments = strings.Split(rest, "/")
+			}
+			s.loginAttempts(w, r, owner, segments, requestID)
+		})(w, r)
 		return
 	case strings.HasPrefix(path, paths):
 		s.serveTelegram(w, r, requestID)
@@ -1210,10 +1308,10 @@ func formatTime(t time.Time) any {
 // RFC3339String renders a timestamp in UTC, the one format every response uses.
 func RFC3339String(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-// fullPath is one of the API's fixed paths as the caller addresses it: under
-// the configured base path, with the base path "" meaning the root.
+// fullPath is one of the API's fixed paths. The API is always mounted at the
+// origin root, independently of the admin panel's mount.
 func (s *Server) fullPath(p string) string {
-	return s.cfg.BasePath + p
+	return p
 }
 
 // underPath reports whether path is prefix itself or below it.

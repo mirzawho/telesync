@@ -1,101 +1,21 @@
-import {
-  Combobox,
-  ComboboxChips,
-  ComboboxChipsInput,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxItem,
-  ComboboxList,
-  useComboboxAnchor,
-} from "@workspace/ui/components/combobox"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { accountStatusText, isAccountConnected } from "@/lib/telegram-account"
+import { accountOptionLabel } from "@/components/accounts/account-option"
 import {
-  accountStatusText,
-  isAccountConnected,
-} from "@/lib/telegram-account"
-import {
-  AccountOption,
-  accountOptionLabel,
-} from "@/components/accounts/account-option"
+  TelegramAccountSelector,
+  type TelegramAccountSingleSelectorProps,
+} from "@/components/accounts/telegram-account-selector"
 import type { TelegramAccount } from "@/lib/types"
 
-// AccountCombobox picks one of the reader's own accounts — the identity a
-// workflow runs as, a webhook observes under, a message is published with.
-//
-// It is the account counterpart of `TelegramServerCombobox`, and the difference
-// matters: a server key names a configured backend, an account id names one
-// person's authenticated session on it. A workflow must be bound to the second,
-// because that is what decides whose channels it reads and whose identity it
-// publishes under. Everything in `accounts` is already the caller's own; this
-// component cannot name another user's account because the list has none.
-export function AccountCombobox({
-  accounts,
-  value,
-  onChange,
-  placeholder = "— حساب را انتخاب کنید —",
-  disabled,
-  emptyText = "حسابی یافت نشد.",
-  className,
-  id,
-  "aria-label": ariaLabel = "حساب تلگرام",
-}: {
-  accounts: TelegramAccount[]
-  value: string | undefined
-  onChange: (accountID: string | undefined) => void
-  placeholder?: string
-  disabled?: boolean
-  emptyText?: string
-  className?: string
-  id?: string
-  "aria-label"?: string
-}) {
-  const anchor = useComboboxAnchor()
-  // A value that is not in `accounts` — a removed account, a stale id —
-  // selects nothing; the field falls back to its placeholder rather than
-  // silently showing the first account as though it had been chosen.
-  const chosen =
-    value === undefined || value === ""
-      ? undefined
-      : (accounts.find((account) => account.id === value) ?? null)
+export type AccountComboboxProps = Omit<
+  TelegramAccountSingleSelectorProps,
+  "mode"
+>
 
-  return (
-    <div className={cn("w-full", className)}>
-      <Combobox
-        items={accounts}
-        autoHighlight
-        disabled={disabled}
-        value={chosen}
-        onValueChange={(next) =>
-          onChange((next as TelegramAccount | null)?.id)
-        }
-         itemToStringLabel={accountOptionLabel}
-      >
-        <ComboboxChips
-          ref={anchor}
-          className="w-full"
-          data-disabled={disabled ? "" : undefined}
-        >
-          <ComboboxChipsInput
-            id={id}
-            aria-label={ariaLabel}
-            placeholder={placeholder}
-            className="text-sm"
-          />
-        </ComboboxChips>
-        <ComboboxContent anchor={anchor}>
-          <ComboboxEmpty>{emptyText}</ComboboxEmpty>
-          <ComboboxList>
-            {(account: TelegramAccount) => (
-              <ComboboxItem key={account.id} value={account}>
-                <AccountOption account={account} />
-              </ComboboxItem>
-            )}
-          </ComboboxList>
-        </ComboboxContent>
-      </Combobox>
-    </div>
-  )
+/** Compatibility facade; new consumers should use TelegramAccountSelector. */
+export function AccountCombobox(props: AccountComboboxProps) {
+  return <TelegramAccountSelector mode="single" {...props} />
 }
 
 // AccountPausedNotice is what a workflow or webhook shows when the account it
@@ -121,7 +41,7 @@ export function AccountPausedNotice({
         data-slot="account-unbound"
         role="status"
         className={cn(
-          "bg-amber-500/10 text-amber-800 rounded-lg px-3 py-2 text-sm",
+          "rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-800",
           className
         )}
       >
@@ -136,13 +56,14 @@ export function AccountPausedNotice({
       data-slot="account-paused"
       role="status"
       className={cn(
-        "bg-amber-500/10 text-amber-800 flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-sm",
+        "flex flex-wrap items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-800",
         className
       )}
     >
       <span className="min-w-0 flex-1">
-        حساب «{accountOptionLabel(account)}» متصل نیست ({accountStatusText(account)}).
-        این مورد متوقف مانده است و از طریق حساب دیگری اجرا نمی‌شود.
+        حساب «{accountOptionLabel(account)}» متصل نیست (
+        {accountStatusText(account)}). این مورد متوقف مانده است و از طریق حساب
+        دیگری اجرا نمی‌شود.
       </span>
       {onReconnect && (
         <button

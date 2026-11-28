@@ -13,6 +13,7 @@ import (
 // opens it.
 const runnerAccountColumns = `SELECT a.id, a.owner_user_id, a.server_key, a.network_type,
 	a.remote_user_id, a.remote_username, a.remote_display_name, a.phone_number_masked,
+	a.remote_first_name, a.remote_last_name, a.avatar_photo_id, a.profile_updated_at,
 	a.status, a.session_enc_version, a.session_nonce, a.session_ciphertext,
 	a.session_enc_key_version, a.created_at, a.authorized_at, a.last_connected_at,
 	a.last_disconnected_at, a.last_error_code, a.updated_at

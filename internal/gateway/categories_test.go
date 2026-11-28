@@ -37,6 +37,7 @@ type categoryJSON struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	CanManage   bool   `json:"can_manage"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
 }
@@ -74,6 +75,131 @@ func TestListCategoriesDefaultsToPageOneOfTwenty(t *testing.T) {
 	}
 	if body.Data.Categories == nil || len(body.Data.Categories) != 0 {
 		t.Fatalf("categories = %v, want an empty array", body.Data.Categories)
+	}
+}
+
+func TestCategoriesAreReadableByAllViewersButWritableOnlyByOwner(t *testing.T) {
+	env, _ := categoriesEnv(t)
+	owner := env.account(t, "category-owner", channelstore.PermissionCategoriesView, channelstore.PermissionCategoriesCreate)
+	other := env.account(t, "category-other", channelstore.PermissionCategoriesView, channelstore.PermissionCategoriesCreate)
+	created := env.send(t, owner.token, http.MethodPost, categoriesPath, `{"name":"Private","description":""}`)
+	if created.StatusCode != http.StatusCreated {
+		t.Fatalf("create = %d: %s", created.StatusCode, bodyOf(created))
+	}
+	var result categoryOne
+	if err := json.Unmarshal([]byte(bodyOf(created)), &result); err != nil {
+		t.Fatal(err)
+	}
+	id := result.Data.Category.ID
+	if !result.Data.Category.CanManage {
+		t.Fatal("owner's create response says category cannot be managed")
+	}
+
+	listed := env.send(t, other.token, http.MethodGet, categoriesPath, "")
+	var page categoryPage
+	if listed.StatusCode != http.StatusOK {
+		t.Fatalf("other list = %d: %s", listed.StatusCode, bodyOf(listed))
+	}
+	if err := json.Unmarshal([]byte(bodyOf(listed)), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Meta.Total != 1 || len(page.Data.Categories) != 1 {
+		t.Fatalf("other user's list = %+v, want the shared category", page.Data.Categories)
+	}
+	if page.Data.Categories[0].ID != id || page.Data.Categories[0].CanManage {
+		t.Fatalf("other user's category = %+v, want visible but not manageable", page.Data.Categories[0])
+	}
+	for _, category := range page.Data.Categories {
+		if category.ID != id {
+			t.Fatalf("unexpected category in shared list: %+v", category)
+		}
+	}
+
+	for _, request := range []struct {
+		method string
+		body   string
+		want   int
+	}{
+		{http.MethodGet, "", http.StatusOK},
+		{http.MethodPut, `{"name":"Taken","description":""}`, http.StatusForbidden},
+		{http.MethodDelete, "", http.StatusForbidden},
+	} {
+		resp := env.send(t, other.token, request.method, fmt.Sprintf("%s/%d", categoriesPath, id), request.body)
+		if resp.StatusCode != request.want {
+			t.Errorf("%s other user's category = %d, want %d: %s", request.method, resp.StatusCode, request.want, bodyOf(resp))
+		}
+	}
+}
+
+func TestManageAllCategoriesCanUpdateAndDeleteAnotherOwnersCategory(t *testing.T) {
+	env, _ := categoriesEnv(t)
+	owner := env.account(t, "category-owner-for-manager",
+		channelstore.PermissionCategoriesView, channelstore.PermissionCategoriesCreate)
+	manager := env.account(t, "category-global-manager")
+	if err := env.store.ReplacePermissions(t.Context(), manager.user.ID, channelstore.PermissionSet{
+		Global: []channelstore.GlobalPermission{
+			channelstore.PermissionCategoriesView,
+			channelstore.GlobalPermission("categories.manage_all"),
+		},
+	}); err != nil {
+		t.Fatalf("grant manage-all categories permission: %v", err)
+	}
+	created := env.send(t, owner.token, http.MethodPost, categoriesPath, `{"name":"Shared","description":""}`)
+	if created.StatusCode != http.StatusCreated {
+		t.Fatalf("create category = %d: %s", created.StatusCode, bodyOf(created))
+	}
+	var result categoryOne
+	if err := json.Unmarshal([]byte(bodyOf(created)), &result); err != nil {
+		t.Fatal(err)
+	}
+	id := result.Data.Category.ID
+
+	updated := env.send(t, manager.token, http.MethodPut, fmt.Sprintf("%s/%d", categoriesPath, id),
+		`{"name":"Updated by manager","description":"managed"}`)
+	if updated.StatusCode != http.StatusOK {
+		t.Fatalf("manage-all update = %d: %s", updated.StatusCode, bodyOf(updated))
+	}
+	deleted := env.send(t, manager.token, http.MethodDelete, fmt.Sprintf("%s/%d", categoriesPath, id), "")
+	if deleted.StatusCode != http.StatusOK {
+		t.Fatalf("manage-all delete = %d: %s", deleted.StatusCode, bodyOf(deleted))
+	}
+}
+
+func TestCategoryNamesCanBeReusedAcrossOwners(t *testing.T) {
+	env, _ := categoriesEnv(t)
+	owner := env.account(t, "category-name-owner", channelstore.PermissionCategoriesView, channelstore.PermissionCategoriesCreate)
+	other := env.account(t, "category-name-other", channelstore.PermissionCategoriesView, channelstore.PermissionCategoriesCreate)
+	const name = "تست"
+
+	created := env.send(t, owner.token, http.MethodPost, categoriesPath, `{"name":"`+name+`","description":""}`)
+	if created.StatusCode != http.StatusCreated {
+		t.Fatalf("owner create = %d: %s", created.StatusCode, bodyOf(created))
+	}
+	sameOwnerDuplicate := env.send(t, owner.token, http.MethodPost, categoriesPath,
+		`{"name":"`+name+`","description":""}`)
+	if sameOwnerDuplicate.StatusCode != http.StatusConflict {
+		t.Fatalf("same-owner duplicate = %d: %s, want 409",
+			sameOwnerDuplicate.StatusCode, bodyOf(sameOwnerDuplicate))
+	}
+
+	// Categories are visible across owners, but duplicate names remain scoped
+	// to the creator.
+	listed := env.send(t, other.token, http.MethodGet, categoriesPath, "")
+	if listed.StatusCode != http.StatusOK {
+		t.Fatalf("other list = %d: %s", listed.StatusCode, bodyOf(listed))
+	}
+	var page categoryPage
+	if err := json.Unmarshal([]byte(bodyOf(listed)), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Meta.Total != 1 || len(page.Data.Categories) != 1 || page.Data.Categories[0].Name != name {
+		t.Fatalf("other owner's categories = %+v, want the shared category", page.Data.Categories)
+	}
+
+	duplicate := env.send(t, other.token, http.MethodPost, categoriesPath,
+		`{"name":"`+name+`","description":""}`)
+	if duplicate.StatusCode != http.StatusCreated {
+		t.Fatalf("other create = %d: %s, want 201", duplicate.StatusCode, bodyOf(duplicate))
 	}
 }
 
@@ -256,18 +382,21 @@ func TestCreateCategoryRejectsADuplicateName(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("status = %d, want 409", resp.StatusCode)
 	}
-	if code := decode[errorEnvelope](t, resp).Error.Code; code != gateway.CodeConflict {
-		t.Fatalf("code = %q", code)
+	body := decode[errorEnvelope](t, resp)
+	if body.Error.Code != gateway.CodeConflict {
+		t.Fatalf("code = %q", body.Error.Code)
+	}
+	if body.Error.Message != "دسته‌ای با این نام از قبل وجود دارد." {
+		t.Fatalf("message = %q, want Persian duplicate-name message", body.Error.Message)
 	}
 }
 
 func (e *accountEnv) grantedCategory(t *testing.T, store *channelstore.Store, name string) channelstore.Category {
 	t.Helper()
-	cat, err := store.CreateCategory(t.Context(), name, "")
+	cat, err := store.CreateCategoryForOwner(t.Context(), e.defaults.user.ID, name, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.grantCategory(t, cat.ID)
 	return cat
 }
 

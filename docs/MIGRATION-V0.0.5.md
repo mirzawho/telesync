@@ -260,7 +260,6 @@ Run these checks before declaring the migration good:
 ```bash
 gofmt -l . && go vet ./... && go test ./... -count=1
 go build -o ./bin/telesync ./cmd/telesync
-go run ./cmd/docsgen --check
 ```
 
 Then, in the running deployment:

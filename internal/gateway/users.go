@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -57,6 +56,11 @@ type accessView struct {
 	// Servers is the global "servers.view" permission: the Telegram servers'
 	// status page.
 	Servers bool `json:"servers"`
+	// Stats is retained as a compatibility summary for the deprecated
+	// "stats.view" grant; it no longer gates the Statistics page.
+	Stats             bool `json:"stats"`
+	StatsAllResources bool `json:"stats_all_resources"`
+	StatsHardware     bool `json:"stats_hardware"`
 	// Content is the global "content.publish" permission: whether this caller
 	// may publish a prepared message to a destination it can see.
 	Content bool `json:"content"`
@@ -69,23 +73,6 @@ type accessView struct {
 
 type permissionsView struct {
 	Global []string `json:"global"`
-	// Channels, Categories and WordPress hold only explicit assignments. An
-	// omitted action means "no override": the global permission, or a deny,
-	// decides. Writing a WordPress site needs the global "wordpress.create"
-	// permission, so a wordpress entry's update and delete are reported but
-	// grant nothing on their own.
-	Channels   []resourcePermissionsView `json:"channels"`
-	Categories []resourcePermissionsView `json:"categories"`
-	WordPress  []resourcePermissionsView `json:"wordpress"`
-}
-
-type resourcePermissionsView struct {
-	ChannelID  int64  `json:"channel_id,omitempty"`
-	CategoryID int64  `json:"category_id,omitempty"`
-	SiteID     int64  `json:"site_id,omitempty"`
-	View       string `json:"view,omitempty"`
-	Update     string `json:"update,omitempty"`
-	Delete     string `json:"delete,omitempty"`
 }
 
 func userViewOf(u channelstore.User, set *channelstore.PermissionSet) userView {
@@ -114,8 +101,7 @@ func timestampStringOrEmpty(t time.Time) string {
 }
 
 func permissionsViewOf(set *channelstore.PermissionSet) *permissionsView {
-	view := &permissionsView{Global: []string{}, Channels: []resourcePermissionsView{},
-		Categories: []resourcePermissionsView{}, WordPress: []resourcePermissionsView{}}
+	view := &permissionsView{Global: []string{}}
 	if set == nil {
 		return view
 	}
@@ -125,39 +111,7 @@ func permissionsViewOf(set *channelstore.PermissionSet) *permissionsView {
 	if view.Global == nil {
 		view.Global = []string{}
 	}
-	for _, c := range set.Channels {
-		view.Channels = append(view.Channels, resourcePermissionsViewOf(c, "channel"))
-	}
-	for _, c := range set.Categories {
-		view.Categories = append(view.Categories, resourcePermissionsViewOf(c, "category"))
-	}
-	for _, c := range set.Wordsites {
-		view.WordPress = append(view.WordPress, resourcePermissionsViewOf(c, "site"))
-	}
 	return view
-}
-
-func resourcePermissionsViewOf(rp channelstore.ResourcePermissions, kind string) resourcePermissionsView {
-	out := resourcePermissionsView{}
-	switch kind {
-	case "channel":
-		out.ChannelID = rp.ResourceID
-	case "site":
-		out.SiteID = rp.ResourceID
-	default:
-		out.CategoryID = rp.ResourceID
-	}
-	for _, p := range rp.Permissions {
-		switch p.Action {
-		case channelstore.ActionView:
-			out.View = string(p.Effect)
-		case channelstore.ActionUpdate:
-			out.Update = string(p.Effect)
-		case channelstore.ActionDelete:
-			out.Delete = string(p.Effect)
-		}
-	}
-	return out
 }
 
 // createUserRequest is the accepted body for POST /local/users.
@@ -179,49 +133,10 @@ type updateUserRequest struct {
 
 // permissionsRequest is the body for PUT /local/users/{id}/permissions.
 //
-// It replaces the whole set: every list is the complete assignment, and
-// anything not listed is removed.
+// Only system-level permissions are editable. Unknown legacy resource fields
+// are rejected by the strict JSON body decoder.
 type permissionsRequest struct {
-	GlobalPermissions   []string                   `json:"global_permissions"`
-	ChannelPermissions  []channelPermissionsEntry  `json:"channel_permissions"`
-	CategoryPermissions []categoryPermissionsEntry `json:"category_permissions"`
-	// WordPressPermissions is optional: a client that does not manage site
-	// access (the administrators dialog) omits it, and the stored per-site
-	// grants are kept. Sending it — even as [] — replaces them.
-	WordPressPermissions []wordpressPermissionsEntry `json:"wordpress_permissions"`
-	// WordPressPermissionsSet records that the body named the field at all.
-	WordPressPermissionsSet bool `json:"-"`
-}
-
-// UnmarshalJSON reads the body and remembers which optional lists it carried.
-func (p *permissionsRequest) UnmarshalJSON(data []byte) error {
-	type plain permissionsRequest
-	var decoded plain
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	*p = permissionsRequest(decoded)
-	_, p.WordPressPermissionsSet = raw["wordpress_permissions"]
-	return nil
-}
-
-type channelPermissionsEntry struct {
-	ChannelID   int64             `json:"channel_id"`
-	Permissions map[string]string `json:"permissions"`
-}
-
-type categoryPermissionsEntry struct {
-	CategoryID  int64             `json:"category_id"`
-	Permissions map[string]string `json:"permissions"`
-}
-
-type wordpressPermissionsEntry struct {
-	SiteID      int64             `json:"site_id"`
-	Permissions map[string]string `json:"permissions"`
+	GlobalPermissions []string `json:"global_permissions"`
 }
 
 // serveLocal routes everything under /api/v1/local: local accounts, categories
@@ -257,6 +172,12 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, requestID st
 		// The dashboard's counts read every local store, so the handler decides
 		// which of them it needs and what a missing one means.
 		s.dashboardStats(w, r, requestID)
+	case underPath(r.URL.Path, s.fullPath(telemetryStatsPrefix)):
+		s.connectionTelemetryStats(w, r, requestID)
+	case underPath(r.URL.Path, s.fullPath(wordPressStatsPrefix)):
+		s.wordPressStatistics(w, r, requestID)
+	case underPath(r.URL.Path, s.fullPath(hardwareStatsPrefix)):
+		s.hardwareResourceStats(w, r, requestID)
 	case underPath(r.URL.Path, s.fullPath(automationPrefix)):
 		s.automation(w, r, requestID)
 	default:
@@ -618,16 +539,6 @@ func (s *Server) userPermissions(w http.ResponseWriter, r *http.Request, id int6
 		s.fail(w, http.StatusBadRequest, CodeInvalidInput, err.Error(), requestID)
 		return
 	}
-	if !req.WordPressPermissionsSet {
-		// The body did not speak about sites: keep what is stored rather than
-		// revoking it as a side effect of saving channels.
-		stored, err := s.cfg.Users.PermissionsOf(r.Context(), id)
-		if err != nil {
-			s.storeError(w, "get_permissions", err, requestID)
-			return
-		}
-		set.Wordsites = stored.Wordsites
-	}
 	if err := s.replacePermissions(r, id, set); err != nil {
 		switch {
 		case errors.Is(err, channelstore.ErrResourceNotFound), errors.Is(err, channelstore.ErrInvalidUser):
@@ -730,10 +641,7 @@ func containsGlobal(set []channelstore.GlobalPermission, want channelstore.Globa
 // permissionSetOf turns the request body into the repository's set.
 func permissionSetOf(req permissionsRequest) (channelstore.PermissionSet, error) {
 	set := channelstore.PermissionSet{
-		Global:     make([]channelstore.GlobalPermission, 0, len(req.GlobalPermissions)),
-		Channels:   make([]channelstore.ResourcePermissions, 0, len(req.ChannelPermissions)),
-		Categories: make([]channelstore.ResourcePermissions, 0, len(req.CategoryPermissions)),
-		Wordsites:  make([]channelstore.ResourcePermissions, 0, len(req.WordPressPermissions)),
+		Global: make([]channelstore.GlobalPermission, 0, len(req.GlobalPermissions)),
 	}
 	for _, raw := range req.GlobalPermissions {
 		p := channelstore.GlobalPermission(strings.TrimSpace(raw))
@@ -741,27 +649,6 @@ func permissionSetOf(req permissionsRequest) (channelstore.PermissionSet, error)
 			return set, errors.New("unknown global permission " + strconv.Quote(raw) + "; see GET /api/v1/auth/me for the list")
 		}
 		set.Global = append(set.Global, p)
-	}
-	for _, entry := range req.ChannelPermissions {
-		rp, err := resourcePermissionsOf("channel", entry.ChannelID, entry.Permissions)
-		if err != nil {
-			return set, err
-		}
-		set.Channels = append(set.Channels, rp)
-	}
-	for _, entry := range req.CategoryPermissions {
-		rp, err := resourcePermissionsOf("category", entry.CategoryID, entry.Permissions)
-		if err != nil {
-			return set, err
-		}
-		set.Categories = append(set.Categories, rp)
-	}
-	for _, entry := range req.WordPressPermissions {
-		rp, err := resourcePermissionsOf("site", entry.SiteID, entry.Permissions)
-		if err != nil {
-			return set, err
-		}
-		set.Wordsites = append(set.Wordsites, rp)
 	}
 	if err := requireViewForManage(set.Global); err != nil {
 		return set, err
@@ -771,7 +658,7 @@ func permissionSetOf(req permissionsRequest) (channelstore.PermissionSet, error)
 
 // requireViewForManage refuses a set that manages a kind without being able to
 // see it: users.manage without users.view, channels.create without
-// channels.view, categories.create without categories.view.
+// channels.view, and category create/manage-all without categories.view.
 func requireViewForManage(globals []channelstore.GlobalPermission) error {
 	pairs := []struct {
 		manage channelstore.GlobalPermission
@@ -780,6 +667,7 @@ func requireViewForManage(globals []channelstore.GlobalPermission) error {
 		{channelstore.PermissionUsersManage, channelstore.PermissionUsersView},
 		{channelstore.PermissionChannelsCreate, channelstore.PermissionChannelsView},
 		{channelstore.PermissionCategoriesCreate, channelstore.PermissionCategoriesView},
+		{channelstore.PermissionCategoriesManageAll, channelstore.PermissionCategoriesView},
 	}
 	for _, pair := range pairs {
 		if containsGlobal(globals, pair.manage) && !containsGlobal(globals, pair.view) {
@@ -787,26 +675,6 @@ func requireViewForManage(globals []channelstore.GlobalPermission) error {
 		}
 	}
 	return nil
-}
-
-func resourcePermissionsOf(label string, id int64, actions map[string]string) (channelstore.ResourcePermissions, error) {
-	out := channelstore.ResourcePermissions{ResourceID: id}
-	if id <= 0 {
-		return out, errors.New(label + "_id is required and must be a positive integer")
-	}
-	for rawAction, rawEffect := range actions {
-		action, effect := channelstore.Action(rawAction), channelstore.Effect(rawEffect)
-		if !channelstore.ValidAction(action) || action == channelstore.ActionCreate {
-			return out, errors.New("unknown " + label + " action " + strconv.Quote(rawAction) +
-				"; use view, update or delete")
-		}
-		if !channelstore.ValidEffect(effect) {
-			return out, errors.New("effect for " + label + " action " + strconv.Quote(rawAction) +
-				" must be \"allow\" or \"deny\"")
-		}
-		out.Permissions = append(out.Permissions, channelstore.ResourcePermission{Action: action, Effect: effect})
-	}
-	return out, nil
 }
 
 // userWriteError maps a repository failure from a write.

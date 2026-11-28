@@ -23,6 +23,51 @@ type WordPressStore interface {
 	DeleteWordPressSite(ctx context.Context, id int64) error
 }
 
+type ownedWordPressStore interface {
+	GetWordPressSiteForOwner(context.Context, int64, int64) (channelstore.WordPressSite, bool, error)
+	ListWordPressSitesForOwner(context.Context, int64) ([]channelstore.WordPressSite, error)
+	DeleteWordPressSiteForOwner(context.Context, int64, int64) error
+}
+
+func (s *Server) getOwnedWordPressSite(ctx context.Context, authr *channelstore.Authorizer, id int64) (channelstore.WordPressSite, bool, error) {
+	if s.cfg.WordPress == nil {
+		return channelstore.WordPressSite{}, false, errWordPressUnconfigured
+	}
+	if owned, ok := s.cfg.WordPress.(ownedWordPressStore); ok {
+		return owned.GetWordPressSiteForOwner(ctx, authr.UserID(), id)
+	}
+	if authr.UserID() > 0 {
+		return channelstore.WordPressSite{}, false, nil
+	}
+	return s.cfg.WordPress.GetWordPressSite(ctx, id)
+}
+
+func (s *Server) listOwnedWordPressSites(ctx context.Context, authr *channelstore.Authorizer) ([]channelstore.WordPressSite, error) {
+	if s.cfg.WordPress == nil {
+		return nil, errWordPressUnconfigured
+	}
+	if owned, ok := s.cfg.WordPress.(ownedWordPressStore); ok {
+		return owned.ListWordPressSitesForOwner(ctx, authr.UserID())
+	}
+	if authr.UserID() > 0 {
+		return []channelstore.WordPressSite{}, nil
+	}
+	return s.cfg.WordPress.ListWordPressSites(ctx)
+}
+
+func (s *Server) deleteWordPressSiteOwned(ctx context.Context, authr *channelstore.Authorizer, id int64) error {
+	if s.cfg.WordPress == nil {
+		return errWordPressUnconfigured
+	}
+	if owned, ok := s.cfg.WordPress.(ownedWordPressStore); ok {
+		return owned.DeleteWordPressSiteForOwner(ctx, authr.UserID(), id)
+	}
+	if authr.UserID() > 0 {
+		return channelstore.ErrSiteNotFound
+	}
+	return s.cfg.WordPress.DeleteWordPressSite(ctx, id)
+}
+
 // WordPressClient is the remote side of a registration: it authenticates
 // against the site and reads its title and icon.
 type WordPressClient interface {
@@ -317,7 +362,7 @@ func (s *Server) wordpress(w http.ResponseWriter, r *http.Request, requestID str
 			return
 		}
 	}
-	if _, found, err := s.cfg.WordPress.GetWordPressSite(r.Context(), id); err != nil {
+	if _, found, err := s.getOwnedWordPressSite(r.Context(), authr, id); err != nil {
 		s.storeError(w, "get_wordpress_site", err, requestID)
 		return
 	} else if !found || !siteViewer(authr, action, id) || !siteViewer(authr, channelstore.ActionView, id) {
@@ -420,7 +465,7 @@ func siteViewer(authr *channelstore.Authorizer, action channelstore.Action, id i
 }
 
 func (s *Server) getWordPressSite(w http.ResponseWriter, r *http.Request, id int64, requestID string) {
-	rec, found, err := s.cfg.WordPress.GetWordPressSite(r.Context(), id)
+	rec, found, err := s.getOwnedWordPressSite(r.Context(), actorAuth(r), id)
 	if err != nil {
 		s.storeError(w, "get_wordpress_site", err, requestID)
 		return
@@ -538,7 +583,7 @@ func (s *Server) listWordPressSites(w http.ResponseWriter, r *http.Request, requ
 		s.fail(w, http.StatusBadRequest, CodeInvalidInput, err.Error(), requestID)
 		return
 	}
-	sites, err := s.cfg.WordPress.ListWordPressSites(r.Context())
+	sites, err := s.listOwnedWordPressSites(r.Context(), actorAuth(r))
 	if err != nil {
 		s.storeError(w, "list_wordpress_sites", err, requestID)
 		return
@@ -599,6 +644,10 @@ func (s *Server) createWordPressSite(w http.ResponseWriter, r *http.Request, req
 		s.forbidden(w, requestID)
 		return
 	}
+	if _, ok := s.cfg.WordPress.(ownedWordPressStore); !ok && actorAuth(r).UserID() > 0 {
+		s.fail(w, http.StatusServiceUnavailable, CodeWorkerUnavail, "WordPress ownership storage is not configured.", requestID)
+		return
+	}
 	req, err := decodeWordpressRequest(w, r)
 	if err != nil {
 		s.fail(w, statusOfBodyError(err), CodeInvalidInput, err.Error(), requestID)
@@ -644,11 +693,12 @@ func (s *Server) createWordPressSite(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	saved, err := s.cfg.WordPress.CreateWordPressSite(r.Context(), channelstore.WordPressSite{
-		URL:        base,
-		Title:      info.Title,
-		IconURL:    info.SiteIconURL,
-		Username:   strings.TrimSpace(*req.Username),
-		Credential: box,
+		OwnerUserID: actorAuth(r).UserID(),
+		URL:         base,
+		Title:       info.Title,
+		IconURL:     info.SiteIconURL,
+		Username:    strings.TrimSpace(*req.Username),
+		Credential:  box,
 	})
 	if err != nil {
 		s.wordpressStoreError(w, "create_wordpress_site", err, requestID)
@@ -660,7 +710,7 @@ func (s *Server) createWordPressSite(w http.ResponseWriter, r *http.Request, req
 	ids := []int64{}
 	if change.kind == "set" && len(change.ids) > 0 {
 		if err := links.ReplaceSiteCategories(r.Context(), saved.ID, change.ids); err != nil {
-			if undoErr := s.cfg.WordPress.DeleteWordPressSite(context.Background(), saved.ID); undoErr != nil {
+			if undoErr := s.deleteWordPressSiteOwned(context.Background(), actorAuth(r), saved.ID); undoErr != nil {
 				s.logf("gateway: op=create_wordpress_site request_id=%s site=%d: undoing a failed registration: %v",
 					requestID, saved.ID, undoErr)
 			}
@@ -735,7 +785,7 @@ func (s *Server) updateWordPressSite(w http.ResponseWriter, r *http.Request, id 
 				"Give at least one of url, username, password or categories.", requestID)
 			return
 		}
-		if _, found, err := s.cfg.WordPress.GetWordPressSite(r.Context(), id); err != nil {
+		if _, found, err := s.getOwnedWordPressSite(r.Context(), actorAuth(r), id); err != nil {
 			s.storeError(w, "get_wordpress_site", err, requestID)
 			return
 		} else if !found {
@@ -746,7 +796,7 @@ func (s *Server) updateWordPressSite(w http.ResponseWriter, r *http.Request, id 
 			s.categoryError(w, err, requestID)
 			return
 		}
-		rec, _, err := s.cfg.WordPress.GetWordPressSite(r.Context(), id)
+		rec, _, err := s.getOwnedWordPressSite(r.Context(), actorAuth(r), id)
 		if err != nil {
 			s.storeError(w, "get_wordpress_site", err, requestID)
 			return
@@ -768,7 +818,7 @@ func (s *Server) updateWordPressSite(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 
-	current, found, err := s.cfg.WordPress.GetWordPressSite(r.Context(), id)
+	current, found, err := s.getOwnedWordPressSite(r.Context(), actorAuth(r), id)
 	if err != nil {
 		s.storeError(w, "get_wordpress_site", err, requestID)
 		return
@@ -895,7 +945,7 @@ func (s *Server) deleteWordPressSite(w http.ResponseWriter, r *http.Request, id 
 	}
 	// Only the local registration goes: nothing on the remote site is touched,
 	// and no other local table references it.
-	if err := s.cfg.WordPress.DeleteWordPressSite(context.Background(), id); err != nil {
+	if err := s.deleteWordPressSiteOwned(context.Background(), actorAuth(r), id); err != nil {
 		if errors.Is(err, channelstore.ErrSiteNotFound) {
 			s.wordpressSiteNotFound(w, requestID)
 			return

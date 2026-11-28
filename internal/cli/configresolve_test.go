@@ -3,7 +3,6 @@ package cli_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,13 +86,10 @@ func TestSecondRunDoesNotRewriteTheFile(t *testing.T) {
 	app.Run(context.Background(), []string{"config", "validate"})
 
 	path := h.defaultConfig()
-	// The user fills it in. The documentation directory is theirs to point at,
-	// so the test writes the tree it names.
-	docs := docsTree(t, h.home)
-	body := fmt.Sprintf(`{
-	  "api": {"docs_dir": %q},
+	// The user fills in a client; documentation is served by the Go binary.
+	body := `{
 	  "clients": [{"key":"official","type":"official","app_id":42,"app_hash_env":"OFFICIAL_API_HASH"}]
-	}`, docs)
+	}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -19,9 +19,10 @@ import {
 import * as React from "react"
 
 import { CategoryMultiSelect } from "@/components/category-multi-select"
-import { AccountCombobox } from "@/components/accounts/account-combobox"
+import { TelegramAccountSelector } from "@/components/accounts/telegram-account-selector"
 import { ChannelListPane } from "@/components/channel-explorer/channel-list"
 import { ChannelDeleteDialog } from "@/components/channel-explorer/channel-delete-dialog"
+import { ChannelCopyDialog } from "@/components/channel-explorer/channel-copy-dialog"
 import { ChannelInformationDialog, channelMessagePath } from "@/components/channel-explorer/channel-information-dialog"
 import { CreateChannelDialog } from "@/components/channel-explorer/create-channel-dialog"
 import { NoAccountsState } from "@/components/accounts/account-list"
@@ -40,6 +41,7 @@ import { filterChannels, toggleCategory } from "@/lib/channel-filter"
 import { deleteChannelForm, fileCategoriesForm } from "@/lib/channel-actions"
 import { accountApi, getMyAccount, listMyAccounts } from "@/lib/account-api"
 import { accountErrorText } from "@/lib/account-errors"
+import { resolveChannelHistoryCopySource } from "@/lib/channel-copy-source"
 import { EmptyState, ErrorState } from "@/components/states"
 import { SubmitButton } from "@/components/submit-button"
 import { Button } from "@workspace/ui/components/button"
@@ -61,7 +63,13 @@ import {
 import { useToast } from "@workspace/ui/components/toast"
 import { cn } from "@workspace/ui/lib/utils"
 
-import { ApiError, apiRequest } from "@/lib/api"
+import { ApiError, apiRequest, isConnectionError } from "@/lib/api"
+import {
+  ensureAppResource,
+  invalidateAppResource,
+  invalidateAppResourcePrefix,
+  refreshAppResource,
+} from "@/lib/app-resources"
 import { LOGIN_REDIRECT_TO, getToken, listAll, requireSession } from "@/lib/session"
 import { strip, requestURL } from "@/path"
 import type {
@@ -70,6 +78,7 @@ import type {
   ChannelAvailability,
   ChannelDetail,
   FoundChannel,
+  LocalChannelDetailData,
   TelegramAccount,
   TelegramServer,
 } from "@/lib/types"
@@ -86,8 +95,15 @@ interface ChannelList {
 // Channels are a best-effort page. In a custom-backend deployment the local
 // channel store is often absent, so a failure is a scoped state, never a crash.
 function toAvailability(error: unknown): ChannelAvailability {
+  if (error instanceof ApiError && isConnectionError(error)) {
+    return {
+      state: "unavailable",
+      message: "ارتباط با سرویس برقرار نشد.",
+      code: error.code,
+    }
+  }
   if (error instanceof ApiError) {
-    if (error.status === 503 || error.status === 401 || error.status === 400) {
+    if (error.status === 401 || error.status === 400) {
       return { state: "not_configured", message: error.message }
     }
     return { state: "unavailable", message: error.message, code: error.code }
@@ -155,10 +171,9 @@ export async function clientLoader({ request }: Route.LoaderArgs) {
     // The listing is behind "servers.view". Without it this page still shows
     // the local list; a server is named by typing its key, and the API refuses
     // a key it does not serve.
-    const { data } = await apiRequest<{ servers: TelegramServer[] }>(
-      "GET",
-      "/telegram",
-      { token }
+    const { data } = await ensureAppResource<{ servers: TelegramServer[] }>(
+      token,
+      "/telegram"
     )
     servers = data.servers ?? []
     server =
@@ -247,10 +262,9 @@ export async function clientLoader({ request }: Route.LoaderArgs) {
   if (availability.state === "ready") {
     const under = await Promise.all(
       categoryList.map(async (category) => {
-        const result = await apiRequest<{ channels: Channel[] }>(
-          "GET",
-          `/local/categories/${category.id}/channels`,
-          { token }
+        const result = await ensureAppResource<{ channels: Channel[] }>(
+          token,
+          `/local/categories/${category.id}/channels`
         ).catch(() => null)
         return [category, result?.data?.channels ?? []] as const
       })
@@ -386,6 +400,10 @@ export async function clientAction({
         accountApi.channelJoin(accountID, hit.id),
         { token }
       )
+      invalidateAppResource(token, "/local/channels")
+      if (categoryIDs.length > 0) {
+        invalidateAppResourcePrefix(token, "/local/categories/")
+      }
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.isAuthLost) {
@@ -427,6 +445,7 @@ export async function clientAction({
         accountApi.channelJoin(accountID, ref),
         { token }
       )
+      invalidateAppResource(token, "/local/channels")
       return { ok: true, notice: describeJoin(data.result), intent }
     } catch (error) {
       if (error instanceof ApiError) {
@@ -448,6 +467,8 @@ export async function clientAction({
     }
     try {
       await fileChannel(token, id, selectedCategories)
+      invalidateAppResource(token, "/local/channels")
+      invalidateAppResourcePrefix(token, "/local/categories/")
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.isAuthLost) {
@@ -475,6 +496,8 @@ export async function clientAction({
       `/local/channels/${id}/leave`,
       { token, body: { telegram } }
     )
+    invalidateAppResource(token, "/local/channels")
+    invalidateAppResourcePrefix(token, "/local/categories/")
     // If the channel being deleted is the one open in the messages pane, that
     // route no longer has a channel to show: go back to the workspace rather
     // than leaving a link to a record that is gone.
@@ -645,11 +668,42 @@ export default function Channels({ loaderData, actionData }: Route.ComponentProp
   const [defining, setDefining] = React.useState(false)
   const [editing, setEditing] = React.useState<Channel | null>(null)
   const [information, setInformation] = React.useState<Channel | null>(null)
+  const [copyHistorySource, setCopyHistorySource] = React.useState<{
+    accountID: string
+    channelID: string
+    title: string
+  } | null>(null)
 
   const fetchChannelDetail = React.useCallback(async (accountID: string, telegramChannelId: string, signal: AbortSignal) => {
     const { data } = await apiRequest<{ channel: ChannelDetail }>("GET", accountApi.channelDetail(accountID, telegramChannelId), { token, signal })
     return data.channel
   }, [token])
+
+  const requestHistoryCopy = async (channel: Channel) => {
+    try {
+      const { data } = await refreshAppResource<LocalChannelDetailData>(
+        token,
+        `/local/channels/${channel.id}`
+      )
+      const source = data
+        ? resolveChannelHistoryCopySource(channel, data)
+        : null
+      if (!source) {
+        toast({
+          variant: "error",
+          title:
+            "این کانال در دسترس نیست یا مجوز خواندن پیام‌هایش را ندارید.",
+        })
+        return
+      }
+      setCopyHistorySource(source)
+    } catch {
+      toast({
+        variant: "error",
+        title: "بررسی دسترسی کانال ناموفق بود.",
+      })
+    }
+  }
 
   // A successful action answers with a redirect, so actionData is gone by the
   // time it lands; the intent recorded from the submit that just left is what
@@ -785,6 +839,7 @@ export default function Channels({ loaderData, actionData }: Route.ComponentProp
               canCreate={canCreate && hasConnectedAccount}
               canJoin={canCreate && hasConnectedAccount}
               onInformation={setInformation}
+              onCopyHistory={requestHistoryCopy}
               onEditCategories={setEditing}
               onDelete={setConfirming}
               hasChannels={availability.channels.length > 0}
@@ -847,6 +902,17 @@ export default function Channels({ loaderData, actionData }: Route.ComponentProp
         fetchAccount={(accountID) => getMyAccount(token, accountID)}
         token={token}
       />}
+
+      {copyHistorySource && (
+        <ChannelCopyDialog
+          open
+          onOpenChange={(open) => !open && setCopyHistorySource(null)}
+          token={token}
+          sourceAccountID={copyHistorySource.accountID}
+          sourceChannelID={copyHistorySource.channelID}
+          sourceTitle={copyHistorySource.title}
+        />
+      )}
 
       <CreateChannelDialog
         open={createOpen}
@@ -1078,7 +1144,8 @@ function DefineChannelDialog({
             <FieldLabel htmlFor="define-account" required>
               حساب تلگرام
             </FieldLabel>
-            <AccountCombobox
+            <TelegramAccountSelector
+              mode="single"
               id="define-account"
               accounts={availableAccounts}
               value={chosenAccount || undefined}

@@ -8,6 +8,7 @@ import {
   FieldDescription,
   FieldLabel,
 } from "@workspace/ui/components/field"
+import { isConnectionFailureMessage } from "@/lib/api"
 
 import type { NamedOption } from "@/components/automation/workflow-form"
 
@@ -265,7 +266,7 @@ export function WordPressDestinationOptions({
         </>
       )}
 
-      {terms.error && (
+      {terms.error && !isConnectionFailureMessage(terms.error) && (
         <p role="alert" className="text-xs text-destructive">
           {terms.error}
         </p>

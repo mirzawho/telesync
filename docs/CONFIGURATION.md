@@ -22,6 +22,25 @@ A path you named yourself is **never** created: a typo in `--config` or
 `TELESYNC_CONFIG` is reported as a missing file instead of silently producing a
 configuration at the wrong place. An existing file is never overwritten, ever.
 
+### Docker no-client bootstrap
+
+`docker compose up --build` uses the image-provided
+[`telesync.empty.json`](telesync.empty.json) configuration. It has an empty
+`clients` list and stores runtime state under the persistent `/data` volume.
+No host `telesync.json`, `.env`, or Telegram credentials are needed to start the
+daemon. In this mode there are no Telegram workers. The panel is available at
+`http://localhost:8080/admin`; it has no login in the empty bootstrap, so Compose
+publishes the port on host loopback only, not on LAN interfaces. The explicit
+`api.allow_localhost_port` opt-in is accepted only with an empty client list.
+
+To use Telegram or a custom backend, supply a real configuration and the
+credentials it names; the no-client bootstrap intentionally invents none.
+Account login and session restoration are disabled until a session-encryption
+key is provided through `TELESYNC_SESSION_ENCRYPTION_KEY` (or the corresponding
+`accounts` config field). This prevents storing or opening account sessions
+without a stable key. The normal CLI first-run behavior described above is
+unchanged.
+
 Each client names its API hash one of two ways:
 
 - `app_hash` — the literal hash, stored in the file; or
@@ -45,7 +64,6 @@ See [`telesync.example.json`](telesync.example.json) for a complete sample.
   "api": {
     "listen_addr": "127.0.0.1:8080",
     "request_timeout": "30s",
-    "docs_dir": "docs/api",
     "jwt": {
       "secret_env": "TELESYNC_JWT_SECRET",
       "token_ttl": "1h"
@@ -61,6 +79,12 @@ See [`telesync.example.json`](telesync.example.json) for a complete sample.
     "cache_dir": "./data/cache/avatars",
     "peer_dir": "./data/peers",
     "avatar_ttl": "24h",
+    "hardware_sample_interval": "60s",
+    "hardware_retention": "720h",
+    "wordpress_sample_interval": "60s",
+    "wordpress_auth_interval": "5m",
+    "wordpress_retention": "720h",
+    "wordpress_concurrency": 4,
     "reconnect": 10,
     "restart_initial_delay": "1s",
     "restart_max_delay": "30s",
@@ -85,12 +109,17 @@ so a configuration directory can be moved as a unit.
 | `jwt.secret` | — | the HS256 signing key **written in the file** (≥ 32 bytes); convenient, but anyone who can read the file has it |
 | `jwt.token_ttl` | `1h` | access token lifetime (at most `24h`) |
 | `auth_token_env` | — | **name** of the variable holding a fixed operator token; **loopback only** |
-| `docs_dir` | none: the copy embedded in the binary. A directory only overrides it (nearest `docs/api` found beside or above the configuration file, else the embedded copy); a named directory must exist and may not overlap another data directory | the Markdown tree `GET /admin/docs` renders |
+| `allow_localhost_port` | `false` | Docker bootstrap opt-in for an unauthenticated non-loopback listener; allowed only with no clients and safe only when the host port is bound to `127.0.0.1` |
+
+For container deployments, `TELESYNC_API_LISTEN_ADDR` overrides `listen_addr`
+and `TELESYNC_RUNTIME_RUN_DIR` overrides `runtime.run_dir`. The effective values
+go through the same validation as the values in the file.
 
 A `listen_addr` that is not loopback (`127.0.0.1`, `::1`, `localhost`) is
 **rejected** unless a key comes from `jwt.secret_env` (a non-empty variable of
 at least 32 bytes) or from `jwt.secret` (a literal of at least 32 bytes).
-Exposing the API is therefore always an explicit decision, and a public
+The only exception is the explicit `allow_localhost_port` opt-in when there are
+no clients; use it only with a host-loopback port mapping. Otherwise, a public
 listener is served by per-user logins rather than a shared token.
 
 The key is read from **one** place; setting both is refused. Either:
@@ -149,7 +178,7 @@ site routes answer 503)`.
 The key must be stable: it is not generated at startup, and a different key
 cannot open credentials sealed with the old one (that site must be registered
 again). Generate it once with `openssl rand -base64 32`. See
-[docs/api/manual/components/wordpress.md](api/manual/components/wordpress.md).
+[OpenAPI API reference](openapi.yaml), served with Scalar at `/docs`.
 
 ### `runtime`
 
@@ -161,6 +190,12 @@ again). Generate it once with `openssl rand -base64 32`. See
 | `cache_dir` | `<config dir>/data/cache/avatars` | cached channel avatars |
 | `peer_dir` | `<config dir>/data/peers` | per-worker channel access-hash memory |
 | `avatar_ttl` | `24h` | how long a cached avatar is served before a refresh |
+| `hardware_sample_interval` | `60s` | background hardware history sampling interval; must be a positive Go duration |
+| `hardware_retention` | `720h` | persisted hardware history retention; must be a positive Go duration (30 days by default) |
+| `wordpress_sample_interval` | `60s` | background WordPress Website/public REST check interval; must be a positive Go duration |
+| `wordpress_auth_interval` | `5m` | authenticated read-only WordPress check interval; must be a positive Go duration |
+| `wordpress_retention` | `720h` | persisted WordPress monitoring history retention; must be a positive Go duration |
+| `wordpress_concurrency` | `4` | maximum simultaneous per-site WordPress checks; integer from 1 to 64 |
 | `reconnect` | `10` | seconds between attempts to restore a Telegram connection (whole number, 1–3600) |
 | `restart_initial_delay` | `1s` | first backoff delay |
 | `restart_max_delay` | `30s` | backoff ceiling; must be ≥ the initial delay |

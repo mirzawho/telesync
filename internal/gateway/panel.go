@@ -19,17 +19,17 @@ import (
 // route it calls checks its caller.
 
 // servePanel answers a request that belongs to the panel and reports whether it
-// did. Without a mount there is no panel: its addresses are the pages and the
-// API at the root.
+// did. Without a mount there is no panel.
 func (s *Server) servePanel(w http.ResponseWriter, r *http.Request, requestID string) bool {
-	base := s.cfg.BasePath
+	base := s.cfg.AdminBasePath
 	if base == "" || !underPath(r.URL.Path, base) {
 		return false
 	}
-	// The API's paths under the mount are its own, whatever the method or the
-	// Accept header: a POST to the login route is not a panel page.
-	if underPath(r.URL.Path, s.fullPath("/api")) {
-		return false
+	// An API-shaped path below the panel mount is not a panel navigation or an
+	// API alias. Reject it before the SPA fallback, regardless of method/Accept.
+	if underPath(strings.TrimPrefix(r.URL.Path, base), "/api") {
+		s.notFound(w, requestID)
+		return true
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -87,7 +87,7 @@ func (s *Server) panelMissing(w http.ResponseWriter, r *http.Request, requestID 
 // whichever one its path names, and 404 when there is none.
 func (s *Server) panelIndex(w http.ResponseWriter, r *http.Request) {
 	forwarded := r.Clone(r.Context())
-	forwarded.URL.Path = s.cfg.BasePath + "/"
+	forwarded.URL.Path = s.cfg.AdminBasePath + "/"
 	forwarded.URL.RawPath = ""
 	s.cfg.Panel.ServeHTTP(w, forwarded)
 }

@@ -73,10 +73,10 @@ func writeRuntimeConfig(t *testing.T, clients string) (string, map[string]string
 	t.Helper()
 	dir := t.TempDir()
 	body := fmt.Sprintf(`{
-	  "api": {"listen_addr": "127.0.0.1:8080", "docs_dir": %q},
+	  "api": {"listen_addr": "127.0.0.1:8080"},
 	  "runtime": {"run_dir": %q, "session_dir": %q},
 	  "clients": [%s]
-	}`, docsTree(t, dir), filepath.Join(dir, "run"), filepath.Join(dir, "sessions"), clients)
+	}`, filepath.Join(dir, "run"), filepath.Join(dir, "sessions"), clients)
 	path := filepath.Join(dir, "telesync.json")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -88,21 +88,6 @@ func writeRuntimeConfig(t *testing.T, clients string) (string, map[string]string
 }
 
 const officialClient = `{"key":"official","type":"official","app_id":1,"app_hash_env":"OFFICIAL_HASH"}`
-
-// docsTree writes the smallest documentation tree the configuration accepts
-// and returns its path.
-func docsTree(t *testing.T, dir string) string {
-	t.Helper()
-	docs := filepath.Join(dir, "docs", "api")
-	if err := os.MkdirAll(docs, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	page := filepath.Join(docs, "README.md")
-	if err := os.WriteFile(page, []byte("<!-- title: test -->\n# Test\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return docs
-}
 
 func TestConfigValidateAcceptsAValidFile(t *testing.T) {
 	path, env := writeRuntimeConfig(t, officialClient)

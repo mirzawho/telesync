@@ -46,7 +46,7 @@ func messageEvent(media *rpc.Media) automation.MessageEvent {
 // The JSON keys are the contract with every receiver that already parses this
 // feed, so they are pinned here and not merely read off the struct tags.
 func TestSourceCarriesTheChannelsOwnNamingUnderStableKeys(t *testing.T) {
-	env, err := webhooks.NewBuilder("https://telesync.example.com", "/admin").Build(
+	env, err := webhooks.NewBuilder("https://telesync.example.com").Build(
 		messageEvent(nil),
 		webhooks.Channel{Type: "group", Title: "گروه", Username: "group"},
 	)
@@ -66,6 +66,7 @@ func TestSourceCarriesTheChannelsOwnNamingUnderStableKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]any{
+		"account_id":          testAccountID,
 		"managed_channel_id":  float64(7),
 		"client_key":          "client-a",
 		"telegram_channel_id": float64(-1001234),
@@ -80,7 +81,7 @@ func TestSourceCarriesTheChannelsOwnNamingUnderStableKeys(t *testing.T) {
 }
 
 func TestAnUnknownChannelLeavesTheNamingEmptyAndKeepsTheIdentifiers(t *testing.T) {
-	env, err := webhooks.NewBuilder("https://telesync.example.com", "/admin").Build(messageEvent(nil), webhooks.Channel{})
+	env, err := webhooks.NewBuilder("https://telesync.example.com").Build(messageEvent(nil), webhooks.Channel{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -93,7 +94,7 @@ func TestAnUnknownChannelLeavesTheNamingEmptyAndKeepsTheIdentifiers(t *testing.T
 }
 
 func TestEnvelopeIsCloudEventsShapedAndNamesItsSource(t *testing.T) {
-	env, err := webhooks.NewBuilder("https://telesync.example.com", "/admin").Build(messageEvent(nil), webhooks.Channel{})
+	env, err := webhooks.NewBuilder("https://telesync.example.com").Build(messageEvent(nil), webhooks.Channel{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -122,7 +123,7 @@ func TestEnvelopeIsCloudEventsShapedAndNamesItsSource(t *testing.T) {
 }
 
 func TestEnvelopeCarriesTheMessageFieldsTheChannelMessagesAPIExposes(t *testing.T) {
-	env, err := webhooks.NewBuilder("https://telesync.example.com", "/admin").Build(messageEvent(nil), webhooks.Channel{})
+	env, err := webhooks.NewBuilder("https://telesync.example.com").Build(messageEvent(nil), webhooks.Channel{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestMediaIsMetadataPlusAURLAndNeverBytes(t *testing.T) {
 		ID: "91:0", Type: "photo", Label: "Photo", Filename: "shot.jpg",
 		MimeType: "image/jpeg", Size: 12345,
 	}
-	env, err := webhooks.NewBuilder("https://telesync.example.com", "/admin").Build(messageEvent(media), webhooks.Channel{})
+	env, err := webhooks.NewBuilder("https://telesync.example.com").Build(messageEvent(media), webhooks.Channel{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func TestMediaIsMetadataPlusAURLAndNeverBytes(t *testing.T) {
 		t.Fatal("media was dropped")
 	}
 	got := env.Data.Message.Media
-	want := "https://telesync.example.com/admin/api/v1/telegram/client-a/channels/-1001234/messages/91/media"
+	want := "https://telesync.example.com/api/v1/telegram/client-a/channels/-1001234/messages/91/media"
 	if got.URL != want {
 		t.Fatalf("media url = %q, want %q", got.URL, want)
 	}
@@ -194,7 +195,7 @@ func TestMediaWithoutFetchableBytesHasNoURL(t *testing.T) {
 	// with a URL that 404s would be worse than saying nothing.
 	for _, kind := range []string{"poll", "geo", "webpage", "other"} {
 		media := &rpc.Media{ID: "91:0", Type: kind, Label: kind}
-		env, err := webhooks.NewBuilder("https://telesync.example.com", "/admin").Build(messageEvent(media), webhooks.Channel{})
+		env, err := webhooks.NewBuilder("https://telesync.example.com").Build(messageEvent(media), webhooks.Channel{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,20 +208,19 @@ func TestMediaWithoutFetchableBytesHasNoURL(t *testing.T) {
 	}
 }
 
-func TestMediaURLJoinsThePublicOriginTheMountAndTheRelativePath(t *testing.T) {
-	got, err := webhooks.MediaURL("https://telesync.example.com", "/admin",
+func TestMediaURLJoinsThePublicOriginAndRootAPIPath(t *testing.T) {
+	got, err := webhooks.MediaURL("https://telesync.example.com",
 		"/telegram/client-a/channels/-1001234/messages/91/media")
 	if err != nil {
 		t.Fatalf("MediaURL: %v", err)
 	}
-	want := "https://telesync.example.com/admin/api/v1/telegram/client-a/channels/-1001234/messages/91/media"
+	want := "https://telesync.example.com/api/v1/telegram/client-a/channels/-1001234/messages/91/media"
 	if got != want {
 		t.Fatalf("MediaURL = %q, want %q", got, want)
 	}
 
-	// The /api/v1 namespace comes from automation.APIMount, so a bare gateway
-	// mount resolves the way the channel messages API serves the path.
-	got, err = webhooks.MediaURL("https://telesync.example.com", "/",
+	// The admin mount never affects the canonical root API URL.
+	got, err = webhooks.MediaURL("https://telesync.example.com",
 		"/telegram/client-a/channels/-1001234/messages/91/media")
 	if err != nil {
 		t.Fatal(err)
@@ -231,25 +231,25 @@ func TestMediaURLJoinsThePublicOriginTheMountAndTheRelativePath(t *testing.T) {
 
 	// A media path that is not rooted at the API is refused rather than joined
 	// into an address that would 404.
-	if _, err := webhooks.MediaURL("https://telesync.example.com", "/admin",
+	if _, err := webhooks.MediaURL("https://telesync.example.com",
 		"telegram/client-a/messages/91/media"); !errors.Is(err, automation.ErrInvalid) {
 		t.Fatalf("err = %v, want automation.ErrInvalid", err)
 	}
 }
 
 func TestMediaURLRefusesToInventAnAddress(t *testing.T) {
-	if _, err := webhooks.MediaURL("", "/admin", "/telegram/x/media"); !errors.Is(err, automation.ErrBaseURL) {
+	if _, err := webhooks.MediaURL("", "/telegram/x/media"); !errors.Is(err, automation.ErrBaseURL) {
 		t.Fatalf("err = %v, want ErrNoPublicBaseURL", err)
 	}
-	if _, err := webhooks.MediaURL("   ", "/admin", "/telegram/x/media"); !errors.Is(err, automation.ErrBaseURL) {
+	if _, err := webhooks.MediaURL("   ", "/telegram/x/media"); !errors.Is(err, automation.ErrBaseURL) {
 		t.Fatalf("err = %v, want ErrNoPublicBaseURL", err)
 	}
 	// The error must name the setting, so an operator knows what to write.
-	_, err := webhooks.MediaURL("", "/admin", "/telegram/x/media")
+	_, err := webhooks.MediaURL("", "/telegram/x/media")
 	if !strings.Contains(err.Error(), "api.public_base_url") {
 		t.Fatalf("err = %q, want it to name api.public_base_url", err)
 	}
-	if _, err := webhooks.MediaURL("not a url", "/admin", "/x"); err == nil {
+	if _, err := webhooks.MediaURL("not a url", "/x"); err == nil {
 		t.Fatal("a malformed origin was accepted")
 	}
 }

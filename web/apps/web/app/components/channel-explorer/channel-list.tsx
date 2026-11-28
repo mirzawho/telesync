@@ -1,5 +1,7 @@
 import {
+  CopyIcon,
   InfoIcon,
+  LinkIcon,
   MoreHorizontalIcon,
   MoreVerticalIcon,
   PlusIcon,
@@ -10,11 +12,9 @@ import * as React from "react"
 import { Link, useSearchParams } from "react-router"
 
 import { ChannelAvatar } from "@/components/channel-avatar"
-import {
-  AccountMultiSelect,
-  AccountOriginLabel,
-} from "@/components/accounts/account-multi-select"
-import { SearchInput } from "@/components/search-input"
+import { AccountOriginLabel } from "@/components/accounts/account-multi-select"
+import { TelegramAccountSelector } from "@/components/accounts/telegram-account-selector"
+import { DataToolbar } from "@/components/data-toolbar"
 import {
   accountOf,
   accountOriginKey,
@@ -57,6 +57,7 @@ export function ChannelListPane({
   canCreate = true,
   canJoin = true,
   onInformation,
+  onCopyHistory,
   onEditCategories,
   onDelete,
   hasChannels = true,
@@ -92,6 +93,7 @@ export function ChannelListPane({
   canCreate?: boolean
   canJoin?: boolean
   onInformation?: (channel: Channel) => void
+  onCopyHistory?: (channel: Channel) => void
   onEditCategories: (channel: Channel) => void
   onDelete: (channel: Channel) => void
   // hasChannels is about the whole workspace, not the current filter: it
@@ -113,41 +115,72 @@ export function ChannelListPane({
       )}
     >
       <div className="flex flex-col gap-2.5 border-b p-3">
-        <div className="flex items-center gap-2">
-          <SearchInput
-            name="q"
-            value={search}
-            onChange={onSearchChange}
-            placeholder="جستجو در کانال‌ها..."
-            className="min-w-0 flex-1"
-          />
-          {/* Adding a channel lives here, in the list it adds to, rather than
-              in a page header above the workspace. */}
-          {(canCreate && onCreate || canJoin) && <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="outline" size="icon" aria-label="عملیات کانال‌ها" className="shrink-0" />}>
-              <MoreVerticalIcon />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {canCreate && onCreate && <DropdownMenuItem onClick={onCreate}><PlusIcon />ساخت کانال</DropdownMenuItem>}
-              {canJoin && <DropdownMenuItem onClick={onAdd}><PlusIcon />پیوستن به کانال</DropdownMenuItem>}
-            </DropdownMenuContent>
-          </DropdownMenu>}
-        </div>
-        <div data-slot="channel-filter-toolbar" dir="rtl" className="flex min-w-0 items-center gap-2">
-          {showAccountControl && (
-            <AccountMultiSelect
-              accounts={accounts}
-              selected={selectedAccounts}
-              onToggle={onToggleAccount ?? (() => undefined)}
-              onSelectAll={onSelectAllAccounts ?? (() => undefined)}
-              error={accountsError}
-            />
-          )}
-          <ChannelCategoryChips
-            categories={categories}
-            selected={selectedCategories}
-            onToggle={onToggleCategory}
-            className="min-w-0 flex-1"
+        <DataToolbar
+          search={{
+            name: "q",
+            value: search,
+            onChange: onSearchChange,
+            placeholder: "جستجو در کانال‌ها...",
+          }}
+          actions={
+            /* Adding a channel lives here, in the list it adds to, rather than
+               in a page header above the workspace. */
+            (canCreate && onCreate) || canJoin ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      aria-label="عملیات کانال‌ها"
+                      className="shrink-0"
+                    />
+                  }
+                >
+                  <MoreVerticalIcon />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {canCreate && onCreate && (
+                    <DropdownMenuItem onClick={onCreate}>
+                      <PlusIcon />
+                      ساخت کانال
+                    </DropdownMenuItem>
+                  )}
+                  {canJoin && (
+                    <DropdownMenuItem onClick={onAdd}>
+                      <LinkIcon />
+                      پیوستن به کانال
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null
+          }
+          className="gap-2"
+        />
+        <div data-slot="channel-filter-toolbar" dir="rtl" className="min-w-0">
+          <DataToolbar
+            filters={
+              <>
+                {showAccountControl && (
+                  <TelegramAccountSelector
+                    mode="multiple"
+                    accounts={accounts}
+                    selected={selectedAccounts}
+                    onToggle={onToggleAccount ?? (() => undefined)}
+                    onSelectAll={onSelectAllAccounts ?? (() => undefined)}
+                    error={accountsError}
+                  />
+                )}
+                <ChannelCategoryChips
+                  categories={categories}
+                  selected={selectedCategories}
+                  onToggle={onToggleCategory}
+                  className="min-w-0 flex-1"
+                />
+              </>
+            }
+            className="w-full"
           />
         </div>
       </div>
@@ -155,7 +188,7 @@ export function ChannelListPane({
       <ScrollArea className="min-h-0 flex-1">
         {channels.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
-            <p className="text-muted-foreground text-sm">
+            <p className="text-sm text-muted-foreground">
               {!hasChannels
                 ? "هنوز کانالی ثبت نشده است"
                 : filtersActive
@@ -190,6 +223,7 @@ export function ChannelListPane({
                 onEditCategories={onEditCategories}
                 onDelete={onDelete}
                 onInformation={onInformation}
+                onCopyHistory={onCopyHistory}
               />
             ))}
           </ul>
@@ -268,6 +302,7 @@ function ChannelListItem({
   onEditCategories,
   onDelete,
   onInformation,
+  onCopyHistory,
 }: {
   channel: Channel
   // account is the account this row is reached through, resolved from the
@@ -281,13 +316,22 @@ function ChannelListItem({
   onEditCategories: (channel: Channel) => void
   onDelete: (channel: Channel) => void
   onInformation?: (channel: Channel) => void
+  onCopyHistory?: (channel: Channel) => void
 }) {
   // Choosing a channel carries the search and the category chips with it, so
   // opening one does not throw away the filter the reader set up to find it.
   const [searchParams] = useSearchParams()
+  const canRequestHistoryCopy = Boolean(
+    onCopyHistory &&
+    channel.account_id?.trim() &&
+    channel.client_key.trim() &&
+    Number.isSafeInteger(channel.channel_id) &&
+    channel.channel_id > 0
+  )
   return (
     <li
       data-slot="channel-list-item"
+      data-copy-history-available={canRequestHistoryCopy ? "" : undefined}
       data-selected={selected ? "" : undefined}
       className={cn(
         "relative rounded-lg transition-colors",
@@ -297,7 +341,7 @@ function ChannelListItem({
       {selected && (
         <span
           aria-hidden="true"
-          className="bg-primary absolute inset-y-1.5 start-0 w-1 rounded-full"
+          className="absolute inset-y-1.5 start-0 w-1 rounded-full bg-primary"
         />
       )}
       <Link
@@ -311,7 +355,7 @@ function ChannelListItem({
         <span className="sr-only">مشاهدهٔ پیام‌های {channel.title}</span>
       </Link>
 
-      <div className="pointer-events-none flex items-center gap-3 px-2.5 py-2">
+      <div className="pointer-events-none flex items-start gap-3 px-2.5 py-2">
         <ChannelAvatar
           id={channel.id}
           title={channel.title}
@@ -319,29 +363,38 @@ function ChannelListItem({
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-sm font-medium">{channel.title}</span>
-          <span className="text-muted-foreground truncate text-xs">
+
+          <span className="truncate text-xs text-muted-foreground">
             {channel.username ? `@${channel.username}` : channel.client_key}
           </span>
-          {/* The account is named whenever one account could be mistaken for
+          <div className="flex flex-wrap gap-1 mt-2">
+            {/* The account is named whenever one account could be mistaken for
               another, so two rows of the same remote channel never look like
               one entry twice. */}
-          {showAccountOrigin && (
-            <AccountOriginLabel
-              account={account}
-              className="text-muted-foreground/90 mt-0.5 truncate text-[0.7rem]"
-            />
-          )}
-          {categories.length > 0 && (
-            <span className="text-muted-foreground/80 mt-0.5 truncate text-[0.7rem]">
-              {categories
+            {showAccountOrigin && (
+              <AccountOriginLabel
+                account={account}
+              />
+            )}
+            {categories.length > 0 && (
+              categories
                 .map(
                   (id) =>
                     categoryNames.find((category) => category.id === id)?.name
                 )
                 .filter(Boolean)
-                .join("، ")}
-            </span>
-          )}
+                .map((item) => {
+                  return (
+                    <Badge
+                      variant="secondary"
+                      className="text-[10px] font-normal"
+                    >
+                      {item}
+                    </Badge>
+                  )
+                })
+            )}
+          </div>
         </div>
 
         <div className="pointer-events-auto relative z-10 shrink-0">
@@ -358,7 +411,18 @@ function ChannelListItem({
               <MoreHorizontalIcon />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {onInformation && <DropdownMenuItem onClick={() => onInformation(channel)}><InfoIcon />اطلاعات کانال</DropdownMenuItem>}
+              {onInformation && (
+                <DropdownMenuItem onClick={() => onInformation(channel)}>
+                  <InfoIcon />
+                  اطلاعات کانال
+                </DropdownMenuItem>
+              )}
+              {canRequestHistoryCopy && (
+                <DropdownMenuItem onClick={() => onCopyHistory?.(channel)}>
+                  <CopyIcon />
+                  کپی تاریخچه
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={() => onEditCategories(channel)}>
                 <TagsIcon />
                 ویرایش دسته‌بندی

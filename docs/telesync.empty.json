@@ -1,0 +1,14 @@
+{
+  "api": {
+    "listen_addr": "0.0.0.0:8080",
+    "allow_localhost_port": true
+  },
+  "runtime": {
+    "run_dir": "/data/run",
+    "session_dir": "/data/sessions",
+    "data_dir": "/data/db",
+    "cache_dir": "/data/cache/avatars",
+    "peer_dir": "/data/peers"
+  },
+  "clients": []
+}

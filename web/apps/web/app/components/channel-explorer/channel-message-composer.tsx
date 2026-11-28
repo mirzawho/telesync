@@ -12,7 +12,8 @@ import {
   XIcon,
 } from "lucide-react"
 
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@workspace/ui/components/sheet"
+import { Sheet, SheetContent } from "@workspace/ui/components/sheet"
+import { isConnectionFailureMessage } from "@/lib/api"
 import type { ChannelMessage, MessageMedia } from "@/lib/types"
 
 export type ChannelMessageMediaKind = "photo" | "video" | "audio" | "voice" | "document"
@@ -79,6 +80,44 @@ const choices: { kind: ChannelMessageMediaKind; label: string; Icon: typeof Imag
   { kind: "voice", label: "پیام صوتی", Icon: MicIcon },
   { kind: "document", label: "فایل", Icon: FileIcon },
 ]
+
+export function ChannelMessageAttachmentSheet({
+  open,
+  onOpenChange,
+  onPick,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onPick: (kind: ChannelMessageMediaKind) => void
+}) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="bottom"
+        dir="rtl"
+        aria-label="انتخاب پیوست"
+        aria-describedby={undefined}
+        className="gap-2 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-1"
+      >
+        <div className="mx-auto grid w-full grid-cols-5 gap-3 pb-2 pt-10">
+          {choices.map(({ kind, label, Icon }) => (
+            <button
+              key={kind}
+              type="button"
+              onClick={() => onPick(kind)}
+              className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl bg-muted/60 text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="flex size-12 items-center justify-center text-foreground">
+                <Icon className="size-5" aria-hidden="true" />
+              </span>
+              <span className="text-xs md:text-base">{label}</span>
+            </button>
+          ))}
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+}
 
 export function ChannelMessageComposer({
   writable,
@@ -352,20 +391,17 @@ export function ChannelMessageComposer({
         </div>
       </div>
 
-      {(validation || error) && <p role="alert" className="px-2 pt-2 text-sm text-destructive">{validation || error}</p>}
+      {(validation || (error && !isConnectionFailureMessage(error))) && (
+        <p role="alert" className="px-2 pt-2 text-sm text-destructive">
+          {validation || error}
+        </p>
+      )}
 
-      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-        <SheetContent side="bottom" dir="rtl" aria-describedby={undefined} className="gap-2 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-1">
-          <div className="mx-auto grid w-full grid-cols-5 gap-3 pb-2 pt-10">
-            {choices.map(({ kind, label, Icon }) => (
-              <button key={kind} type="button" onClick={() => pick(kind)} className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl bg-muted/60 text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                <span className="flex size-12 items-center justify-center text-foreground"><Icon className="size-5" aria-hidden="true" /></span>
-                <span className="text-xs md:text-base">{label}</span>
-              </button>
-            ))}
-          </div>
-        </SheetContent>
-      </Sheet>
+      <ChannelMessageAttachmentSheet
+        open={sheetOpen}
+        onOpenChange={setSheetOpen}
+        onPick={pick}
+      />
     </form>
   )
 }

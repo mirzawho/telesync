@@ -6,15 +6,16 @@ services:
         # The git tag without its v, e.g. 1.4.2: the panel shows it. Empty is
         # no version, as on a local `make build` without a tag.
         VERSION: ${VERSION:-}
+        BUILD_GOGC: ${BUILD_GOGC:-30}
+        BUILD_GOMAXPROCS: ${BUILD_GOMAXPROCS:-2}
+        BUILD_PARALLELISM: ${BUILD_PARALLELISM:-1}
     image: telesync:local
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       TELESYNC_CONFIG: /etc/telesync/telesync.json
     volumes:
-      # The configuration file references secrets by variable name; it holds
-      # none itself, so mounting it read-only is safe.
-      - ./telesync.json:/etc/telesync/telesync.json:ro
       # Sessions and worker sockets must outlive containers.
       - sessdata:/data
       # The backend RSA public key, read-only, never baked into the image.
@@ -24,10 +25,10 @@ services:
     stdin_open: true
     tty: true
     restart: unless-stopped
-    # The API binds loopback by default; expose it explicitly if you set a
-    # bearer token and change api.listen_addr to 0.0.0.0.
-    # ports:
-    #   - "127.0.0.1:8080:8080"
+    # Only the empty-client bootstrap uses an unauthenticated container-wide
+    # listener. Publish it on host loopback only.
+    ports:
+      - "127.0.0.1:8080:8080"
 
 volumes:
   sessdata:

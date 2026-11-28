@@ -1,5 +1,6 @@
 import * as React from "react"
 
+import { apiURL } from "@/lib/api"
 import { getToken } from "@/lib/session"
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -16,12 +17,9 @@ function loadAvatar(id: number): Promise<string | null> {
   if (cached) return cached
   const token = getToken()
   if (!token || !Number.isInteger(id) || id <= 0) return Promise.resolve(null)
-  const request = fetch(
-    `${import.meta.env.BASE_URL}api/v1/local/channels/${id}/avatar`,
-    {
-      headers: { Authorization: `Bearer ${token}`, Accept: "image/*" },
-    }
-  )
+  const request = fetch(apiURL(`/local/channels/${id}/avatar`), {
+    headers: { Authorization: `Bearer ${token}`, Accept: "image/*" },
+  })
     .then(async (response) => {
       if (!response.ok) return null
       return URL.createObjectURL(await response.blob())

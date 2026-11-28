@@ -78,6 +78,35 @@ func validOfficial(t *testing.T) (string, map[string]string) {
 	return path, map[string]string{"OFFICIAL_PHONE": "+15551230000"}
 }
 
+func TestClientDisplayNameIsOptionalAndConfigurable(t *testing.T) {
+	path, lookup := validOfficial(t)
+	cfg, err := appconfig.Load(path, env(lookup))
+	if err != nil {
+		t.Fatalf("legacy config without a name must remain valid: %v", err)
+	}
+
+	if got := cfg.Clients[0].Name; got != "official" {
+		t.Fatalf("legacy client name = %q, want key fallback %q", got, "official")
+	}
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := strings.Replace(string(body), `"key": "official",`, `"key": "official", "name": "تلگرام رسمی",`, 1)
+	if err := os.WriteFile(path, []byte(named), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = appconfig.Load(path, env(lookup))
+	if err != nil {
+		t.Fatalf("configured display name should be accepted: %v", err)
+	}
+
+	if got := cfg.Clients[0].Name; got != "تلگرام رسمی" {
+		t.Fatalf("configured display name = %q, want %q", got, "تلگرام رسمی")
+	}
+}
+
 func customJSON(t *testing.T, dir string) string {
 	key := writeKey(t, dir)
 	return fmt.Sprintf(`{
@@ -120,6 +149,20 @@ func TestLoadValidOfficial(t *testing.T) {
 	if cfg.Runtime.RestartInitialDelay != 500*time.Millisecond || cfg.Runtime.RestartMaxDelay != 5*time.Second {
 		t.Errorf("restart delays = %s/%s", cfg.Runtime.RestartInitialDelay, cfg.Runtime.RestartMaxDelay)
 	}
+	if cfg.Runtime.HardwareSampleInterval != appconfig.DefaultHardwareSampleInterval ||
+		cfg.Runtime.HardwareRetention != appconfig.DefaultHardwareRetention {
+		t.Errorf("hardware defaults = %s/%s, want %s/%s",
+			cfg.Runtime.HardwareSampleInterval, cfg.Runtime.HardwareRetention,
+			appconfig.DefaultHardwareSampleInterval, appconfig.DefaultHardwareRetention)
+	}
+	if cfg.Runtime.WordPressSampleInterval != appconfig.DefaultWordPressSampleInterval ||
+		cfg.Runtime.WordPressAuthInterval != appconfig.DefaultWordPressAuthInterval ||
+		cfg.Runtime.WordPressRetention != appconfig.DefaultWordPressRetention ||
+		cfg.Runtime.WordPressConcurrency != appconfig.DefaultWordPressConcurrency {
+		t.Errorf("WordPress defaults = %s/%s/%s/%d",
+			cfg.Runtime.WordPressSampleInterval, cfg.Runtime.WordPressAuthInterval,
+			cfg.Runtime.WordPressRetention, cfg.Runtime.WordPressConcurrency)
+	}
 	if len(cfg.Clients) != 1 {
 		t.Fatalf("clients = %d", len(cfg.Clients))
 	}
@@ -150,6 +193,74 @@ func TestLoadValidOfficial(t *testing.T) {
 	}
 	if _, ok := cfg.Find("nope"); ok {
 		t.Error("Find should reject unknown keys")
+	}
+}
+
+func TestLoadWordPressMonitoringSettings(t *testing.T) {
+	path, lookup := validOfficial(t)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configured := strings.Replace(string(body), `"session_dir": "`,
+		`"wordpress_sample_interval": "45s", "wordpress_auth_interval": "7m", "wordpress_retention": "168h", "wordpress_concurrency": 7, "session_dir": "`, 1)
+	if err := os.WriteFile(path, []byte(configured), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := appconfig.Load(path, env(lookup))
+	if err != nil {
+		t.Fatalf("Load WordPress monitoring settings: %v", err)
+	}
+	if cfg.Runtime.WordPressSampleInterval != 45*time.Second ||
+		cfg.Runtime.WordPressAuthInterval != 7*time.Minute ||
+		cfg.Runtime.WordPressRetention != 168*time.Hour ||
+		cfg.Runtime.WordPressConcurrency != 7 {
+		t.Fatalf("WordPress monitoring settings = %s/%s/%s/%d",
+			cfg.Runtime.WordPressSampleInterval, cfg.Runtime.WordPressAuthInterval,
+			cfg.Runtime.WordPressRetention, cfg.Runtime.WordPressConcurrency)
+	}
+}
+
+func TestLoadHardwareSamplingAndRetentionSettings(t *testing.T) {
+	path, lookup := validOfficial(t)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configured := strings.Replace(string(body),
+		`"session_dir": "`, `"hardware_sample_interval": "15s", "hardware_retention": "168h", "session_dir": "`, 1)
+	if err := os.WriteFile(path, []byte(configured), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := appconfig.Load(path, env(lookup))
+	if err != nil {
+		t.Fatalf("Load configured hardware sampling: %v", err)
+	}
+	if cfg.Runtime.HardwareSampleInterval != 15*time.Second ||
+		cfg.Runtime.HardwareRetention != 168*time.Hour {
+		t.Fatalf("hardware settings = %s/%s, want 15s/168h",
+			cfg.Runtime.HardwareSampleInterval, cfg.Runtime.HardwareRetention)
+	}
+}
+
+func TestLoadRejectsNonPositiveHardwareSamplingSettings(t *testing.T) {
+	for _, field := range []string{"hardware_sample_interval", "hardware_retention"} {
+		t.Run(field, func(t *testing.T) {
+			path, lookup := validOfficial(t)
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			configured := strings.Replace(string(body),
+				`"session_dir": "`, fmt.Sprintf(`"%s": "0s", "session_dir": "`, field), 1)
+			if err := os.WriteFile(path, []byte(configured), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := appconfig.Load(path, env(lookup)); err == nil ||
+				!strings.Contains(err.Error(), field) {
+				t.Fatalf("Load invalid %s error = %v", field, err)
+			}
+		})
 	}
 }
 
@@ -261,11 +372,6 @@ func TestRejectMissingRequiredFields(t *testing.T) {
 			body: `{"clients":[{"key":"a","type":"custom","app_id":1,"app_hash_env":"OFFICIAL_HASH","server":{"host":"h","port":1,"dc_id":2}}]}`,
 			want: "rsa_public_key_path",
 		},
-		{
-			name: "empty clients",
-			body: `{"clients":[]}`,
-			want: "at least one client",
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -279,6 +385,25 @@ func TestRejectMissingRequiredFields(t *testing.T) {
 				t.Fatalf("error %q does not mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadAcceptsEmptyClientsForContainerBootstrap(t *testing.T) {
+	dir := t.TempDir()
+	path := writeConfig(t, dir, `{"api":{"listen_addr":"0.0.0.0:8080","allow_localhost_port":true},"clients":[]}`)
+
+	cfg, err := appconfig.Load(path, env(nil))
+	if err != nil {
+		t.Fatalf("Load empty bootstrap config: %v", err)
+	}
+	if len(cfg.Clients) != 0 {
+		t.Fatalf("clients = %d, want none", len(cfg.Clients))
+	}
+	if cfg.API.ListenAddr != "0.0.0.0:8080" {
+		t.Errorf("listen address = %q, want container listener", cfg.API.ListenAddr)
+	}
+	if !cfg.API.AllowLocalhostPort {
+		t.Error("allow_localhost_port = false, want true for the container bootstrap")
 	}
 }
 
@@ -514,6 +639,49 @@ func TestRemoteBindRequiresAuthentication(t *testing.T) {
 		t.Fatal("a configured jwt.secret_env with no value must be an error")
 	}
 	_ = base
+}
+
+func TestEmptyClientRemoteBindRequiresExplicitLocalhostPortOptIn(t *testing.T) {
+	path := writeConfig(t, t.TempDir(), `{"api":{"listen_addr":"0.0.0.0:8080"},"clients":[]}`)
+	if _, err := appconfig.Load(path, env(nil)); err == nil ||
+		!strings.Contains(err.Error(), "api.listen_addr") {
+		t.Fatalf("err = %v, want unauthenticated remote bind refused without explicit opt-in", err)
+	}
+}
+
+func TestListenAddressEnvironmentOverride(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef"
+	body := fmt.Sprintf(`{"api":{"listen_addr":"127.0.0.1:8080","jwt":{"secret":%q}},"clients":[{"key":"a","type":"official","app_id":1,"app_hash_env":"OFFICIAL_HASH"}]}`, secret)
+	path := writeConfig(t, t.TempDir(), body)
+	cfg, err := appconfig.Load(path, env(map[string]string{
+		"TELESYNC_API_LISTEN_ADDR": "0.0.0.0:8080",
+		"TELESYNC_RUNTIME_RUN_DIR": "/var/run/telesync",
+	}))
+	if err != nil {
+		t.Fatalf("Load with listener override: %v", err)
+	}
+	if cfg.API.ListenAddr != "0.0.0.0:8080" || cfg.API.ListenHost != "0.0.0.0" {
+		t.Fatalf("listener = %q (host %q), want 0.0.0.0:8080", cfg.API.ListenAddr, cfg.API.ListenHost)
+	}
+	if cfg.Runtime.RunDir != "/var/run/telesync" {
+		t.Fatalf("runtime.run_dir = %q, want environment override", cfg.Runtime.RunDir)
+	}
+
+	path = writeConfig(t, t.TempDir(), `{"clients":[{"key":"a","type":"official","app_id":1,"app_hash_env":"OFFICIAL_HASH"}]}`)
+	if _, err := appconfig.Load(path, env(map[string]string{
+		"TELESYNC_API_LISTEN_ADDR": "0.0.0.0:8080",
+	})); err == nil || !strings.Contains(err.Error(), "api.listen_addr") {
+		t.Fatalf("err = %v, want non-loopback override to require JWT", err)
+	}
+}
+
+func TestLocalhostPortOptInDoesNotAllowConfiguredClientsWithoutJWT(t *testing.T) {
+	body := `{"api":{"listen_addr":"0.0.0.0:8080","allow_localhost_port":true},"clients":[{"key":"a","type":"official","app_id":1,"app_hash_env":"OFFICIAL_HASH"}]}`
+	path := writeConfig(t, t.TempDir(), body)
+	if _, err := appconfig.Load(path, env(map[string]string{"OFFICIAL_HASH": "hash"})); err == nil ||
+		!strings.Contains(err.Error(), "api.listen_addr") {
+		t.Fatalf("err = %v, want configured clients to require JWT", err)
+	}
 }
 
 func TestJWTSecretMustBeLongAndComeFromOnePlace(t *testing.T) {

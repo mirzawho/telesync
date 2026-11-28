@@ -123,6 +123,29 @@ func TestFilingNeedsTheChannelAndTheCategory(t *testing.T) {
 	}
 }
 
+func TestUserCanUseAnotherOwnersCategoryOnTheirOwnChannel(t *testing.T) {
+	env := newAccountEnv(t, registry{"official": readyWorker()})
+	viewGlobals := []channelstore.GlobalPermission{
+		channelstore.PermissionCategoriesView,
+		channelstore.PermissionChannelsView,
+	}
+	categoryOwner := env.account(t, "shared-category-owner", viewGlobals...)
+	channelOwner := env.account(t, "shared-category-user", viewGlobals...)
+	accountID := env.sessionAccount(t, channelOwner, "official", channelstore.NetworkTelegram, readyWorker())
+	channel := env.ownedChannelRow(t, accountID, "official", 701)
+	category, err := env.store.CreateCategoryForOwner(t.Context(), categoryOwner.user.ID, "Shared category", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := channelCategoriesPath(channel)
+	body := `{"category_ids":[` + strconv.FormatInt(category.ID, 10) + `]}`
+	resp := env.send(t, channelOwner.token, http.MethodPut, path, body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(bodyOf(resp), `"name":"Shared category"`) {
+		t.Fatalf("file another owner's category = %d: %s", resp.StatusCode, bodyOf(resp))
+	}
+}
+
 func TestCategoryChannelsAreScopedToTheAuthenticatedOwner(t *testing.T) {
 	env := newAccountEnv(t, registry{"official": readyWorker()})
 	viewGlobals := []channelstore.GlobalPermission{

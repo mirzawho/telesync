@@ -48,7 +48,7 @@ func TestAutomationStatusRoute(t *testing.T) {
 func TestWebhookRoutesReachSQLite(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	// GET the collection: empty, in the documented list shape.
 	rec := e.call(t, defaultCaller, http.MethodGet, autoAPI+"/webhooks", "")
@@ -70,7 +70,7 @@ func TestWebhookRoutesReachSQLite(t *testing.T) {
 
 	// POST creates.
 	rec = e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks",
-		autoWebhookPOST("Receiver", source))
+		autoWebhookPOST(e.accountID, "Receiver", source))
 	autoCreated(t, rec)
 	var created autoWebhookBody
 	autoDecode(t, rec, &created)
@@ -168,10 +168,10 @@ func TestWebhookRoutesReachSQLite(t *testing.T) {
 func TestWebhookHistoryRoutesReachSQLite(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks",
-		autoWebhookPOST("History", source))
+		autoWebhookPOST(e.accountID, "History", source))
 	autoCreated(t, rec)
 	var created autoWebhookBody
 	autoDecode(t, rec, &created)
@@ -252,9 +252,9 @@ func TestWebhookHistoryRoutesReachSQLite(t *testing.T) {
 
 	// A delivery under the wrong webhook is not readable.
 	other := e.channelWithID(t, 2002)
-	e.grantChannelView(t, e.defaults, source, other)
+	e.grantChannelView(t, e.owner, source, other)
 	rec = e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks",
-		autoWebhookPOST("Other", other))
+		autoWebhookPOST(e.accountID, "Other", other))
 	autoCreated(t, rec)
 	var second autoWebhookBody
 	autoDecode(t, rec, &second)
@@ -269,9 +269,9 @@ func TestWebhookHistoryRoutesReachSQLite(t *testing.T) {
 func TestRetryRefusesADeliveryThatCannotBeRetried(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
-	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST("Done", source))
+	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST(e.accountID, "Done", source))
 	autoCreated(t, rec)
 	var created autoWebhookBody
 	autoDecode(t, rec, &created)
@@ -303,6 +303,7 @@ func TestWorkflowRoutesReachSQLite(t *testing.T) {
 	// POST creates.
 	rec = e.call(t, ownerToken, http.MethodPost, autoAPI+"/workflows", autoJSON(t, map[string]any{
 		"managed_channel_id": source,
+		"name":               "Route workflow",
 		"enabled":            false,
 		"destinations":       []any{},
 	}))
@@ -400,7 +401,7 @@ func TestWorkflowRoutesReachSQLite(t *testing.T) {
 func TestWorkflowRunRouteReadsTheStoredRun(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/workflows", autoJSON(t, map[string]any{
 		"managed_channel_id": source,
@@ -453,7 +454,7 @@ func TestWorkflowRunRouteReadsTheStoredRun(t *testing.T) {
 
 	// A run of another workflow is not readable through this one.
 	other := e.channelWithID(t, 1002)
-	e.grantChannelView(t, e.defaults, source, other)
+	e.grantChannelView(t, e.owner, source, other)
 	rec = e.call(t, defaultCaller, http.MethodPost, autoAPI+"/workflows", autoJSON(t, map[string]any{
 		"managed_channel_id": other, "enabled": false, "destinations": []any{},
 	}))
@@ -472,11 +473,12 @@ func TestWorkflowRunRouteReadsTheStoredRun(t *testing.T) {
 func TestWebhookConfigurationSurvivesANewRequest(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 	path := autoAPI + "/webhooks"
 
 	// Create → Save.
 	rec := e.call(t, defaultCaller, http.MethodPost, path, autoJSON(t, map[string]any{
+		"account_id":         e.accountID,
 		"name":               "Round trip",
 		"description":        "first",
 		"enabled":            true,
@@ -629,7 +631,7 @@ func TestWorkflowEnablementSurvivesANewRequest(t *testing.T) {
 func TestAutomationRefusesAnUnsupportedMethod(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	for _, tc := range []struct {
 		method, path, allow string
@@ -687,8 +689,8 @@ func TestAutomationListValidation(t *testing.T) {
 	// A history list is only reached under a webhook that exists, and then it
 	// takes status and nothing else.
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
-	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST("Query", source))
+	e.grantChannelView(t, e.owner, source)
+	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST(e.accountID, "Query", source))
 	autoCreated(t, rec)
 	var created autoWebhookBody
 	autoDecode(t, rec, &created)

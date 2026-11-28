@@ -6,9 +6,16 @@ import {
   ScrollRestoration,
   isRouteErrorResponse,
 } from "react-router"
+import * as React from "react"
 
 import type { Route } from "./+types/root"
-import { ToastProvider } from "@workspace/ui/components/toast"
+import {
+  ToastProvider,
+  useToast,
+} from "@workspace/ui/components/toast"
+import { setApiConnectionFailureHandler } from "@/lib/api"
+import { AppStateProvider } from "@/lib/app-state"
+import { appResourceStore } from "@/lib/app-resources"
 import "@workspace/ui/globals.css"
 
 export const links: Route.LinksFunction = () => [
@@ -57,9 +64,30 @@ export function HydrateFallback() {
 export default function App() {
   return (
     <ToastProvider>
-      <Outlet />
+      <AppStateProvider store={appResourceStore}>
+        <ApiConnectionToastBridge />
+        <Outlet />
+      </AppStateProvider>
     </ToastProvider>
   )
+}
+
+function ApiConnectionToastBridge() {
+  const { toast } = useToast()
+
+  React.useEffect(() => {
+    const notify = (message: string) => {
+      toast({
+        title: "ارتباط با سرور",
+        description: message,
+        variant: "error",
+      })
+    }
+    setApiConnectionFailureHandler(notify)
+    return () => setApiConnectionFailureHandler(undefined)
+  }, [toast])
+
+  return null
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {

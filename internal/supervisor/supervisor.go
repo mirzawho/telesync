@@ -544,8 +544,13 @@ func (s *Supervisor) watchRunning(ctx context.Context, handle *procHandle, socke
 				return handle.waitErr(), false, wasStable, nil
 			}
 			failures++
-			s.opts.Logf("supervisor: pid %d: probe %d/%d failed: %v",
-				handle.proc.Pid(), failures, s.opts.LivenessFailures, err)
+			if target.AccountID != "" {
+				s.opts.Logf("supervisor: account=%s pid=%d: probe %d/%d failed: %v",
+					target.AccountID, handle.proc.Pid(), failures, s.opts.LivenessFailures, err)
+			} else {
+				s.opts.Logf("supervisor: pid %d: probe %d/%d failed: %v",
+					handle.proc.Pid(), failures, s.opts.LivenessFailures, err)
+			}
 			if failures >= s.opts.LivenessFailures {
 				return nil, true, wasStable, nil
 			}

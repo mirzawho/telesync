@@ -42,8 +42,9 @@ const overflowPanel = (markup: string) =>
 // The disclosure carries more than one destination now, so a test names the
 // link it means instead of taking whichever comes first.
 const panelLinkTo = (markup: string, href: string) =>
-  overflowPanel(markup).match(new RegExp(`<a\\b[^>]*href="${href}"[^>]*>`))?.[0] ??
-  ""
+  overflowPanel(markup).match(
+    new RegExp(`<a\\b[^>]*href="${href}"[^>]*>`)
+  )?.[0] ?? ""
 const triggerTag = (markup: string) =>
   markup.match(/<button[^>]*data-testid="bottom-nav-more"[^>]*>/)?.[0] ?? ""
 
@@ -52,6 +53,7 @@ const ALL = {
   categories: true,
   users: true,
   servers: true,
+  stats: true,
   automation: true,
 }
 const RESTRICTED = {
@@ -60,6 +62,7 @@ const RESTRICTED = {
   users: false,
   servers: false,
   automation: false,
+  stats: false,
 }
 
 // --- what the bar carries ---------------------------------------------------
@@ -67,17 +70,11 @@ const RESTRICTED = {
 test("full access: five destinations in the bar, the rest behind the overflow", () => {
   assert.deepEqual(
     primaryNavItems(ALL).map((item) => item.to),
-    [
-      "/dashboard",
-      "/categories",
-      "/channels",
-      "/wordpress",
-      "/administrators",
-    ]
+    ["/dashboard", "/categories", "/channels", "/wordpress", "/administrators"]
   )
   assert.deepEqual(
     overflowNavItems(ALL).map((item) => item.to),
-    ["/accounts", "/automation"]
+    ["/accounts", "/automation", "/stats"]
   )
   const markup = routed(<BottomNav access={ALL} />)
   assert.equal(barAnchors(markup).length, 5, "the bar is the five destinations")
@@ -87,7 +84,7 @@ test("full access: five destinations in the bar, the rest behind the overflow", 
   )
 })
 
-test("restricted access: only authorized destinations in the bar", () => {
+test("restricted access keeps authorized destinations and caller-scoped stats", () => {
   assert.deepEqual(
     primaryNavItems(RESTRICTED).map((item) => item.to),
     ["/dashboard", "/categories", "/wordpress"]
@@ -96,7 +93,7 @@ test("restricted access: only authorized destinations in the bar", () => {
   // restricted summary; automation does not.
   assert.deepEqual(
     overflowNavItems(RESTRICTED).map((item) => item.to),
-    ["/accounts"]
+    ["/accounts", "/stats"]
   )
   const markup = routed(<BottomNav access={RESTRICTED} />)
   assert.deepEqual(
@@ -159,12 +156,9 @@ test("the nav bar is floating, rounded, below lg and clears the safe area", () =
   assert.ok(!cls.has("md:hidden"), "the bar is governed by lg, not md")
 })
 
-// Five 44px destinations and the one compact disclosure are what the pill has
-// to hold. The bar is `inset-x-4`, so its width is the viewport minus 32px,
-// capped at 420px; `p-2` takes 16px of that and `gap-1` takes 4px per gap. This
-// pins the arithmetic to the tokens that produce it, and to the narrow-screen
-// guard that keeps it true on a 320px viewport.
-test("five icons and the compact overflow fit the pill: 2×8 + 5×44 + 36 + 5×4 = 292px", () => {
+// Six 44px touch targets fit the pill. At 320px, the inset adjustment gives it
+// 304px of width; padding and gaps leave 300px for the controls and spacing.
+test("six 44px controls fit the pill with the narrow-screen inset adjustment", () => {
   const markup = routed(<BottomNav access={ALL} />)
   const cls = classOf(navTag(markup))
   const px = (token: string) => {
@@ -182,17 +176,12 @@ test("five icons and the compact overflow fit the pill: 2×8 + 5×44 + 36 + 5×4
     assert.match(anchor, /size-11/)
     assert.match(anchor, /shrink-0/, "a touch target never shrinks")
   }
-  // The disclosure is the one target that is deliberately not 44px: it opens a
-  // menu instead of navigating, and the row that does navigate is 44px.
   const trigger = triggerTag(markup)
-  assert.match(trigger, /size-9/)
-  assert.ok(!/size-11/.test(trigger))
+  assert.match(trigger, /size-11/, "overflow trigger is at least 44px")
 
   const target = 44
-  const overflowTarget = 36
-  const needed =
-    2 * padding! + 5 * target + overflowTarget + 5 * gap!
-  assert.equal(needed, 292, "the pill's own width requirement")
+  const needed = 2 * padding! + 6 * target + 5 * gap!
+  assert.equal(needed, 300, "the pill's own width requirement")
   assert.ok(cls.has("max-[339px]:inset-x-2"), "320px viewports keep the fit")
   const narrowPillWidth = 320 - 2 * 8
   assert.ok(
@@ -209,9 +198,9 @@ test("the bar's items are icon-only links, in DOM order, with aria-label and tit
   // is current in this router state.
   assert.equal(markup.match(/aria-current="page"/g)?.length, 1)
   const anchorText = [
-    ...markup.split('id="bottom-nav-overflow"')[0].matchAll(
-      /<a [^>]*>([\s\S]*?)<\/a>/g
-    ),
+    ...markup
+      .split('id="bottom-nav-overflow"')[0]
+      .matchAll(/<a [^>]*>([\s\S]*?)<\/a>/g),
   ].map((m) => m[1].replace(/<svg[\s\S]*?<\/svg>/g, "").trim())
   assert.deepEqual(
     anchorText,
@@ -402,6 +391,7 @@ test("the sidebar shows اتوماسیون to an administrator who has the right
     "مدیرها",
     "حساب‌های من",
     "اتوماسیون",
+    "آمار",
   ])
   assert.match(linkTo(markup, "/automation"), /href="\/automation"/)
 })
@@ -417,6 +407,7 @@ test("a restricted account keeps the rest of the sidebar and loses only اتوم
     "دسته‌بندی‌ها",
     "سایت‌های وردپرسی",
     "حساب‌های من",
+    "آمار",
   ])
   for (const href of ["/dashboard", "/categories", "/wordpress", "/accounts"]) {
     assert.ok(markup.includes(`href="${href}"`), `${href} is untouched`)
@@ -432,6 +423,28 @@ test("a summary that omits the automation flag grants no automation entry", () =
     markup.includes("مدیرها"),
     "a missing flag hides its own entry and nothing else"
   )
+})
+
+test("missing access hides gated destinations but keeps ungated stats", () => {
+  const markup = routed(<BottomNav access={undefined} />)
+  assert.deepEqual(
+    barAnchors(markup).map((tag) => tag.match(/href="([^"]*)"/)![1]),
+    ["/dashboard", "/wordpress"]
+  )
+  assert.deepEqual(
+    [...overflowPanel(markup).matchAll(/<a\b[^>]*href="([^"]*)"/g)].map(
+      (match) => match[1]
+    ),
+    ["/accounts", "/stats"]
+  )
+  for (const gated of [
+    "/categories",
+    "/channels",
+    "/administrators",
+    "/automation",
+  ]) {
+    assert.ok(!markup.includes(`href="${gated}"`), `${gated} stays hidden`)
+  }
 })
 
 test("the sidebar marks the automation entry current at nested automation screens", () => {
@@ -464,9 +477,42 @@ test("the sidebar marks the automation entry current at nested automation screen
   )
 })
 
-// Source-level checks: the shell's layout is what removes the drawer and the
-// mobile header, and SSR cannot render the layout without a router session.
-test("source: layout renders no SidebarTrigger, a desktop-only header and the bottom nav", () => {
+test("the desktop sidebar renders ordered, non-empty groups from the nav model", () => {
+  const markup = sidebar(ALL)
+  const groups = [...markup.matchAll(/data-nav-group="([^"]+)"/g)].map(
+    (match) => match[1]
+  )
+  assert.deepEqual(groups, ["content", "access", "operations"])
+  assert.deepEqual(
+    [...markup.matchAll(/data-nav-group-order="(\d+)"/g)].map((match) =>
+      Number(match[1])
+    ),
+    [10, 20, 30]
+  )
+  for (const label of ["مدیریت محتوا", "حساب و دسترسی", "عملیات"]) {
+    assert.ok(markup.includes(label), `${label} names its desktop group`)
+  }
+
+  const restrictedMarkup = sidebar({
+    channels: false,
+    categories: false,
+    users: false,
+    automation: false,
+    servers: false,
+    stats: false,
+  })
+  assert.deepEqual(
+    [...restrictedMarkup.matchAll(/data-nav-group="([^"]+)"/g)].map(
+      (match) => match[1]
+    ),
+    ["content", "access", "operations"],
+    "groups with no visible destinations are omitted"
+  )
+})
+
+// Source-level checks: the shell removes the drawer and global header, and SSR
+// cannot render the layout without a router session.
+test("source: layout renders no global top header and keeps both navigations", () => {
   const layoutPath = resolve(appDir, "routes/_panel/layout.tsx")
   const source = readFileSync(layoutPath, "utf8")
   assert.ok(!/<SidebarTrigger/.test(source), "no SidebarTrigger rendered")
@@ -474,8 +520,11 @@ test("source: layout renders no SidebarTrigger, a desktop-only header and the bo
     !/useSidebar/.test(source),
     "layout no longer reads the mobile drawer state"
   )
-  assert.match(source, /<header[^>]*className="[^"]*hidden[^"]*lg:flex[^"]*"/)
-  assert.match(source, /<BottomNav access=\{me\.access\} hidden=\{bottomNavHidden\} \/>/)
+  assert.ok(!/<header\b/.test(source), "no global top header is rendered")
+  assert.match(
+    source,
+    /<BottomNav access=\{me\.access\} hidden=\{bottomNavHidden\} \/>/
+  )
   assert.match(source, /hideBottomNav/)
   assert.match(
     source,
@@ -487,7 +536,7 @@ test("source: layout renders no SidebarTrigger, a desktop-only header and the bo
   // The desktop sidebar must show the same filtered destinations the phone's
   // bar shows. Walking the raw `navItems` here is what used to leave every
   // destination visible to every caller.
-  assert.match(source, /\{visibleNavItems\(access\)\.map\(/)
+  assert.match(source, /\{visibleNavGroups\(access\)\.map\(/)
   assert.ok(
     !/\{navItems\.map\(/.test(source),
     "the sidebar never walks the unfiltered list"

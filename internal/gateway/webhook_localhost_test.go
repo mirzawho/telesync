@@ -20,10 +20,11 @@ func allowLocalhostEnv(t *testing.T) *autoEnv {
 func TestAWebhookMayAskForLocalhostWhenTheDeploymentAllowsIt(t *testing.T) {
 	e := allowLocalhostEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 	path := autoAPI + "/webhooks"
 
 	rec := e.call(t, defaultCaller, http.MethodPost, path, autoJSON(t, map[string]any{
+		"account_id":         e.accountID,
 		"name":               "Local Development Hook",
 		"enabled":            true,
 		"url":                "http://localhost:3000/webhook",
@@ -81,9 +82,10 @@ func TestAWebhookMayAskForLocalhostWhenTheDeploymentAllowsIt(t *testing.T) {
 func TestLocalhostIsOffForAWebhookThatNeverAsked(t *testing.T) {
 	e := allowLocalhostEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoJSON(t, map[string]any{
+		"account_id":         e.accountID,
 		"name":               "An ordinary one",
 		"enabled":            true,
 		"url":                autoWebhookURL,
@@ -106,9 +108,10 @@ func TestTheDeploymentCanRefuseTheLocalhostException(t *testing.T) {
 	// that posts allow_localhost=true is refused rather than quietly ignored.
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoJSON(t, map[string]any{
+		"account_id":         e.accountID,
 		"name":               "Should not be",
 		"enabled":            true,
 		"url":                "http://localhost:3000/webhook",

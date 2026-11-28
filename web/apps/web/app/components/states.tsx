@@ -8,37 +8,70 @@ import type * as React from "react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Card, CardContent } from "@workspace/ui/components/card"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyMedia,
+} from "@workspace/ui/components/empty"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { cn } from "@workspace/ui/lib/utils"
+import { isConnectionFailureMessage } from "@/lib/api"
 
 export function EmptyState({
   icon: Icon = InboxIcon,
   title,
   description,
   action,
+  variant = "standard",
   className,
 }: {
   icon?: React.ComponentType<{ className?: string }>
   title: string
   description?: string
   action?: React.ReactNode
+  variant?: "compact" | "standard"
   className?: string
 }) {
+  const compact = variant === "compact"
+
   return (
-    <div
+    <Empty
       className={cn(
-        "flex flex-col items-center justify-center gap-2 px-6 py-12 text-center",
+        "min-h-0 gap-2 px-6 py-12",
+        compact && "gap-1.5 px-4 py-6",
         className
       )}
     >
-      <div className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-full">
-        <Icon className="size-5" />
-      </div>
-      <p className="text-sm font-medium">{title}</p>
+      <EmptyMedia className={compact ? "size-8" : "size-10"}>
+        <Icon className={compact ? "size-4" : "size-5"} />
+      </EmptyMedia>
+      <br />
+      <p className="text-sm font-bold">{title}</p>
       {description && (
-        <p className="text-muted-foreground max-w-sm text-sm">{description}</p>
+        <EmptyDescription className="max-w-sm text-center">
+          {description}
+        </EmptyDescription>
       )}
-      {action && <div className="pt-2">{action}</div>}
+      <br />
+      {action && <EmptyContent className="pt-2">{action}</EmptyContent>}
+    </Empty>
+  )
+}
+
+export function EmptyStateSurface({
+  empty,
+  children,
+}: {
+  empty: boolean
+  children: React.ReactNode
+}) {
+  return (
+    <div
+      data-slot="empty-state-surface"
+      className={cn("rounded-xl bg-card", !empty && "border")}
+    >
+      {children}
     </div>
   )
 }
@@ -52,15 +85,23 @@ export function ErrorState({
   message: string
   onRetry?: () => void
 }) {
+  const connectionFailure = isConnectionFailureMessage(message)
+
   return (
     <Card className="border-destructive/30">
       <CardContent className="flex flex-col items-center gap-3 py-8 text-center">
-        <div className="bg-destructive/10 text-destructive flex size-10 items-center justify-center rounded-full">
+        <div className="flex size-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
           <AlertTriangleIcon className="size-5" />
         </div>
         <div className="flex flex-col gap-1">
-          <p className="text-sm font-medium">{title}</p>
-          <p className="text-muted-foreground max-w-md text-sm">{message}</p>
+          <p className="text-sm font-medium">
+            {connectionFailure ? "ارتباط با سرویس برقرار نشد" : title}
+          </p>
+          <p className="max-w-md text-sm text-muted-foreground">
+            {connectionFailure
+              ? "اتصال شبکه را بررسی کنید و دوباره تلاش کنید."
+              : message}
+          </p>
         </div>
         {onRetry && (
           <Button variant="outline" size="sm" onClick={onRetry}>
@@ -79,7 +120,7 @@ export function LoadingState({
   label?: string
 }) {
   return (
-    <div className="text-muted-foreground flex items-center justify-center gap-2 py-12 text-sm">
+    <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
       <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
       <span role="status">{label}</span>
     </div>

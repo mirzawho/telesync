@@ -16,12 +16,14 @@ const serversPath = "/api/v1/telegram"
 
 // ServerInfo is one configured Telegram client as the listing reports it.
 //
-// Only what a selector needs: a stable key, the client type, whether it is
-// enabled, and whether a worker is registered for it. Credentials, endpoints,
-// session paths and every other configuration field are deliberately absent —
-// this type is the whole of what the route may say about a client.
+// Only what a selector needs: a stable key, display name, client type, whether
+// it is enabled, and whether a worker is registered for it. Credentials,
+// endpoints, session paths and every other configuration field are
+// deliberately absent — this type is the whole of what the route may say about
+// a client.
 type ServerInfo struct {
 	Key     string
+	Name    string
 	Type    string
 	Enabled bool
 	// LoginMethods lists only methods the account API can complete end to end.
@@ -47,6 +49,7 @@ const serverStateUnavailable = "unavailable"
 // with a state that says so.
 type serverView struct {
 	Key          string   `json:"key"`
+	Name         string   `json:"name"`
 	Type         string   `json:"type"`
 	Enabled      bool     `json:"enabled"`
 	LoginMethods []string `json:"login_methods"`
@@ -102,7 +105,7 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) {
 // state that names it rather than failing the listing.
 func (s *Server) serverView(ctx context.Context, info ServerInfo, requestID string) serverView {
 	out := serverView{
-		Key: info.Key, Type: info.Type, Enabled: true,
+		Key: info.Key, Name: info.Name, Type: info.Type, Enabled: true,
 		LoginMethods: append([]string(nil), info.LoginMethods...),
 		State:        serverStateUnknown,
 	}

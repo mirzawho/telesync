@@ -11,6 +11,7 @@ import {
 
 import { appVersion } from "@/components/app-version"
 import { SubmitButton } from "@/components/submit-button"
+import { apiURL } from "@/lib/api"
 import { LOGIN_REDIRECT_TO, setToken } from "@/lib/session"
 import { strip, requestURL } from "@/path"
 
@@ -64,17 +65,14 @@ export async function clientAction({ request }: Route.ClientActionArgs) {
 
   let token: string
   try {
-    const response = await fetch(
-      `${import.meta.env.BASE_URL}api/v1/auth/login`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({ username, password }),
-      }
-    )
+    const response = await fetch(apiURL("/auth/login"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ username, password }),
+    })
     const body = (await response.json().catch(() => null)) as {
       access_token?: string
       error?: { code?: string; message?: string }

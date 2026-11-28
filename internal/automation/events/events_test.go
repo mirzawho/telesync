@@ -136,6 +136,24 @@ func TestTheEventIdentityIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestEditedObservationsHaveDistinctStableRevisionIdentity(t *testing.T) {
+	first := source(t, func(s *events.Source) { s.UpdateType = "edited" }).Event()
+	replay := source(t, func(s *events.Source) { s.UpdateType = "edited" }).Event()
+	next := source(t, func(s *events.Source) {
+		s.UpdateType = "edited"
+		s.Message.Text = "updated text"
+	}).Event()
+	if first.Type != automation.EventMessageEdited {
+		t.Fatalf("type = %q, want %q", first.Type, automation.EventMessageEdited)
+	}
+	if first.ID != replay.ID {
+		t.Fatalf("replayed edit identity changed: %q != %q", first.ID, replay.ID)
+	}
+	if first.ID == next.ID {
+		t.Fatal("a later edit of the same message reused the earlier revision identity")
+	}
+}
+
 // The message id alone must never identify an event: the same number exists in
 // every channel and on every network.
 func TestTheIdentityCoversTheWholeMessageIdentity(t *testing.T) {
@@ -250,6 +268,16 @@ type fakeOutbound struct {
 	marked []automation.OutboundMessage
 }
 
+type fakeSourceEdits struct {
+	events []automation.MessageEvent
+	err    error
+}
+
+func (f *fakeSourceEdits) PropagateSourceEdit(_ context.Context, event automation.MessageEvent) error {
+	f.events = append(f.events, event)
+	return f.err
+}
+
 func (f *fakeOutbound) IsOwnPublication(_ context.Context, _, _ string, _, _ int64) (bool, error) {
 	return f.own, f.err
 }
@@ -305,6 +333,32 @@ func TestADuplicateObservationSchedulesNothing(t *testing.T) {
 	// not lost just because the event already existed.
 	if len(store.got) != 1 || store.got[0].SourceClientKey == "" {
 		t.Fatal("the second observer was not recorded against the existing event")
+	}
+}
+
+func TestEditedMessageRetriesPropagationWithoutRerunningCreateSubscribers(t *testing.T) {
+	store := &fakeStore{inserted: false}
+	jobs := &fakeJobs{}
+	subs := &fakeSubs{webhookIDs: []int64{1}, workflowID: 5, hasWorkflow: true}
+	edits := &fakeSourceEdits{}
+	ingest := events.NewIngestor(store, jobs, subs, subs, &fakeOutbound{}).WithSourceEditPropagator(edits)
+	event := source(t, func(s *events.Source) {
+		s.UpdateType = "edited"
+		s.Message.Text = "revised"
+	}).Event()
+
+	outcome, err := ingest.Ingest(context.Background(), event)
+	if err != nil {
+		t.Fatalf("ingest edit replay: %v", err)
+	}
+	if outcome != events.OutcomeDuplicate {
+		t.Fatalf("outcome = %q, want duplicate", outcome)
+	}
+	if len(edits.events) != 1 || edits.events[0].Payload.Message.Text != "revised" {
+		t.Fatalf("edit propagation = %+v, want one revised message", edits.events)
+	}
+	if len(jobs.webhooks) != 0 || len(jobs.workflows) != 0 {
+		t.Fatalf("edit reran create subscribers: webhooks=%v workflows=%v", jobs.webhooks, jobs.workflows)
 	}
 }
 

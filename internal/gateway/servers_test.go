@@ -14,6 +14,7 @@ import (
 // server is one row of GET /api/v1/telegram.
 type server struct {
 	Key             string   `json:"key"`
+	Name            string   `json:"name"`
 	Type            string   `json:"type"`
 	Enabled         bool     `json:"enabled"`
 	LoginMethods    []string `json:"login_methods"`
@@ -25,11 +26,50 @@ type server struct {
 	LastError       string   `json:"last_error"`
 }
 
+func namedServer(info gateway.ServerInfo, name string) gateway.ServerInfo {
+	info.Name = name
+	return info
+}
+
 type serverList struct {
 	Data struct {
 		Servers []server `json:"servers"`
 	} `json:"data"`
 	Meta json.RawMessage `json:"meta"`
+}
+
+func TestServerListReturnsConfiguredNamesForEachEnabledServer(t *testing.T) {
+	env := newEnv(t, registry{}, func(c *gateway.Config) {
+		c.Servers = []gateway.ServerInfo{
+			namedServer(gateway.ServerInfo{Key: "official", Type: "official", Enabled: true}, "تلگرام"),
+			namedServer(gateway.ServerInfo{Key: "custom-a", Type: "custom", Enabled: true}, "سرور آلفا"),
+			namedServer(gateway.ServerInfo{Key: "custom-b", Type: "custom", Enabled: true}, "سرور بتا"),
+			namedServer(gateway.ServerInfo{Key: "disabled", Type: "custom", Enabled: false}, "غیرفعال"),
+		}
+	})
+
+	resp := env.get(t, "/api/v1/telegram")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var body serverList
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Data.Servers) != 3 {
+		t.Fatalf("servers = %d, want only three enabled servers", len(body.Data.Servers))
+	}
+	for i, want := range []struct{ key, name string }{
+		{"official", "تلگرام"},
+		{"custom-a", "سرور آلفا"},
+		{"custom-b", "سرور بتا"},
+	} {
+		got := body.Data.Servers[i]
+		if got.Key != want.key || got.Name != want.name {
+			t.Errorf("server[%d] = (%q, %q), want (%q, %q)", i, got.Key, got.Name, want.key, want.name)
+		}
+	}
 }
 
 func TestServerListReturnsTheEligibleServers(t *testing.T) {
@@ -139,7 +179,7 @@ func TestServerListNeverExposesConfiguration(t *testing.T) {
 	servers := raw["data"].(map[string]any)["servers"].([]any)
 	row := servers[0].(map[string]any)
 	want := map[string]bool{
-		"key": true, "type": true, "enabled": true, "health_checkable": true,
+		"key": true, "name": true, "type": true, "enabled": true, "health_checkable": true,
 		"state": true, "authorized": true,
 		"transport": true, "last_success_at": true, "last_error": true, "user": true,
 		"login_methods": true,

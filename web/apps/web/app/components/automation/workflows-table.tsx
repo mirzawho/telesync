@@ -7,6 +7,7 @@ import {
   RunStatusBadge,
   SwitchState,
 } from "@/components/automation/status"
+import { DataTable, type DataTableColumn } from "@/components/data-table"
 import { faDateTime, faDigits } from "@/components/persian-digits"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -18,14 +19,6 @@ import {
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Switch } from "@workspace/ui/components/switch"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@workspace/ui/components/table"
 
 import {
   automationFormLinkState,
@@ -40,7 +33,7 @@ import {
 
 // Physical left, not RTL start: the actions column stays pinned while the
 // table scrolls under it, and bg-background keeps text from showing through.
-const ACTIONS_HEAD = "sticky left-0 z-20 w-12 bg-background text-end"
+const ACTIONS_HEAD = "w-12 text-end"
 const ACTIONS_CELL = "sticky left-0 z-10 bg-background text-end"
 
 export function WorkflowsTable({
@@ -69,142 +62,151 @@ export function WorkflowsTable({
     workflow.channel?.title ??
     channelTitles.get(workflow.managedChannelID) ??
     `کانال ${workflow.managedChannelID}`
+  const columns: DataTableColumn<WorkflowItem>[] = [
+    {
+      id: "workflow-name",
+      header: "نام ورک‌فلو",
+      cell: (workflow) => (
+        <span className="flex flex-col gap-0.5">
+          <Link
+            to={automationRoute.runs(workflow.id)}
+            className="underline-offset-4 hover:underline"
+          >
+            {workflow.name || `ورک‌فلو ${workflow.id}`}
+          </Link>
+          {workflow.description && (
+            <span className="text-xs font-normal text-muted-foreground">
+              {workflow.description}
+            </span>
+          )}
+          <span className="text-xs font-normal text-muted-foreground">
+            کانال مبدأ: {titleOf(workflow)}
+          </span>
+        </span>
+      ),
+      className: "font-medium",
+    },
+    {
+      id: "status",
+      header: "وضعیت",
+      cell: (workflow) => (
+        <span className="flex flex-col gap-1">
+          <span className="flex items-center gap-2">
+            <EnabledBadge enabled={workflow.enabled} />
+          </span>
+          {toggleError?.id === workflow.id && (
+            <span
+              role="alert"
+              className="max-w-56 text-xs font-medium text-destructive"
+            >
+              {toggleError.message}
+            </span>
+          )}
+        </span>
+      ),
+    },
+    {
+      id: "ai",
+      header: "هوش مصنوعی",
+      cell: (workflow) => (
+        <EnabledBadge enabled={workflow.aiEnabled} />
+      ),
+    },
+    {
+      id: "destinations",
+      header: "مقاصد",
+      cell: (workflow) =>
+        workflow.destinations.length === 0 ? (
+          <span className="text-xs text-muted-foreground">—</span>
+        ) : (
+          <span className="flex flex-wrap gap-1">
+            {(
+              Object.entries(destinationTypeLabels) as [
+                keyof typeof destinationTypeLabels,
+                string,
+              ][]
+            )
+              .map(([type, label]) => {
+                const count = workflow.destinations.filter(
+                  (destination) => destination.type === type
+                ).length
+                return count > 0 ? (
+                  <Badge key={type} variant="outline">
+                    {label} {faDigits(count)}
+                  </Badge>
+                ) : null
+              })
+              .filter(Boolean)}
+          </span>
+        ),
+    },
+    {
+      id: "last-run",
+      header: "آخرین اجرا",
+      cell: (workflow) =>
+        workflow.lastRun ? faDateTime(workflow.lastRun.createdAt) : "—",
+      className: "text-muted-foreground",
+    },
+    {
+      id: "result",
+      header: "نتیجه",
+      cell: (workflow) =>
+        workflow.lastRun ? (
+          <RunStatusBadge status={workflow.lastRun.status} />
+        ) : (
+          <span className="text-xs text-muted-foreground">—</span>
+        ),
+    },
+  ]
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>کانال مبدأ</TableHead>
-          <TableHead>وضعیت</TableHead>
-          <TableHead>هوش مصنوعی</TableHead>
-          <TableHead>مقاصد</TableHead>
-          <TableHead>آخرین اجرا</TableHead>
-          <TableHead>نتیجه</TableHead>
-          <TableHead className={ACTIONS_HEAD}>
-            <span className="sr-only">عملیات</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {workflows.map((workflow) => (
-          <TableRow key={workflow.id}>
-            <TableCell className="font-medium">
-              <Link
-                to={automationRoute.runs(workflow.id)}
-                className="underline-offset-4 hover:underline"
+    <DataTable<WorkflowItem>
+      rows={workflows}
+      columns={columns}
+      getRowKey={(workflow) => workflow.id}
+      actionsHeader={<span className="sr-only">عملیات</span>}
+      actionsHeaderClassName={ACTIONS_HEAD}
+      actionsCellClassName={ACTIONS_CELL}
+      actions={(workflow) =>
+        canManage ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`عملیات ورک‌فلوی ${titleOf(workflow)}`}
+                />
+              }
+            >
+              <MoreHorizontalIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                render={
+                  <Link
+                    to={automationRoute.editWorkflow(workflow.id)}
+                    state={back}
+                  />
+                }
               >
-                {titleOf(workflow)}
-              </Link>
-            </TableCell>
-            <TableCell>
-              <span className="flex flex-col gap-1">
-                <span className="flex items-center gap-2">
-                  <EnabledBadge enabled={workflow.enabled} />
-                  {canManage && (
-                    <Switch
-                      checked={workflow.enabled}
-                      // No optimistic flip: the badge changes only when the
-                      // loader brings back what the server stored.
-                      onCheckedChange={(enabled) => onToggle(workflow, enabled)}
-                      aria-label={`فعال‌سازی ورک‌فلوی ${titleOf(workflow)}`}
-                    />
-                  )}
-                </span>
-                {toggleError && toggleError.id === workflow.id && (
-                  <span
-                    role="alert"
-                    className="max-w-56 text-xs font-medium text-destructive"
-                  >
-                    {toggleError.message}
-                  </span>
-                )}
-              </span>
-            </TableCell>
-            <TableCell>
-              <SwitchState
-                on={workflow.aiEnabled}
-                onLabel="روشن"
-                offLabel="خاموش"
-              />
-            </TableCell>
-            <TableCell>
-              {workflow.destinations.length === 0 ? (
-                <span className="text-xs text-muted-foreground">—</span>
-              ) : (
-                <span className="flex flex-wrap gap-1">
-                  {(
-                    Object.entries(destinationTypeLabels) as [
-                      keyof typeof destinationTypeLabels,
-                      string,
-                    ][]
-                  )
-                    .map(([type, label]) => {
-                      const count = workflow.destinations.filter(
-                        (destination) => destination.type === type
-                      ).length
-                      return count > 0 ? (
-                        <Badge key={type} variant="outline">
-                          {label} {faDigits(count)}
-                        </Badge>
-                      ) : null
-                    })
-                    .filter(Boolean)}
-                </span>
-              )}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {workflow.lastRun ? faDateTime(workflow.lastRun.createdAt) : "—"}
-            </TableCell>
-            <TableCell>
-              {workflow.lastRun ? (
-                <RunStatusBadge status={workflow.lastRun.status} />
-              ) : (
-                <span className="text-xs text-muted-foreground">—</span>
-              )}
-            </TableCell>
-            <TableCell className={ACTIONS_CELL}>
-              {canManage && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`عملیات ورک‌فلوی ${titleOf(workflow)}`}
-                      />
-                    }
-                  >
-                    <MoreHorizontalIcon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      render={
-                        <Link
-                          to={automationRoute.editWorkflow(workflow.id)}
-                          state={back}
-                        />
-                      }
-                    >
-                      ویرایش
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      render={<Link to={automationRoute.runs(workflow.id)} />}
-                    >
-                      تاریخچه اجراها
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onClick={() => onDelete(workflow)}
-                    >
-                      حذف
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+                ویرایش
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                render={<Link to={automationRoute.runs(workflow.id)} />}
+              >
+                تاریخچه اجراها
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => onDelete(workflow)}
+              >
+                حذف
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null
+      }
+    />
   )
 }

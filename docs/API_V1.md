@@ -1,18 +1,13 @@
 # Public HTTP API v1 — moved
 
-The API reference now lives in **[docs/api/](api/README.md)** and is checked
-against the running gateway by `go test ./internal/apidocs`.
+The standalone [OpenAPI specification](openapi.yaml) is served at
+`/docs/openapi.yaml`; the interactive Scalar reference is available at `/docs`
+(or `/admin/docs` when mounted beneath the admin prefix).
 
 | Question | Where to look |
 | --- | --- |
-| Endpoints, methods and paths | [docs/api/README.md](api/README.md#route-index) |
-| Login, tokens, permissions | [docs/api/authentication.md](api/authentication.md), [docs/api/auth.md](api/auth.md) |
-| Telegram routes (health, profile, channels, messages) | [docs/api/telegram/](api/telegram/README.md) |
-| Local routes (categories, users) | [docs/api/local/](api/local/README.md) |
-| Field-by-field shapes | [docs/api/schemas/](api/schemas/README.md) |
-| Pagination | [docs/api/pagination.md](api/pagination.md) |
-| Errors and status codes | [docs/api/errors.md](api/errors.md) |
-| Runnable `curl` examples | [docs/api/examples/](api/examples/README.md) |
+| Endpoints, methods, authentication and schemas | [OpenAPI specification](openapi.yaml) |
+| Interactive reference | [`/docs`](../README.md) |
 
 The chain the API drives, unchanged:
 
@@ -26,8 +21,8 @@ peer store are still described in [CHANNELS.md](CHANNELS.md).
 
 ## Initial administrator
 
-Kept here because `docs/RUNTIME.md` links to it. The canonical copy is
-[docs/api/local/users.md](api/local/users.md#the-first-account-created-with-the-cli).
+Kept here because `docs/RUNTIME.md` links to it. User provisioning is managed
+with the `telesync admin` command.
 
 There is no registration endpoint: `POST /api/v1/local/users` itself needs
 `users.manage`, which only an existing account can hold. The first account —

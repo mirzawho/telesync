@@ -7,6 +7,8 @@ export interface Category {
   id: number
   name: string
   description: string
+  // Server-computed capability for edit/delete; missing is treated as false.
+  can_manage?: boolean
   created_at: string
   updated_at: string
 }
@@ -78,9 +80,17 @@ export interface ChannelDetail {
   participants_count: number | null
 }
 
-// AccountStatus is the lifecycle of one user-owned Telegram account. It is the
-// contract's own set (`V005-ACCOUNT-CONTRACTS.md` §2.1); a value this build does
-// not know is carried through as a plain string and never guessed at.
+// LocalChannelDetailData carries the identities belonging to the managed row
+// outside the canonical channel object. `channel.id` remains Telegram's remote
+// ID; the local row id is the local endpoint path segment.
+export interface LocalChannelDetailData {
+  channel: ChannelDetail
+  client_key: string
+  account_id: string
+}
+
+// AccountStatus is the lifecycle of one user-owned Telegram account. Unknown
+// live Runner statuses are carried through as a plain string, never guessed at.
 export type AccountStatus =
   | "connecting"
   | "connected"
@@ -92,14 +102,12 @@ export type AccountStatus =
   | "removed"
   | (string & {})
 
-// TelegramAccount is one row of GET /api/v1/me/telegram-accounts: a Telegram or
-// Cat account the signed-in user owns and authenticated themselves.
+// TelegramAccount is the panel's normalized view of one owned Telegram account.
 //
 // `id` is the opaque, server-generated, authoritative session identity
 // (`acc_…`). It is the only thing that ever names "which Telegram identity":
-// never a username, never a phone number, never a server key. The API never
-// returns session bytes, a full phone number or a credential of any kind —
-// `phone_number_masked` is already masked by the server and is shown as-is.
+// never a username, never a phone number, never a server key. The API wire field
+// `phone_masked` is normalized to `phone_number_masked` for account UI consumers.
 export interface TelegramAccount {
   id: string
   server_key: string
@@ -114,6 +122,7 @@ export interface TelegramAccount {
   last_connected_at?: string | null
   last_disconnected_at?: string | null
   last_error_code?: string
+  channels?: number
   // login_methods is what the server reports this server definition supports.
   // A server that leaves it out is read through loginMethodsOf's own rule; the
   // panel never claims a method the API did not offer.
@@ -121,6 +130,30 @@ export interface TelegramAccount {
 }
 
 export type LoginMethod = "phone" | "qr" | (string & {})
+
+// TelegramLoginAttempt is the concrete response DTO returned by the login API.
+// `LoginAttempt` below is the panel's normalized presentation shape.
+export interface TelegramLoginAttempt {
+  id: string
+  server_key: string
+  network_type: "telegram" | "custom"
+  method: LoginMethod
+  state: LoginAttemptState
+  next_step: string
+  account_id?: string
+  phone_masked?: string
+  delivery?: string
+  code_length?: number
+  error_code?: string
+  expires_at: string
+  resend_after: string | null
+  created_at: string
+  updated_at: string
+  authorized_at: string | null
+  has_qr: boolean
+  qr_expires_at: string | null
+  delivery_hint?: string
+}
 
 // Channel is one row of GET /local/channels: the managed-channel record as
 // stored, addressed by its local `id`. It is the listing's shape, not the
@@ -264,31 +297,20 @@ export type GlobalPermission =
   | "channels.create"
   | "categories.view"
   | "categories.create"
+  | "categories.manage_all"
   | "wordpress.view"
   | "wordpress.create"
   | "servers.view"
+  | "stats.view"
+  | "stats.view_all_resources"
+  | "stats.view_hardware"
   | "content.publish"
   | "automation.view"
   | "webhooks.manage"
   | "workflows.manage"
 
-export interface ResourcePermissions {
-  channel_id?: number
-  category_id?: number
-  site_id?: number
-  view?: string
-  update?: string
-  delete?: string
-}
-
 export interface Permissions {
   global: string[]
-  channels: ResourcePermissions[]
-  categories: ResourcePermissions[]
-  // wordpress is the caller's per-site grants: `site_id` names a registered
-  // WordPress site, not a category or a channel. Deny-by-default applies like
-  // every other resource kind here.
-  wordpress: ResourcePermissions[]
 }
 
 export interface User {
@@ -305,6 +327,9 @@ export interface User {
     categories: boolean
     users: boolean
     servers: boolean
+    stats?: boolean
+    stats_all_resources?: boolean
+    stats_hardware?: boolean
     content: boolean
     automation: boolean
   }
@@ -337,6 +362,204 @@ export interface DashboardStats {
   administrators: number | null
 }
 
+export type TelemetryRange = "1h" | "6h" | "24h" | "7d" | "30d"
+
+export interface TelemetryDashboard {
+  range: TelemetryRange
+  overall_status:
+    | "healthy"
+    | "degraded"
+    | "outage"
+    | "monitoring_unavailable"
+    | "no_connections"
+    | "no_active_connections"
+  summary: {
+    uptime_percent: number | null
+    mean_latency_ms: number | null
+    p95_latency_ms: number | null
+    incident_count: number
+    error_count: number
+  }
+  series: {
+    at: string
+    uptime_percent: number | null
+    mean_latency_ms: number | null
+  }[]
+  incidents: {
+    at: string
+    count: number
+    resolved_count: number
+    unresolved_count: number
+    duration_seconds: number
+  }[]
+  errors: {
+    code: string
+    count: number
+  }[]
+  connections: TelemetryConnection[]
+}
+
+export interface WordPressStatistics {
+  range: TelemetryRange
+  from: string
+  to: string
+  healthy: number
+  unstable: number
+  unavailable: number
+  unknown: number
+  publish_succeeded: number
+  publish_failed: number
+  publish_pending: number
+  publish_unknown: number
+  publish_errors: number
+  sites: {
+    site_id: number
+    title: string
+    overall_status: string
+    website_status: string
+    public_rest_status: string
+    authentication_status: string
+    permission_status: string
+    network_probe_status: string
+    sampled_at: string | null
+    publish_succeeded: number
+    publish_failed: number
+    publish_pending: number
+    publish_unknown: number
+    publish_errors: number
+    history: { at: string; status: string }[]
+  }[]
+}
+
+export interface TelemetryConnection {
+  connection_id: string
+  label: string
+  display_name?: string | null
+  telegram_user_id?: number
+  first_name?: string | null
+  last_name?: string | null
+  profile_updated_at?: string | null
+  server_name?: string | null
+  username?: string | null
+  phone_masked?: string | null
+  created_at?: string | null
+  live_status: string
+  monitoring_status: "fresh" | "stale" | "unavailable"
+  history_status: "available" | "insufficient_history"
+  quality_status: "good" | "unstable" | "unavailable"
+  latency_ms: number | null
+  last_sample_at: string | null
+  disconnected_since?: string
+  disconnected_for_seconds?: number
+  outage_count: number
+  total_downtime_seconds: number
+  last_outage?: {
+    started_at: string
+    recovered_at: string | null
+    duration_seconds: number
+  } | null
+  series: {
+    at: string
+    uptime_percent: number | null
+    mean_latency_ms: number | null
+  }[]
+  incidents: {
+    started_at: string
+    recovered_at: string | null
+    duration_seconds: number
+  }[]
+  errors: {
+    code: string
+    count: number
+  }[]
+  activity: {
+    type: string
+    at: string
+    from_state?: string
+    to_state?: string
+    error_code?: string
+  }[]
+  response_series?: {
+    at: string
+    latency_ms: number | null
+    connected: boolean | null
+  }[]
+  availability_percent?: number | null
+  monitoring_samples?: number | null
+  monitoring_coverage_seconds?: number | null
+  sends?: {
+    sent: number | null
+    failed: number | null
+    unknown?: number | null
+    pending?: number | null
+    channel_count: number | null
+  }
+  message_activity_series?: {
+    at: string
+    sent: number | null
+    failed: number | null
+  }[]
+  error_history?: {
+    at: string
+    category: string
+    description: string
+    count: number
+    status: string
+  }[]
+}
+
+export interface HardwareResourcePoint {
+  at: string
+  cpu_percent: number | null
+  logical_cpus?: number | null
+  memory_used_bytes: number | null
+  memory_total_bytes: number | null
+  memory_available_bytes?: number | null
+  disk_used_bytes: number | null
+  disk_total_bytes: number | null
+  network_rx_bytes_per_second: number | null
+  network_tx_bytes_per_second: number | null
+}
+
+export interface HardwareResourceDashboard {
+  range: TelemetryRange
+  sampled_at: string | null
+  current: HardwareResourcePoint | null
+  series: HardwareResourcePoint[]
+}
+
+export interface HardwareHistoryDashboard {
+  range: string
+  from: string
+  to: string
+  series: HardwareResourcePoint[]
+}
+
+export interface HardwareMetricSummary {
+  minimum: number | null
+  average: number | null
+  maximum: number | null
+  latest: number | null
+}
+
+export interface HardwareStatisticsSummary {
+  from: string
+  to: string
+  cpu: HardwareMetricSummary
+  memory_used_bytes: HardwareMetricSummary
+  disk_used_bytes: HardwareMetricSummary
+  network_rx_bytes_per_second: HardwareMetricSummary
+  network_tx_bytes_per_second: HardwareMetricSummary
+}
+
+export interface HardwareSamplesPage {
+  samples: HardwareResourcePoint[]
+  page: number
+  per_page: number
+  total: number
+  total_pages: number
+}
+
 export type TelegramClient = {
   key: string
   health: "ok" | "error"
@@ -348,6 +571,7 @@ export type TelegramClient = {
 // `authorized` is the account's, null when it is not known.
 export interface TelegramServer {
   key: string
+  name?: string
   type: string
   enabled: boolean
   health_checkable: boolean
@@ -412,11 +636,9 @@ export interface LoginQr {
   refresh_after?: string | null
 }
 
-// LoginAttempt is one row of GET /api/v1/me/telegram-accounts/login/{attempt_id}.
-//
-// It is owner-scoped and opaque. `account_id` is set once the attempt is bound
-// to an account; `owner_user_id` is deliberately absent — the client never
-// sends it and never decides on it.
+// LoginAttempt is the normalized state consumed by the wizard. The wire DTO is
+// TelegramLoginAttempt; normalization maps delivery/error/phone fields without
+// changing the server's state vocabulary.
 export interface LoginAttempt {
   id: string
   server_key: string

@@ -1,7 +1,8 @@
 import { CameraIcon, CheckIcon, Globe2Icon, LockKeyholeIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
-import { AccountCombobox } from "@/components/accounts/account-combobox"
+import { TelegramAccountSelector } from "@/components/accounts/telegram-account-selector"
+import { isConnectionFailureMessage } from "@/lib/api"
 import type { TelegramAccount } from "@/lib/types"
 import { Button } from "@workspace/ui/components/button"
 import { Field, FieldControl, FieldError, FieldLabel } from "@workspace/ui/components/field"
@@ -156,7 +157,14 @@ export function CreateChannelForm({
 
       <Field data-invalid={!accountID ? "" : undefined}>
         <FieldLabel htmlFor="create-channel-account" required>حساب تلگرام</FieldLabel>
-        <AccountCombobox id="create-channel-account" accounts={accounts} value={accountID} onChange={changeAccount} disabled={pending} />
+        <TelegramAccountSelector
+          mode="single"
+          id="create-channel-account"
+          accounts={accounts}
+          value={accountID}
+          onChange={changeAccount}
+          disabled={pending}
+        />
         {!accountID && <FieldError>حساب تلگرام را انتخاب کنید.</FieldError>}
       </Field>
       <Field data-invalid={titleError ? "" : undefined}>
@@ -197,7 +205,7 @@ export function CreateChannelForm({
         {!usernameError && availabilityCurrent?.state === "unclaimed" && <p role="status" className="min-h-5 text-xs text-muted-foreground">این شناسه پیدا نشد؛ تأیید نهایی هنگام ساخت انجام می‌شود.</p>}
         {!usernameError && availabilityCurrent?.state === "unknown" && <p role="status" className="min-h-5 text-xs text-muted-foreground">وضعیت شناسه مشخص نشد؛ تأیید نهایی هنگام ساخت انجام می‌شود.</p>}
       </Field>}
-      {error && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+      {error && !isConnectionFailureMessage(error) && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
     </div>
     <DialogFooter className="shrink-0 flex-row-reverse justify-start border-t px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
       <div className="flex flex-row-reverse gap-2">

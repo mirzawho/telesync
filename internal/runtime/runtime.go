@@ -18,12 +18,14 @@ import (
 	"github.com/mirza/telesync/internal/accountauth"
 	"github.com/mirza/telesync/internal/appconfig"
 	"github.com/mirza/telesync/internal/automation"
+	"github.com/mirza/telesync/internal/channelcopy"
 	"github.com/mirza/telesync/internal/channelstore"
 	"github.com/mirza/telesync/internal/editing"
 	"github.com/mirza/telesync/internal/gateway"
 	"github.com/mirza/telesync/internal/rpc"
 	"github.com/mirza/telesync/internal/sending"
 	"github.com/mirza/telesync/internal/supervisor"
+	"github.com/mirza/telesync/internal/telemetry"
 	"github.com/mirza/telesync/internal/tgapi"
 	"github.com/mirza/telesync/internal/worker"
 )
@@ -57,8 +59,8 @@ func Registry(cfg appconfig.Config, build func(appconfig.Client) (gateway.Worker
 // whether a worker serves it. Disabled clients are left out, the same rule the
 // registry applies, so a key cannot be selected without being routable.
 //
-// Only the key and the type cross into the gateway: credentials, endpoints and
-// session paths stay in the configuration.
+// Only the key, display name and type cross into the gateway: credentials,
+// endpoints and session paths stay in the configuration.
 func Servers(cfg appconfig.Config, workers map[string]gateway.Worker) []gateway.ServerInfo {
 	out := make([]gateway.ServerInfo, 0, len(cfg.Clients))
 	for _, cl := range cfg.Clients {
@@ -68,6 +70,7 @@ func Servers(cfg appconfig.Config, workers map[string]gateway.Worker) []gateway.
 		_, registered := workers[cl.Key]
 		out = append(out, gateway.ServerInfo{
 			Key:          cl.Key,
+			Name:         cl.Name,
 			Type:         string(cl.Type),
 			Enabled:      true,
 			Registered:   registered,
@@ -136,12 +139,16 @@ type DaemonOptions struct {
 	// Edit accepts and performs full replacements of existing Telegram messages.
 	// Nil answers the edit routes with 503 and changes nothing else.
 	Edit *editing.Service
+	// ChannelCopies accepts and performs durable account-scoped history copies.
+	// Nil answers range-copy routes with 503.
+	ChannelCopies *channelcopy.Service
 	// WordPress is the local WordPress site store. Nil answers the WordPress
 	// site routes with 503.
 	WordPress gateway.WordPressStore
 	// WordPressClient validates a site against its own WordPress REST API. Nil
 	// answers the WordPress site routes with 503.
-	WordPressClient gateway.WordPressClient
+	WordPressClient         gateway.WordPressClient
+	WordPressSampleInterval time.Duration
 	// Secrets seals WordPress application passwords at rest. Nil answers the
 	// WordPress site routes with 503 (and logs one line saying so).
 	Secrets gateway.SecretBox
@@ -157,7 +164,7 @@ type DaemonOptions struct {
 	Avatars gateway.AvatarCache
 	// Docs renders the Markdown documentation at /docs. Nil answers 404 there.
 	Docs http.Handler
-	// Panel serves the admin panel's static build under BasePath. Nil leaves
+	// Panel serves the admin panel's static build under AdminBasePath. Nil leaves
 	// the panel's addresses to the API's 404.
 	Panel http.Handler
 	// AutomationWebhooks, AutomationWorkflows and AutomationStatus serve the
@@ -169,9 +176,13 @@ type DaemonOptions struct {
 	// supervisor and stops with it, so automation needs neither an HTTP request
 	// nor an open browser to make progress. Nil runs no automation.
 	AutomationRunner BackgroundRunner
-	// BasePath is the prefix both the API and the panel are served under, as
-	// "/admin". Empty serves them at the listener's root.
-	BasePath string
+	// TelemetryRunner samples worker health independently of HTTP requests. Nil
+	// disables operational connection history collection.
+	TelemetryRunner BackgroundRunner
+	HardwareSource  telemetry.HardwareSource
+	// AdminBasePath is the prefix where the admin web application is served,
+	// such as "/admin". It never changes API, health, or docs paths.
+	AdminBasePath string
 	// Listen opens the public listener. Defaults to net.Listen("tcp", addr).
 	Listen func(addr string) (net.Listener, error)
 	// Logf receives daemon lifecycle messages. Nil discards them.
@@ -229,8 +240,11 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 
 	parsed := opts.Config.API
 	parsed.ListenHost = listenHostOf(parsed.ListenAddr)
-	if err := checkWordPressUnconfigured(parsed, opts.WordPressUnconfigured); err != nil {
-		return err
+	localhostOnlyBootstrap := len(opts.Config.Clients) == 0 && opts.Config.API.AllowLocalhostPort
+	if !localhostOnlyBootstrap {
+		if err := checkWordPressUnconfigured(parsed, opts.WordPressUnconfigured); err != nil {
+			return err
+		}
 	}
 	if opts.Secrets == nil {
 		if opts.WordPressUnconfigured != nil {
@@ -254,6 +268,7 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		Users:          opts.Users,
 		Tokens:         opts.Tokens,
 		Channels:       opts.Channels,
+		HardwareSource: opts.HardwareSource,
 		ChannelCreations: func() gateway.ChannelCreationStore {
 			store, _ := opts.Channels.(gateway.ChannelCreationStore)
 			return store
@@ -283,17 +298,19 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 			}
 			return gateway.NewStoreAccountResolver(store)
 		}(),
-		Publishes:       opts.Publishes,
-		Send:            opts.Send,
-		Edit:            opts.Edit,
-		WordPress:       opts.WordPress,
-		WordPressClient: opts.WordPressClient,
-		Secrets:         opts.Secrets,
-		Avatars:         opts.Avatars,
-		Docs:            opts.Docs,
-		Panel:           opts.Panel,
-		BasePath:        opts.BasePath,
-		PublicBaseURL:   opts.Config.API.PublicBaseURL,
+		Publishes:               opts.Publishes,
+		Send:                    opts.Send,
+		Edit:                    opts.Edit,
+		ChannelCopies:           opts.ChannelCopies,
+		WordPress:               opts.WordPress,
+		WordPressClient:         opts.WordPressClient,
+		WordPressSampleInterval: opts.WordPressSampleInterval,
+		Secrets:                 opts.Secrets,
+		Avatars:                 opts.Avatars,
+		Docs:                    opts.Docs,
+		Panel:                   opts.Panel,
+		AdminBasePath:           opts.AdminBasePath,
+		PublicBaseURL:           opts.Config.API.PublicBaseURL,
 		// The automation area, and what the status route reports about the
 		// subsystem the runner below is draining.
 		WebhookAllowLocalhost: opts.Config.Automation.Webhooks.AllowLocalhost,
@@ -331,6 +348,12 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	} else {
 		automationDone <- nil
 	}
+	telemetryDone := make(chan error, 1)
+	if opts.TelemetryRunner != nil {
+		go func() { telemetryDone <- opts.TelemetryRunner.Run(ctx) }()
+	} else {
+		telemetryDone <- nil
+	}
 
 	srv := &http.Server{
 		Handler:           handler,
@@ -348,6 +371,7 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		cancel()
 		<-supervisorDone
 		<-automationDone
+		<-telemetryDone
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
@@ -368,6 +392,9 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	// The queue drains to the same deadline: a job already claimed is either
 	// finished or released back for the next run, never left half-recorded.
 	if err := <-automationDone; err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	if err := <-telemetryDone; err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
 	if shutdownErr != nil {

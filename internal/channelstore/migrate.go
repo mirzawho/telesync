@@ -1231,6 +1231,341 @@ SELECT id, type, network_key, source_client_key, managed_channel_id,
 			 (user_id, COALESCE(account_id, ''), idempotency_key)`,
 		},
 	},
+	{
+		version: 24,
+		name:    "administrator_resource_ownership",
+		stmts: []string{
+			// Existing rows stay NULL: migrations must not guess who created
+			// resources or transfer ambiguous data to an administrator.
+			`ALTER TABLE wordpress_sites ADD COLUMN owner_user_id INTEGER REFERENCES users (id) ON DELETE SET NULL`,
+			`CREATE INDEX wordpress_sites_owner_idx ON wordpress_sites (owner_user_id)`,
+			`ALTER TABLE categories ADD COLUMN owner_user_id INTEGER REFERENCES users (id) ON DELETE SET NULL`,
+			`CREATE INDEX categories_owner_idx ON categories (owner_user_id)`,
+		},
+	},
+	{
+		version: 25,
+		name:    "account_scoped_send_idempotency",
+		stmts: []string{
+			// Keep the historical per-user behavior for rows without an account,
+			// but let the same user's separate Telegram accounts use independent
+			// keys. Existing rows are already unique under the wider old index.
+			`DROP INDEX message_send_operations_idem_idx`,
+			`CREATE UNIQUE INDEX message_send_operations_idem_idx
+			 ON message_send_operations (user_id, COALESCE(account_id, ''), idempotency_key)
+			 WHERE idempotency_key <> ''`,
+		},
+	},
+	{
+		version: 26,
+		name:    "connection_telemetry_samples",
+		stmts: []string{
+			`CREATE TABLE connection_telemetry_samples (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				account_id TEXT NOT NULL CHECK (length(trim(account_id)) > 0),
+				sampled_at TEXT NOT NULL CHECK (length(sampled_at) > 0),
+				state TEXT NOT NULL CHECK (state IN
+					('unknown', 'starting', 'connected', 'disconnected', 'needs_auth', 'error', 'stopping')),
+				latency_ms INTEGER CHECK (latency_ms IS NULL OR latency_ms >= 0),
+				error_code TEXT NOT NULL DEFAULT '' CHECK (error_code IN
+					('', 'worker_unavailable', 'health_timeout', 'health_rpc_failed', 'identity_mismatch'))
+			)`,
+			`CREATE UNIQUE INDEX connection_telemetry_account_time_idx
+			 ON connection_telemetry_samples (account_id, sampled_at)`,
+			`CREATE INDEX connection_telemetry_sampled_at_idx
+			 ON connection_telemetry_samples (sampled_at)`,
+		},
+	},
+	{
+		version: 27,
+		name:    "durable_channel_copy_operations",
+		stmts: []string{
+			`CREATE TABLE channel_copy_operations (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				public_id TEXT NOT NULL UNIQUE CHECK (length(trim(public_id)) > 0),
+				user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+				source_account_id TEXT NOT NULL REFERENCES telegram_accounts (id) ON DELETE CASCADE,
+				source_local_channel_id INTEGER NOT NULL REFERENCES managed_channels (id) ON DELETE CASCADE,
+				source_channel_id INTEGER NOT NULL CHECK (source_channel_id > 0),
+				destination_account_id TEXT NOT NULL REFERENCES telegram_accounts (id) ON DELETE CASCADE,
+				destination_local_channel_id INTEGER NOT NULL REFERENCES managed_channels (id) ON DELETE CASCADE,
+				destination_channel_id INTEGER NOT NULL CHECK (destination_channel_id > 0),
+				range_json TEXT NOT NULL CHECK (length(trim(range_json)) > 0),
+				snapshot_max_message_id INTEGER NOT NULL CHECK (snapshot_max_message_id >= 0),
+				idempotency_key TEXT NOT NULL DEFAULT '',
+				request_fingerprint TEXT NOT NULL CHECK (length(trim(request_fingerprint)) > 0),
+				status TEXT NOT NULL CHECK (status IN
+					('queued', 'running', 'retrying', 'paused', 'completed', 'partial_failure', 'failed', 'unknown', 'canceled')),
+				run_number INTEGER NOT NULL DEFAULT 1 CHECK (run_number > 0),
+				attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+				discovery_complete INTEGER NOT NULL DEFAULT 0 CHECK (discovery_complete IN (0, 1)),
+				total_items INTEGER NOT NULL DEFAULT 0 CHECK (total_items >= 0),
+				completed_items INTEGER NOT NULL DEFAULT 0 CHECK (completed_items >= 0),
+				failed_items INTEGER NOT NULL DEFAULT 0 CHECK (failed_items >= 0),
+				unknown_items INTEGER NOT NULL DEFAULT 0 CHECK (unknown_items >= 0),
+				last_error_code TEXT NOT NULL DEFAULT '',
+				last_error_message TEXT NOT NULL DEFAULT '',
+				next_attempt_at TEXT,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				completed_at TEXT
+			)`,
+			`CREATE UNIQUE INDEX channel_copy_operations_idempotency_idx
+			 ON channel_copy_operations (user_id, source_account_id, idempotency_key)
+			 WHERE idempotency_key <> ''`,
+			`CREATE INDEX channel_copy_operations_owner_idx
+			 ON channel_copy_operations (user_id, public_id)`,
+			`CREATE TABLE channel_copy_items (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				operation_id INTEGER NOT NULL REFERENCES channel_copy_operations (id) ON DELETE CASCADE,
+				source_message_id INTEGER NOT NULL CHECK (source_message_id > 0),
+				destination_message_id INTEGER NOT NULL DEFAULT 0 CHECK (destination_message_id >= 0),
+				grouped_id TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL CHECK (status IN ('pending', 'retrying', 'sending', 'sent', 'failed', 'unknown')),
+				random_id INTEGER NOT NULL CHECK (random_id <> 0),
+				source_payload TEXT NOT NULL CHECK (length(trim(source_payload)) > 0),
+				last_error_code TEXT NOT NULL DEFAULT '',
+				last_error_message TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				UNIQUE (operation_id, source_message_id)
+			)`,
+			`CREATE INDEX channel_copy_items_progress_idx
+			 ON channel_copy_items (operation_id, status, source_message_id)`,
+			// The queue's job_type CHECK is deliberately closed. Add the new
+			// range-copy job kind by rebuilding it, preserving every queued or
+			// leased job and its account binding exactly as stored.
+			`CREATE TABLE automation_jobs_rebuilt (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				event_id TEXT NOT NULL,
+				job_type TEXT NOT NULL CHECK (job_type IN
+					('webhook_delivery', 'workflow_run', 'telegram_message_send', 'telegram_message_edit', 'telegram_channel_copy')),
+				target_id INTEGER NOT NULL CHECK (target_id > 0),
+				status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'retry_wait', 'succeeded', 'failed', 'cancelled')),
+				attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+				max_attempts INTEGER NOT NULL CHECK (max_attempts > 0),
+				available_at TEXT NOT NULL,
+				locked_by TEXT NOT NULL DEFAULT '',
+				locked_until TEXT,
+				last_error_code TEXT NOT NULL DEFAULT '',
+				last_error_message TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				completed_at TEXT,
+				account_id TEXT REFERENCES telegram_accounts (id) ON DELETE CASCADE,
+				owner_user_id INTEGER,
+				paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+				UNIQUE (job_type, target_id, event_id)
+			)`,
+			`INSERT INTO automation_jobs_rebuilt (
+				id, event_id, job_type, target_id, status, attempt_count, max_attempts,
+				available_at, locked_by, locked_until, last_error_code, last_error_message,
+				created_at, updated_at, completed_at, account_id, owner_user_id, paused
+			)
+			SELECT id, event_id, job_type, target_id, status, attempt_count, max_attempts,
+				available_at, locked_by, locked_until, last_error_code, last_error_message,
+				created_at, updated_at, completed_at, account_id, owner_user_id, paused
+			FROM automation_jobs`,
+			`DROP TRIGGER automation_jobs_event_delete`,
+			`DROP TRIGGER automation_jobs_edit_operation_insert`,
+			`DROP TRIGGER message_edit_operations_job_delete`,
+			`DROP TABLE automation_jobs`,
+			`ALTER TABLE automation_jobs_rebuilt RENAME TO automation_jobs`,
+			`CREATE INDEX automation_jobs_claim_idx ON automation_jobs (status, available_at)`,
+			`CREATE INDEX automation_jobs_lease_idx ON automation_jobs (status, locked_until)`,
+			`CREATE INDEX automation_jobs_target_idx ON automation_jobs (job_type, target_id, id)`,
+			`CREATE INDEX automation_jobs_account_idx ON automation_jobs (account_id)`,
+			`CREATE TRIGGER automation_jobs_event_insert
+				BEFORE INSERT ON automation_jobs
+				WHEN NEW.job_type IN ('webhook_delivery', 'workflow_run')
+				  AND NOT EXISTS (SELECT 1 FROM automation_events WHERE id = NEW.event_id)
+				BEGIN SELECT RAISE(ABORT, 'automation_jobs.event_id names no automation event'); END`,
+			`CREATE TRIGGER automation_jobs_event_delete
+				AFTER DELETE ON automation_events
+				BEGIN DELETE FROM automation_jobs
+					WHERE event_id = OLD.id AND job_type IN ('webhook_delivery', 'workflow_run'); END`,
+			`CREATE TRIGGER automation_jobs_edit_operation_insert
+				BEFORE INSERT ON automation_jobs
+				WHEN NEW.job_type = 'telegram_message_edit'
+				  AND NOT EXISTS (SELECT 1 FROM message_edit_operations WHERE public_id = NEW.event_id)
+				BEGIN SELECT RAISE(ABORT, 'automation_jobs.event_id names no message edit operation'); END`,
+			`CREATE TRIGGER message_edit_operations_job_delete
+				AFTER DELETE ON message_edit_operations
+				BEGIN DELETE FROM automation_jobs
+					WHERE event_id = OLD.public_id AND job_type = 'telegram_message_edit'; END`,
+			`CREATE TRIGGER automation_jobs_channel_copy_insert
+				BEFORE INSERT ON automation_jobs
+				WHEN NEW.job_type = 'telegram_channel_copy'
+				  AND NOT EXISTS (
+					SELECT 1 FROM channel_copy_operations o
+					WHERE NEW.event_id = o.public_id || '#run-' || o.run_number
+					  AND NEW.account_id = o.destination_account_id
+					  AND NEW.owner_user_id = o.user_id
+					  AND NEW.target_id = o.destination_channel_id
+				  )
+				BEGIN SELECT RAISE(ABORT, 'automation_jobs.event_id names no matching channel copy run'); END`,
+			`CREATE TRIGGER channel_copy_operation_job_delete
+				AFTER DELETE ON channel_copy_operations
+				BEGIN DELETE FROM automation_jobs
+					WHERE job_type = 'telegram_channel_copy'
+					  AND event_id LIKE OLD.public_id || '#run-%'; END`,
+		},
+	},
+	{
+		version: 28,
+		name:    "hardware_resource_samples",
+		stmts: []string{
+			`CREATE TABLE hardware_resource_samples (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				sampled_at TEXT NOT NULL UNIQUE CHECK (length(trim(sampled_at)) > 0),
+				cpu_percent REAL CHECK (cpu_percent IS NULL OR (cpu_percent >= 0 AND cpu_percent <= 100)),
+				memory_used_bytes INTEGER CHECK (memory_used_bytes IS NULL OR memory_used_bytes >= 0),
+				memory_total_bytes INTEGER CHECK (memory_total_bytes IS NULL OR memory_total_bytes > 0),
+				disk_used_bytes INTEGER CHECK (disk_used_bytes IS NULL OR disk_used_bytes >= 0),
+				disk_total_bytes INTEGER CHECK (disk_total_bytes IS NULL OR disk_total_bytes > 0)
+			)`,
+			`CREATE INDEX hardware_resource_sampled_at_idx
+			 ON hardware_resource_samples (sampled_at)`,
+		},
+	},
+	{
+		version: 29,
+		name:    "hardware_network_rates",
+		stmts: []string{
+			`ALTER TABLE hardware_resource_samples
+			 ADD COLUMN network_rx_bytes_per_second REAL
+			 CHECK (network_rx_bytes_per_second IS NULL OR network_rx_bytes_per_second >= 0)`,
+			`ALTER TABLE hardware_resource_samples
+			 ADD COLUMN network_tx_bytes_per_second REAL
+			 CHECK (network_tx_bytes_per_second IS NULL OR network_tx_bytes_per_second >= 0)`,
+		},
+	},
+	{
+		version: 30,
+		name:    "workflow_display_metadata",
+		stmts: []string{
+			`ALTER TABLE workflows ADD COLUMN name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE workflows ADD COLUMN description TEXT NOT NULL DEFAULT ''`,
+			`UPDATE workflows
+			 SET name = COALESCE(
+			  NULLIF(trim((SELECT title FROM managed_channels WHERE id = workflows.managed_channel_id)), ''),
+			  'ورک‌فلو ' || workflows.id
+			 )`,
+		},
+	},
+	{
+		version:                 31,
+		name:                    "owner_scoped_category_names",
+		rebuildsReferencedTable: true,
+		stmts: []string{
+			`ALTER TABLE categories RENAME TO categories_v30`,
+			`CREATE TABLE categories_rebuilt (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				name TEXT NOT NULL COLLATE NOCASE CHECK (length(trim(name)) > 0),
+				description TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				owner_user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+				name_scope_user_id INTEGER NOT NULL DEFAULT 0
+			)`,
+			`INSERT INTO categories_rebuilt
+				(id, name, description, created_at, updated_at, owner_user_id, name_scope_user_id)
+			 SELECT id, name, description, created_at, updated_at, owner_user_id,
+			  COALESCE(owner_user_id, 0)
+			 FROM categories_v30`,
+			`DROP TABLE categories_v30`,
+			`ALTER TABLE categories_rebuilt RENAME TO categories`,
+			`CREATE INDEX categories_owner_idx ON categories (owner_user_id)`,
+			`CREATE UNIQUE INDEX categories_owner_name_idx
+			 ON categories (name_scope_user_id, name COLLATE NOCASE)`,
+		},
+	},
+	{
+		version:                 32,
+		name:                    "automation_event_revision_identity",
+		rebuildsReferencedTable: true,
+		stmts: []string{
+			`CREATE TABLE automation_events_rebuilt (
+				id TEXT PRIMARY KEY,
+				type TEXT NOT NULL CHECK (length(trim(type)) > 0),
+				event_revision TEXT NOT NULL DEFAULT '',
+				network_key TEXT NOT NULL CHECK (length(trim(network_key)) > 0),
+				source_client_key TEXT NOT NULL CHECK (length(trim(source_client_key)) > 0),
+				account_id TEXT REFERENCES telegram_accounts (id) ON DELETE CASCADE,
+				source_account_id TEXT,
+				owner_user_id INTEGER,
+				managed_channel_id INTEGER NOT NULL REFERENCES managed_channels (id) ON DELETE CASCADE,
+				telegram_channel_id INTEGER NOT NULL CHECK (telegram_channel_id <> 0),
+				message_id INTEGER NOT NULL CHECK (message_id > 0),
+				grouped_id INTEGER,
+				occurred_at TEXT NOT NULL,
+				received_at TEXT NOT NULL,
+				payload TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				UNIQUE (account_id, type, network_key, telegram_channel_id, message_id, event_revision)
+			)`,
+			`INSERT INTO automation_events_rebuilt (
+				id, type, event_revision, network_key, source_client_key, account_id, source_account_id,
+				owner_user_id, managed_channel_id, telegram_channel_id, message_id,
+				grouped_id, occurred_at, received_at, payload, created_at)
+			 SELECT id, type, '', network_key, source_client_key, account_id, source_account_id,
+				owner_user_id, managed_channel_id, telegram_channel_id, message_id,
+				grouped_id, occurred_at, received_at, payload, created_at
+			 FROM automation_events`,
+			`DROP TABLE automation_events`,
+			`ALTER TABLE automation_events_rebuilt RENAME TO automation_events`,
+			`CREATE INDEX automation_events_channel_idx ON automation_events (managed_channel_id, message_id)`,
+			`CREATE INDEX automation_events_received_idx ON automation_events (received_at)`,
+			`CREATE INDEX automation_events_account_idx ON automation_events (account_id)`,
+			`CREATE TRIGGER automation_jobs_event_delete
+			 AFTER DELETE ON automation_events
+			 BEGIN
+				DELETE FROM automation_jobs
+				WHERE event_id = OLD.id AND job_type IN ('webhook_delivery', 'workflow_run');
+			 END`,
+		},
+	},
+	{
+		version: 33,
+		name:    "wordpress_monitoring_samples",
+		stmts: []string{
+			`CREATE TABLE wordpress_monitoring_samples (
+				id INTEGER PRIMARY KEY,
+				site_id INTEGER NOT NULL REFERENCES wordpress_sites (id) ON DELETE CASCADE,
+				sampled_at TEXT NOT NULL,
+				overall_status TEXT NOT NULL,
+				website_status TEXT NOT NULL,
+				public_rest_status TEXT NOT NULL,
+				authentication_status TEXT NOT NULL,
+				permission_status TEXT NOT NULL,
+				network_probe_status TEXT NOT NULL,
+				resolved_ips TEXT NOT NULL DEFAULT '[]',
+				dns_latency_ms INTEGER,
+				tcp_latency_ms INTEGER,
+				website_http_status INTEGER,
+				website_response_ms INTEGER,
+				public_rest_http_status INTEGER,
+				public_rest_response_ms INTEGER,
+				auth_http_status INTEGER,
+				auth_response_ms INTEGER,
+				error_code TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX wordpress_monitoring_site_time_idx
+			 ON wordpress_monitoring_samples (site_id, sampled_at)`,
+			`CREATE INDEX wordpress_monitoring_time_idx
+			 ON wordpress_monitoring_samples (sampled_at)`,
+		},
+	},
+	{
+		version: 34,
+		name:    "telegram_account_profiles",
+		stmts: []string{
+			`ALTER TABLE telegram_accounts ADD COLUMN remote_first_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE telegram_accounts ADD COLUMN remote_last_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE telegram_accounts ADD COLUMN avatar_photo_id INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE telegram_accounts ADD COLUMN profile_updated_at TEXT`,
+		},
+	},
 }
 
 // migrate brings the schema up to the latest version.

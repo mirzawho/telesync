@@ -1,6 +1,5 @@
 import {
   InfoIcon,
-  CopyIcon,
   Link2Icon,
   LogOutIcon,
   MoreVerticalIcon,
@@ -8,7 +7,6 @@ import {
   RadioTowerIcon,
   SendIcon,
   TagsIcon,
-  Trash2Icon,
   UnplugIcon,
 } from "lucide-react"
 import * as React from "react"
@@ -22,7 +20,8 @@ import {
   type AccountAction,
   type AccountTone,
 } from "@/lib/telegram-account"
-import type { TelegramAccount } from "@/lib/types"
+import { DataTable, type DataTableColumn } from "@/components/data-table"
+import type { TelegramAccount, TelegramServer } from "@/lib/types"
 import { Badge } from "@workspace/ui/components/badge"
 import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
 import { Button } from "@workspace/ui/components/button"
@@ -41,16 +40,6 @@ import {
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { cn } from "@workspace/ui/lib/utils"
-import {
-  Table,
-  TableActionsCell,
-  TableActionsHead,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@workspace/ui/components/table"
 
 // What is never shown is as important as what is: no session bytes, credential,
 // full phone number, or invented profile image. The phone shown in details is
@@ -132,99 +121,98 @@ export type AccountActionHandler = (
 
 export function AccountList({
   accounts,
+  servers = [],
   onAction,
-  now = Date.now(),
+  now: _now = Date.now(),
   className,
 }: {
   accounts: TelegramAccount[]
+  servers?: readonly TelegramServer[]
   onAction: AccountActionHandler
   now?: number
   className?: string
 }) {
-  return (
-    <div className="rounded-xl border bg-card">
-      <Table
-        dir="rtl"
-        data-account-list=""
-        aria-label="حساب‌های من"
-        className={className}
-      >
-        <TableHeader>
-          <TableRow>
-            <TableHead className="min-w-[240px]">حساب</TableHead>
-            <TableHead className="min-w-[150px]">سرور</TableHead>
-            <TableHead>وضعیت</TableHead>
-            <TableHead className="min-w-[170px]">آخرین اتصال</TableHead>
-            <TableActionsHead className="w-12 text-end">
-              عملیات
-            </TableActionsHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {accounts.map((account) => (
-            <AccountTableRow
-              key={account.id}
-              account={account}
-              onAction={onAction}
-              now={now}
-            />
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+  const serverNames = new Map(
+    servers.map((server) => [server.key, server.name])
   )
-}
-
-function AccountTableRow({
-  account,
-  onAction,
-  now = Date.now(),
-}: {
-  account: TelegramAccount
-  onAction: AccountActionHandler
-  now?: number
-}) {
-  const actions = accountActionsFor(account)
-  const username = account.remote_username
-  return (
-    <TableRow data-account-id={account.id}>
-      <TableCell className="min-w-[240px]">
-        <div className="flex min-w-0 items-center gap-2">
-          <AccountAvatar account={account} className="size-8" />
-          <div className="flex min-w-0 items-baseline gap-2">
-            <span className="max-w-[150px] truncate text-sm font-medium">
-              {accountTitle(account)}
-            </span>
-            {username && accountTitle(account) !== `@${username}` ? (
-              <span
-                dir="ltr"
-                className="shrink-0 text-xs text-muted-foreground"
-              >
-                @{username}
+  const columns: DataTableColumn<TelegramAccount>[] = [
+    {
+      id: "account",
+      header: "حساب",
+      headerClassName: "min-w-[240px]",
+      className: "min-w-[240px]",
+      cell: (account) => {
+        const username = account.remote_username
+        return (
+          <div className="flex min-w-0 items-center gap-4">
+            <AccountAvatar account={account} className="size-8" />
+            <div className="flex flex-col min-w-0">
+              <span className="max-w-[150px] truncate text-sm font-medium">
+                {accountTitle(account)}
               </span>
-            ) : null}
+              {username && accountTitle(account) !== `@${username}` ? (
+                <span
+                  dir="ltr"
+                  className="shrink-0 text-xs text-muted-foreground"
+                >
+                  @{username}
+                </span>
+              ) : null}
+            </div>
           </div>
-        </div>
-      </TableCell>
-      <TableCell>
-        {serverLabel(account.server_key, account.network_type)}
-      </TableCell>
-      <TableCell>
-        <AccountStatusBadge account={account} />
-      </TableCell>
-      <TableCell dir="ltr" className="text-start">
-        {formatAccountDate(account.last_connected_at)}
-      </TableCell>
-      <TableActionsCell className="w-12 text-end">
-        {actions.length > 0 && (
-          <AccountMenu
-            account={account}
-            actions={actions}
-            onAction={onAction}
-          />
-        )}
-      </TableActionsCell>
-    </TableRow>
+        )
+      },
+    },
+    {
+      id: "server",
+      header: "سرور",
+      headerClassName: "min-w-[150px]",
+      cell: (account) =>
+        serverLabel(
+          account.server_key,
+          account.network_type,
+          serverNames.get(account.server_key)
+        ),
+    },
+    {
+      id: "status",
+      header: "وضعیت",
+      cell: (account) => <AccountStatusBadge account={account} />,
+    },
+    {
+      id: "last-connected",
+      header: "آخرین اتصال",
+      headerClassName: "min-w-[170px]",
+      cell: (account) => formatAccountDate(account.last_connected_at),
+      className: "text-start",
+      dir: "ltr",
+    },
+  ]
+
+  return (
+    <div dir="rtl" className="rounded-xl border bg-card">
+      <DataTable<TelegramAccount>
+        rows={accounts}
+        columns={columns}
+        getRowKey={(account) => account.id}
+        getRowProps={(account) => ({ "data-account-id": account.id })}
+        scrollLabel="جدول حساب‌های من"
+        className={className}
+        actionsHeader="عملیات"
+        actionsHeaderClassName="w-12 text-end"
+        actionsCellClassName="w-12 text-end"
+        actions={(account) => {
+          const actions = accountActionsFor(account)
+          return actions.length > 0 ? (
+            <AccountMenu
+              account={account}
+              actions={actions}
+              onAction={onAction}
+            />
+          ) : null
+        }}
+      />
+    </div>
   )
 }
 
@@ -291,18 +279,9 @@ function AccountMenu({
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => onAction(account, "logout")}>
               <LogOutIcon />
-              خروج از حساب تلگرام
+              خروج از حساب کاربری
             </DropdownMenuItem>
           </>
-        )}
-        {has("remove") && (
-          <DropdownMenuItem
-            variant="destructive"
-            onClick={() => onAction(account, "remove")}
-          >
-            <Trash2Icon />
-            حذف حساب
-          </DropdownMenuItem>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -330,9 +309,11 @@ function DetailRow({
 // so the dialog's portal cannot be the only place this content exists.
 export function AccountDetailsContent({
   account,
+  servers = [],
   now = Date.now(),
 }: {
   account: TelegramAccount | null
+  servers?: readonly TelegramServer[]
   now?: number
 }) {
   if (!account) return null
@@ -343,57 +324,31 @@ export function AccountDetailsContent({
         <h3 className="max-w-full text-lg font-bold break-words">
           {accountTitle(account)}
         </h3>
-        {account.remote_username &&
-          accountTitle(account) !== `@${account.remote_username}` && (
-            <p dir="ltr" className="text-sm text-muted-foreground">
-              @{account.remote_username}
-            </p>
-          )}
-        <AccountStatusBadge account={account} className="mt-1" />
-        <p className="text-xs text-muted-foreground">
-          {serverLabel(account.server_key, account.network_type)}
-        </p>
-      </div>
 
-      <div className="divide-y rounded-lg bg-muted/30 px-3">
-        <DetailRow label="سرور">
-          {serverLabel(account.server_key, account.network_type)}
-        </DetailRow>
-        <DetailRow label="وضعیت اتصال">
-          <AccountStatusBadge account={account} />
-        </DetailRow>
-        <DetailRow label="شماره تلفن">
-          <span dir="ltr" className="inline-block">
+        <div dir="ltr" className="flex flex-nowrap items-center gap-2 text-xs text-muted-foreground">
+          <span>
+            {account.remote_username ? (
+              <span dir="ltr">@{account.remote_username}</span>
+            ) : (
+              "—"
+            )}
+          </span>
+
+          <div className="size-1 bg-muted-foreground rounded-full"></div>
+
+          <span>
             {account.phone_number_masked || "—"}
           </span>
-        </DetailRow>
-        <DetailRow label="آخرین اتصال">
-          <span dir="ltr" className="inline-block">
-            {formatAccountDate(account.last_connected_at)}
-          </span>
-        </DetailRow>
-      </div>
 
-      <div className="mt-3 flex items-center justify-between gap-3 text-xs text-muted-foreground">
-        <span>جزئیات فنی</span>
-        <div className="flex min-w-0 items-center gap-2">
-          <span dir="ltr" className="truncate font-mono">
-            {account.id}
+          <div className="size-1 bg-muted-foreground rounded-full"></div>
+
+          <span>
+            {serverLabel(
+              account.server_key,
+              account.network_type,
+              servers.find((server) => server.key === account.server_key)?.name
+            )}
           </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-label="کپی شناسهٔ حساب"
-            onClick={() => {
-              if (typeof navigator !== "undefined" && navigator.clipboard) {
-                void navigator.clipboard.writeText(account.id)
-              }
-            }}
-          >
-            <CopyIcon />
-            کپی
-          </Button>
         </div>
       </div>
     </div>
@@ -402,13 +357,17 @@ export function AccountDetailsContent({
 
 export function AccountDetailsDialog({
   account,
+  servers = [],
   open,
   onOpenChange,
+  onLogout,
   now = Date.now(),
 }: {
   account: TelegramAccount | null
+  servers?: readonly TelegramServer[]
   open: boolean
   onOpenChange: (open: boolean) => void
+  onLogout: (account: TelegramAccount) => void
   now?: number
 }) {
   return (
@@ -420,7 +379,27 @@ export function AccountDetailsDialog({
             اطلاعات حساب تلگرامی شما
           </DialogDescription>
         </DialogHeader>
-        <AccountDetailsContent account={account} now={now} />
+        <div className="flex flex-col gap-4">
+          <AccountDetailsContent
+            account={account}
+            servers={servers}
+            now={now}
+          />
+          {account ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="w-full text-destructive"
+              onClick={() => {
+                onOpenChange(false)
+                onLogout(account)
+              }}
+            >
+              <LogOutIcon data-icon="inline-start" />
+              خروج از حساب کاربری
+            </Button>
+          ) : null}
+        </div>
       </DialogContent>
     </Dialog>
   )

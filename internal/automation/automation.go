@@ -24,6 +24,7 @@ type EventType string
 
 // EventMessageCreated is a new message appearing in a managed source channel.
 const EventMessageCreated EventType = "telegram.message.created"
+const EventMessageEdited EventType = "telegram.message.edited"
 
 // EventIDPrefix marks an event id in logs and API responses. The id itself is
 // derived from the event identity, never generated at random, so a replayed
@@ -47,30 +48,20 @@ func MediaURLPath(clientKey string, telegramChannelID int64, messageID int) stri
 		"/messages/" + strconv.FormatInt(int64(messageID), 10) + "/media"
 }
 
-// APIMount is the prefix the API is served under, which is the mount plus the
-// /api/v1 namespace.
-//
-// A media path is stated below this, so resolving one needs it: joining a media
-// path to the bare mount would silently produce a URL that 404s. Keeping the
-// join here means a caller cannot forget the namespace.
-func APIMount(basePath string) string {
-	return strings.TrimSuffix(basePath, "/") + "/api/v1"
-}
-
 // AbsoluteMediaURL resolves a stored media path against the externally
 // reachable origin.
 //
-// mount is what APIMount returns, not the bare BasePath. publicBaseURL is the
-// operator's declared origin with or without a trailing slash.
+// mediaPath is relative to the API namespace. The API is always mounted at the
+// origin root, independent of the admin panel path.
 //
 // ok is false when the deployment has not named an origin. In that case no URL
 // is produced at all: a receiver must never be handed a link that cannot be
 // opened, and an absolute-looking guess would be worse than an honest absence.
-func AbsoluteMediaURL(publicBaseURL, mount, mediaPath string) (string, bool) {
+func AbsoluteMediaURL(publicBaseURL, mediaPath string) (string, bool) {
 	if publicBaseURL == "" || mediaPath == "" {
 		return "", false
 	}
-	return strings.TrimSuffix(publicBaseURL, "/") + strings.TrimSuffix(mount, "/") + mediaPath, true
+	return strings.TrimSuffix(publicBaseURL, "/") + "/api/v1" + mediaPath, true
 }
 
 // MessagePayload is the durable snapshot of one source message. It holds what
@@ -103,6 +94,7 @@ type MessagePayload struct {
 type MessageEvent struct {
 	ID              string
 	Type            EventType
+	EventRevision   string
 	NetworkKey      string
 	SourceClientKey string
 	// AccountID is the owning account. It is empty only on a legacy row that
@@ -158,6 +150,9 @@ const (
 	// Telegram message. Its target key scopes ordering to one client/channel/
 	// message tuple, so independent edits remain runnable concurrently.
 	JobTelegramMessageEdit JobKind = "telegram_message_edit"
+	// JobTelegramChannelCopy is one durable range copy. EventID includes the
+	// operation's resume generation; its owner is the exact destination account.
+	JobTelegramChannelCopy JobKind = "telegram_channel_copy"
 )
 
 // JobStatus is the lifecycle state of one queued unit of work.

@@ -1,19 +1,26 @@
 import {
-  Link,
   redirect,
   useNavigation,
+  useRevalidator,
   useSearchParams,
   useSubmit,
 } from "react-router"
 import { FolderTreeIcon, MoreHorizontalIcon, PlusIcon } from "lucide-react"
 import * as React from "react"
 
+import { DataPagination } from "@/components/data-pagination"
+import { DataTable, type DataTableColumn } from "@/components/data-table"
+import { DataToolbar } from "@/components/data-toolbar"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { PageHeader } from "@/components/page-header"
 import { PageError, PageShell, pageMeta, section } from "@/lib/page"
-import { faDateTime, faDigits } from "@/components/persian-digits"
-import { SearchInput } from "@/components/search-input"
-import { EmptyState, ErrorState, LoadingState } from "@/components/states"
+import { faDateTime } from "@/components/persian-digits"
+import {
+  EmptyState,
+  EmptyStateSurface,
+  ErrorState,
+  LoadingState,
+} from "@/components/states"
 import { SubmitButton } from "@/components/submit-button"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -39,23 +46,27 @@ import {
   FieldLabel,
 } from "@workspace/ui/components/field"
 import { useToast } from "@workspace/ui/components/toast"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@workspace/ui/components/table"
 
-import { ApiError, apiRequest } from "@/lib/api"
+import { ApiError, apiRequest, isConnectionError } from "@/lib/api"
+import {
+  ensureAppResource,
+  invalidateAppResource,
+  invalidateAppResourcePrefix,
+} from "@/lib/app-resources"
 import { LOGIN_REDIRECT_TO, requireSession } from "@/lib/session"
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
+  pageCorrectionHref,
+  pageParams,
+  readPageSize,
+} from "@/lib/pagination"
 import { strip, requestURL } from "@/path"
 import type { Category } from "@/lib/types"
 
 import type { Route } from "./+types/categories"
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = DEFAULT_PAGE_SIZE
 
 interface CategoryList {
   categories: Category[]
@@ -70,9 +81,12 @@ type LoaderData =
       status: "ok"
       categories: Category[]
       currentPage: number
+      pageSize: number
+      total: number | null
+      totalPages: number | null
       hasMore: boolean
       q: string
-      canManage: boolean
+      canCreate: boolean
       page: PageTitle
     }
   | { status: "forbidden"; message: string; page: PageTitle }
@@ -93,31 +107,42 @@ function loginRedirect(request: Request): Response {
 export async function clientLoader({
   request,
   context,
-}: Route.LoaderArgs): Promise<LoaderData> {
+}: Route.LoaderArgs): Promise<LoaderData | Response> {
   const { token, me } = await requireSession(request)
   const url = requestURL(request)
   const q = (url.searchParams.get("q") ?? "").trim()
   const currentPage = positiveInt(url.searchParams.get("page"))
+  const pageSize = readPageSize(url.searchParams.get("per_page"))
   // `page` is the loader key the layout's header reads for the breadcrumb title.
   const page: PageTitle = { title: "دسته‌بندی‌ها" }
 
   try {
-    const { data, meta } = await apiRequest<CategoryList>(
-      "GET",
+    const { data, meta } = await ensureAppResource<CategoryList>(
+      token,
       "/local/categories",
-      {
-        token,
-        // Only the documented query parameters: an unknown one is a 400.
-        query: { page: currentPage, per_page: PAGE_SIZE, q: q || undefined },
-      }
+      { page: currentPage, per_page: pageSize, q: q || undefined }
     )
+    const total = meta.total ?? null
+    const totalPages = meta.total_pages ?? null
+    const correction = pageCorrectionHref(
+      url,
+      currentPage,
+      pageSize,
+      total,
+      totalPages
+    )
+    if (correction) return redirect(strip(correction))
     return {
       status: "ok",
       categories: data.categories ?? [],
       currentPage,
+      pageSize,
+      total,
+      totalPages,
       hasMore: meta.has_more ?? false,
       q,
-      canManage: Boolean(me.access?.categories),
+      canCreate:
+        me.id === 0 || (me.permissions?.global.includes("categories.create") ?? false),
       page,
     }
   } catch (error) {
@@ -147,6 +172,7 @@ interface FormErrors {
 
 interface CategoryActionData {
   error?: string
+  connectionError?: boolean
   intent?: string
   // Echoed back so the dialog reopens with what the user typed.
   values?: { id?: string; name?: string; description?: string }
@@ -183,6 +209,8 @@ export async function clientAction({
         `/local/categories/${id}`,
         { token }
       )
+      invalidateAppResource(token, "/local/categories")
+      invalidateAppResourcePrefix(token, "/local/categories/")
       message = "دسته‌بندی حذف شد."
     } else {
       if (!name) {
@@ -200,6 +228,8 @@ export async function clientAction({
           token,
           body,
         })
+        invalidateAppResource(token, "/local/categories")
+        invalidateAppResourcePrefix(token, "/local/categories/")
         message = "دسته‌بندی ساخته شد."
       } else {
         await apiRequest<{ category: Category }>(
@@ -207,6 +237,8 @@ export async function clientAction({
           `/local/categories/${id}`,
           { token, body }
         )
+        invalidateAppResource(token, "/local/categories")
+        invalidateAppResourcePrefix(token, "/local/categories/")
         message = "تغییرات ذخیره شد."
       }
     }
@@ -218,6 +250,9 @@ export async function clientAction({
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.status === 401) throw loginRedirect(request)
+      if (isConnectionError(error)) {
+        return { intent, values, connectionError: true }
+      }
       if (error.isForbidden) {
         return { error: "شما مجوز این عمل را ندارید.", intent, values }
       }
@@ -241,87 +276,91 @@ export const handle = section("دسته‌بندی‌ها")
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   return (
     <PageShell title="دسته‌بندی‌ها">
-      <PageError error={error} />
+      <PageError error={error} title="دسته‌بندی‌ها" />
     </PageShell>
   )
 }
 
 // Physical left, not RTL start: the actions column stays pinned while the
 // table scrolls under it, and bg-background keeps text from showing through.
-const ACTIONS_HEAD = "sticky left-0 z-20 w-12 bg-background text-end"
+const ACTIONS_HEAD = "w-12 text-end"
 const ACTIONS_CELL = "sticky left-0 z-10 bg-background text-end"
+
+const categoryColumns: DataTableColumn<Category>[] = [
+  {
+    id: "name",
+    header: "نام",
+    cell: (category) => <span className="font-medium">{category.name}</span>,
+  },
+  {
+    id: "description",
+    header: "توضیحات",
+    cell: (category) => (
+      <span title={category.description || undefined}>
+        {category.description || "—"}
+      </span>
+    ),
+    className: "text-muted-foreground",
+  },
+  {
+    id: "created-at",
+    header: "تاریخ ایجاد",
+    cell: (category) => faDateTime(category.created_at),
+    className: "text-muted-foreground",
+  },
+]
 
 // Single-line cells keep row heights even; the container scrolls instead of
 // the page, so no wrapper is added around the shared Table.
 export function CategoriesTable({
   categories,
-  canManage,
   onEdit,
   onDelete,
 }: {
   categories: Category[]
-  canManage: boolean
   onEdit: (category: Category) => void
   onDelete: (category: Category) => void
 }) {
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>نام</TableHead>
-          <TableHead>توضیحات</TableHead>
-          <TableHead>تاریخ ایجاد</TableHead>
-          <TableHead className={ACTIONS_HEAD}>
-            <span className="sr-only">عملیات</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {categories.map((category) => (
-          <TableRow key={category.id}>
-            <TableCell className="font-medium">{category.name}</TableCell>
-            <TableCell
-              className="text-muted-foreground"
-              title={category.description || undefined}
-            >
-              {category.description || "—"}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {faDateTime(category.created_at)}
-            </TableCell>
-            <TableCell className={ACTIONS_CELL}>
-              {canManage && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`عملیات دسته‌بندی ${category.name}`}
-                      />
-                    }
-                  >
-                    <MoreHorizontalIcon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => onEdit(category)}>
-                      ویرایش
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onClick={() => onDelete(category)}
-                    >
-                      حذف
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <DataTable<Category>
+      rows={categories}
+      getRowKey={(category) => category.id}
+      columns={categoryColumns}
+      actionsHeader={<span className="sr-only">عملیات</span>}
+      actionsHeaderClassName={ACTIONS_HEAD}
+      actionsCellClassName={ACTIONS_CELL}
+      actions={(category) => (
+        <>
+          {category.can_manage && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`عملیات دسته‌بندی ${category.name}`}
+                  />
+                }
+              >
+                <MoreHorizontalIcon />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => onEdit(category)}>
+                  ویرایش
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  onClick={() => onDelete(category)}
+                >
+                  حذف
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </>
+      )}
+    />
   )
 }
 
@@ -330,6 +369,7 @@ export default function Categories({
   actionData,
 }: Route.ComponentProps) {
   const navigation = useNavigation()
+  const revalidator = useRevalidator()
   const { toast } = useToast()
   const submit = useSubmit()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -351,6 +391,19 @@ export default function Categories({
   const [q, setQ] = React.useState(
     loaderData.status === "ok" ? loaderData.q : ""
   )
+  const changePage = (page: number) => {
+    const next = pageParams(
+      searchParams,
+      page,
+      loaderData.status === "ok" ? loaderData.pageSize : PAGE_SIZE
+    )
+    setSearchParams(next, { preventScrollReset: true })
+  }
+  const changePageSize = (pageSize: number) => {
+    setSearchParams(pageParams(searchParams, 1, pageSize), {
+      preventScrollReset: true,
+    })
+  }
 
   React.useEffect(() => {
     if (loaderData.status === "ok") setQ(loaderData.q)
@@ -383,7 +436,12 @@ export default function Categories({
   // A successful save redirects (actionData becomes undefined); close then.
   const wasSubmitting = React.useRef(false)
   React.useEffect(() => {
-    if (wasSubmitting.current && !submitting && !actionData?.error) {
+    if (
+      wasSubmitting.current &&
+      !submitting &&
+      !actionData?.error &&
+      !actionData?.connectionError
+    ) {
       setForm(null)
       setDeleting(null)
       // A redirect carries no payload, so the intent captured above says what
@@ -444,7 +502,7 @@ export default function Categories({
         title="دسته‌بندی‌ها"
         description="کانال‌های تلگرامی را گروه‌بندی کنید تا پیدا کردن و مدیریت آن‌ها ساده‌تر شود."
         actions={
-          loaderData.status === "ok" && loaderData.canManage ? (
+          loaderData.status === "ok" && loaderData.canCreate ? (
             <Button onClick={() => setForm("new")}>
               <PlusIcon data-icon="inline-start" />
               دسته‌بندی جدید
@@ -454,43 +512,46 @@ export default function Categories({
       />
 
       {loaderData.status !== "ok" ? (
-        <ErrorState
-          title={
-            loaderData.status === "forbidden" ? "دسترسی مجاز نیست" : undefined
-          }
-          message={loaderData.message}
-          onRetry={() => window.location.reload()}
-        />
+        loaderData.status === "forbidden" ? (
+          <ErrorState title="دسترسی مجاز نیست" message={loaderData.message} />
+        ) : (
+          <ErrorState
+            title="بارگذاری دسته‌بندی‌ها ناموفق بود"
+            message={loaderData.message}
+            onRetry={() => revalidator.revalidate()}
+          />
+        )
       ) : (
         <>
-          <form
-            onSubmit={onSearch}
-            className="flex flex-wrap items-center gap-2"
-            role="search"
-          >
-            <SearchInput
-              name="q"
-              value={q}
-              onChange={setQ}
-              placeholder="جستجوی دسته‌بندی…"
-              className="w-full sm:w-72"
+          <form onSubmit={onSearch} role="search">
+            <DataToolbar
+              search={{
+                name: "q",
+                value: q,
+                onChange: setQ,
+                placeholder: "جستجوی دسته‌بندی…",
+              }}
+              actions={
+                loaderData.q ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setQ("")
+                      setSearchParams({})
+                    }}
+                  >
+                    پاک کردن فیلترها
+                  </Button>
+                ) : null
+              }
             />
-            {loaderData.q && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setQ("")
-                  setSearchParams({})
-                }}
-              >
-                پاک کردن فیلترها
-              </Button>
-            )}
           </form>
 
-          <div className="rounded-xl border bg-card">
+          <EmptyStateSurface
+            empty={!loading && loaderData.categories.length === 0}
+          >
             {loading ? (
               <LoadingState label="در حال بارگذاری دسته‌بندی‌ها…" />
             ) : loaderData.categories.length === 0 ? (
@@ -507,7 +568,7 @@ export default function Categories({
                     : "اولین دسته را بسازید تا کانال‌ها را سازمان‌دهی کنید."
                 }
                 action={
-                  !loaderData.q && loaderData.canManage ? (
+                  !loaderData.q && loaderData.canCreate ? (
                     <Button
                       variant="outline"
                       size="sm"
@@ -522,37 +583,39 @@ export default function Categories({
             ) : (
               <CategoriesTable
                 categories={loaderData.categories}
-                canManage={loaderData.canManage}
                 onEdit={openEdit}
                 onDelete={setDeleting}
               />
             )}
-          </div>
+          </EmptyStateSurface>
 
-          <nav
-            className="flex items-center justify-between"
-            aria-label="صفحه‌بندی"
-          >
-            <p className="text-xs text-muted-foreground">
-              صفحه {faDigits(loaderData.currentPage)}
-            </p>
-            <div className="flex items-center gap-2">
-              <PageLink
-                params={searchParams}
-                target={loaderData.currentPage - 1}
-                enabled={loaderData.currentPage > 1 && !loading}
-              >
-                صفحه قبل
-              </PageLink>
-              <PageLink
-                params={searchParams}
-                target={loaderData.currentPage + 1}
-                enabled={loaderData.hasMore && !loading}
-              >
-                صفحه بعد
-              </PageLink>
-            </div>
-          </nav>
+          <DataPagination
+            pagination={{
+              ...(loaderData.total === null
+                ? {
+                    kind: "unknown-total" as const,
+                    previousPage:
+                      loaderData.currentPage > 1
+                        ? loaderData.currentPage - 1
+                        : undefined,
+                    nextPage: loaderData.hasMore
+                      ? loaderData.currentPage + 1
+                      : undefined,
+                  }
+                : {
+                    kind: "known-total" as const,
+                    total: loaderData.total,
+                    totalPages: loaderData.totalPages ?? undefined,
+                  }),
+              page: loaderData.currentPage,
+              pageSize: loaderData.pageSize,
+              allowedPageSizes: [...PAGE_SIZE_OPTIONS],
+              pageItemCount: loaderData.categories.length,
+              disabled: loading,
+              onPageChange: changePage,
+              onPageSizeChange: changePageSize,
+            }}
+          />
         </>
       )}
 
@@ -595,35 +658,6 @@ export default function Categories({
         }}
       />
     </div>
-  )
-}
-
-function PageLink({
-  params,
-  target,
-  enabled,
-  children,
-}: {
-  params: URLSearchParams
-  target: number
-  enabled: boolean
-  children: React.ReactNode
-}) {
-  const next = new URLSearchParams(params)
-  if (target <= 1) next.delete("page")
-  else next.set("page", String(target))
-  const query = next.toString()
-  const to = query ? `?${query}` : "?"
-
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      disabled={!enabled}
-      render={enabled ? <Link to={to} preventScrollReset /> : undefined}
-    >
-      {children}
-    </Button>
   )
 }
 
@@ -712,14 +746,7 @@ function CategoryDialog({
               برای ویرایش، ارسال خالی این فیلد توضیحات را پاک می‌کند.
             </FieldDescription>
           </Field>
-          {error && (
-            <p
-              role="alert"
-              className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
-            >
-              {error}
-            </p>
-          )}
+
           <DialogFooter>
             <Button
               type="button"

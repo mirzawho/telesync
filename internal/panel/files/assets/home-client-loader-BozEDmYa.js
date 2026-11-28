@@ -1,0 +1,1 @@
+import{D as e}from"./utils-QtLids5q.js";async function t(){return e(`/dashboard`)}export{t as clientLoader};

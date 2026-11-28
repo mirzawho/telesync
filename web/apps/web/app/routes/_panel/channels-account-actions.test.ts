@@ -10,17 +10,33 @@ import {
   createdChannelNavigation,
   shouldShowNoAccountsState,
 } from "./channels"
+import { setToken } from "@/lib/session"
 
 const ACCOUNT_ID = "acc_aaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 test("cached channel workspace is not replaced by the no-account state for offline accounts", () => {
-  assert.equal(shouldShowNoAccountsState([{ id: ACCOUNT_ID, server_key: "official", network_type: "telegram", status: "disconnected" }], undefined), false)
+  assert.equal(
+    shouldShowNoAccountsState(
+      [
+        {
+          id: ACCOUNT_ID,
+          server_key: "official",
+          network_type: "telegram",
+          status: "disconnected",
+        },
+      ],
+      undefined
+    ),
+    false
+  )
   assert.equal(shouldShowNoAccountsState([], undefined), true)
   assert.equal(shouldShowNoAccountsState([], "accounts unavailable"), false)
 })
 
 test("the true no-account state retains its add-account action", () => {
-  const html = renderToStaticMarkup(createElement(NoAccountsState, { onAdd: () => undefined }))
+  const html = renderToStaticMarkup(
+    createElement(NoAccountsState, { onAdd: () => undefined })
+  )
   assert.match(html, /data-slot="no-accounts-message"/)
   assert.match(html, /data-slot="add-account-action"/)
   assert.match(html, /افزودن حساب/)
@@ -43,12 +59,27 @@ test("created channel navigation selects the created account, not its server key
 })
 
 test("account-scoped discovery errors name account state, channel availability, and permission", () => {
-  assert.match(channelDiscoveryErrorText("account_not_connected"), /حساب متصل نیست/)
-  assert.match(channelDiscoveryErrorText("account_reconnecting"), /حساب در حال اتصال دوباره/)
-  assert.match(channelDiscoveryErrorText("needs_auth"), /این حساب به احراز هویت نیاز دارد/)
-  assert.match(channelDiscoveryErrorText("channel_not_found"), /برای حساب انتخاب‌شده در دسترس نیست/)
+  assert.match(
+    channelDiscoveryErrorText("account_not_connected"),
+    /حساب متصل نیست/
+  )
+  assert.match(
+    channelDiscoveryErrorText("account_reconnecting"),
+    /حساب در حال اتصال دوباره/
+  )
+  assert.match(
+    channelDiscoveryErrorText("needs_auth"),
+    /این حساب به احراز هویت نیاز دارد/
+  )
+  assert.match(
+    channelDiscoveryErrorText("channel_not_found"),
+    /برای حساب انتخاب‌شده در دسترس نیست/
+  )
   assert.match(channelDiscoveryErrorText("forbidden"), /این حساب اجازه/)
-  assert.doesNotMatch(channelDiscoveryErrorText("worker_unavailable"), /سرور تلگرام/)
+  assert.doesNotMatch(
+    channelDiscoveryErrorText("worker_unavailable"),
+    /سرور تلگرام/
+  )
 })
 
 async function callAction(intent: string) {
@@ -63,6 +94,7 @@ async function callAction(intent: string) {
       removeItem: () => undefined,
     },
   } as unknown as Window & typeof globalThis
+  setToken("test-token")
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? "GET"
@@ -104,16 +136,22 @@ test("join action routes by explicit account_id without requiring a server ident
     notice: "به کانال پیوستید و در فهرست محلی ثبت شد.",
     intent: "join",
   })
-  assert.deepEqual(calls.map(({ url, method }) => [new URL(url).pathname, method]), [
-    ["/api/v1/auth/me", "GET"],
-    [`/api/v1/telegram/accounts/${ACCOUNT_ID}/channels/123/join`, "POST"],
-  ])
+  assert.deepEqual(
+    calls.map(({ url, method }) => [new URL(url).pathname, method]),
+    [
+      ["/api/v1/auth/me", "GET"],
+      [`/api/v1/telegram/accounts/${ACCOUNT_ID}/channels/123/join`, "POST"],
+    ]
+  )
 })
 
 test("define action discovers and joins on the same explicit account", async () => {
   const { calls } = await callAction("define")
-  assert.deepEqual(calls.slice(1).map(({ url, method }) => [new URL(url).pathname, method]), [
-    [`/api/v1/telegram/accounts/${ACCOUNT_ID}/channels/find`, "GET"],
-    [`/api/v1/telegram/accounts/${ACCOUNT_ID}/channels/123/join`, "POST"],
-  ])
+  assert.deepEqual(
+    calls.slice(1).map(({ url, method }) => [new URL(url).pathname, method]),
+    [
+      [`/api/v1/telegram/accounts/${ACCOUNT_ID}/channels/find`, "GET"],
+      [`/api/v1/telegram/accounts/${ACCOUNT_ID}/channels/123/join`, "POST"],
+    ]
+  )
 })

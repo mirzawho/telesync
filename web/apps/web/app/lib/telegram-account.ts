@@ -18,11 +18,7 @@ export type AccountTone = "ok" | "busy" | "warn" | "off" | "bad"
 
 // AccountConnection is the coarse state the list and the pickers reason about.
 export type AccountConnection =
-  | "connected"
-  | "connecting"
-  | "needs_login"
-  | "disconnected"
-  | "error"
+  "connected" | "connecting" | "needs_login" | "disconnected" | "error"
 
 export const accountStatusLabels: Record<string, string> = {
   connected: "متصل",
@@ -89,8 +85,10 @@ export function isAccountConnected(account: TelegramAccount): boolean {
 // as the key itself rather than described as something it may not be.
 export function serverLabel(
   serverKey: string,
-  networkType?: TelegramAccount["network_type"]
+  networkType?: TelegramAccount["network_type"],
+  configuredName?: string
 ): string {
+  if (configuredName?.trim()) return configuredName.trim()
   if (networkType === "custom") return "سرور اختصاصی"
   if (networkType === "telegram") return "رسمی تلگرام"
   return serverKey
@@ -134,29 +132,21 @@ export function accountOriginLabel(
 
 // AccountAction is one thing the panel offers to do to an account.
 export type AccountAction =
-  | "connect"
-  | "disconnect"
-  | "logout"
-  | "remove"
-  | "details"
-  | "channels"
+  "connect" | "disconnect" | "logout" | "remove" | "details" | "channels"
 
 // accountActionsFor lists what is offered for an account in its current state.
 //
-// The destructive pair is deliberately narrow: `remove` deletes the record and
-// is offered whenever the account exists, `logout` ends the remote session and
-// is offered only for one that has a session to end. Disconnecting an account
-// that is not connected would be a lie about an effect.
+// Logout is the single account retirement action; disconnect remains a
+// reversible transport action.
 export function accountActionsFor(account: TelegramAccount): AccountAction[] {
   const connected = isAccountConnected(account)
   const gone = account.status === "removed"
   const actions: AccountAction[] = []
   if (!gone && !connected) actions.push("connect")
   if (connected) actions.push("disconnect")
-  if (connected) actions.push("logout")
+  if (!gone) actions.push("logout")
   if (!gone) actions.push("details")
   if (!gone) actions.push("channels")
-  if (!gone) actions.push("remove")
   return actions
 }
 
@@ -183,16 +173,16 @@ export function loginMethodsOf(server: {
 
 // Preserve the backend's capability report while adapting server rows for the
 // account wizard. Missing capabilities remain missing; the UI never infers them.
-export function wizardServersOf(
-  servers: readonly TelegramServer[]
-): {
+export function wizardServersOf(servers: readonly TelegramServer[]): {
   key: string
+  name?: string
   type: string
   network_type: TelegramAccount["network_type"]
   login_methods?: TelegramServer["login_methods"]
 }[] {
   return servers.map((server) => ({
     key: server.key,
+    ...(server.name?.trim() ? { name: server.name.trim() } : {}),
     type: server.type,
     network_type: server.type === "custom" ? "custom" : "telegram",
     ...(Array.isArray(server.login_methods)

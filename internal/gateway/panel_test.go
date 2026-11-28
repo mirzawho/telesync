@@ -27,7 +27,7 @@ var panelTree = fstest.MapFS{
 func newPanelEnv(t *testing.T) *accountEnv {
 	t.Helper()
 	return newAccountEnv(t, registry{"official": readyWorker()}, func(c *gateway.Config) {
-		c.BasePath = "/admin"
+		c.AdminBasePath = "/admin"
 		c.Panel = http.StripPrefix("/admin", http.FileServerFS(panelTree))
 		c.Docs = pageSite{}
 	})
@@ -95,21 +95,20 @@ func TestPanelPageAndAssetsAreServedUnderTheBasePath(t *testing.T) {
 	}
 }
 
-// The pages are not the API: a browser can open the panel, its files, the
-// documentation and the health check with no credential, and only /admin/api
-// asks for one.
+// The panel, documentation and health check are public; the root API requires
+// authentication, independently of the panel mount.
 func TestPagesNeedNoCredential(t *testing.T) {
 	env := newPanelEnv(t)
-	for _, path := range []string{"/admin", "/admin/login", "/admin/dashboard", "/admin/healthz", "/admin/docs"} {
+	for _, path := range []string{"/admin", "/admin/login", "/admin/dashboard", "/healthz", "/docs"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Sec-Fetch-Mode", "navigate")
 		if resp := env.doRaw(t, req); resp.StatusCode != http.StatusOK {
 			t.Errorf("anonymous GET %s = %d", path, resp.StatusCode)
 		}
 	}
-	req := httptest.NewRequest(http.MethodGet, "/admin/api/v1/auth/me", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
 	if resp := env.doRaw(t, req); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("anonymous me = %d, want 401", resp.StatusCode)
+		t.Errorf("anonymous root API me = %d, want 401", resp.StatusCode)
 	}
 }
 
@@ -130,37 +129,38 @@ func TestPanelPageIsOnlyForNavigations(t *testing.T) {
 	}
 }
 
-// The API is mounted beside the panel: the panel's server actions call these
-// paths on the same origin, with the bearer token the login issued.
-func TestAPIAnswersUnderTheBasePath(t *testing.T) {
+// The API stays at the origin root when the admin panel has its own mount.
+func TestAPIAnswersAtTheOriginRoot(t *testing.T) {
 	env := newPanelEnv(t)
 	who := env.account(t, "alice", channelstore.PermissionUsersView)
 
-	hreq := httptest.NewRequest(http.MethodPost, "/admin/api/v1/auth/login",
+	hreq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
 		strings.NewReader(`{"username":"alice","password":"password-alice"}`))
 	hreq.Header.Set("Content-Type", "application/json")
 	resp := env.doRaw(t, hreq)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("login under /admin = %d: %s", resp.StatusCode, bodyOf(resp))
+		t.Fatalf("root login = %d: %s", resp.StatusCode, bodyOf(resp))
 	}
 	token := decode[loginResponse](t, resp).AccessToken
 	if token == "" {
-		t.Fatal("login under /admin issued no token")
+		t.Fatal("root login issued no token")
 	}
 
-	if resp := env.send(t, token, http.MethodGet, "/admin/api/v1/auth/me", ""); resp.StatusCode != http.StatusOK {
-		t.Fatalf("me under /admin = %d: %s", resp.StatusCode, bodyOf(resp))
+	if resp := env.send(t, token, http.MethodGet, "/api/v1/auth/me", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("root me = %d: %s", resp.StatusCode, bodyOf(resp))
 	}
-	if resp := env.send(t, who.token, http.MethodGet, "/admin/api/v1/local/categories", ""); resp.StatusCode != http.StatusOK {
-		t.Fatalf("categories under /admin = %d: %s", resp.StatusCode, bodyOf(resp))
+	if resp := env.send(t, who.token, http.MethodGet, "/api/v1/local/categories", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("root categories = %d: %s", resp.StatusCode, bodyOf(resp))
 	}
 
-	// With a mount, the API lives only under it: the root paths are not the
-	// API's. A browser asking for the root gets a page; a script gets nothing.
-	outside := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
-	outside.Header.Set("Accept", "application/json")
-	if resp := env.doRaw(t, outside); resp.StatusCode == http.StatusOK {
-		t.Fatal("the API still answers outside /admin")
+	for _, path := range []string{
+		"/admin/api/v1/auth/me",
+		"/admin/api/v1/local/categories",
+		"/admin/api/v1/telegram/accounts/test/channels",
+	} {
+		if resp := env.anonymous(t, http.MethodGet, path); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, resp.StatusCode)
+		}
 	}
 }
 
@@ -169,13 +169,74 @@ func TestAPIAnswersUnderTheBasePath(t *testing.T) {
 func TestUnauthenticatedRequestNamesTheMountedLogin(t *testing.T) {
 	env := newPanelEnv(t)
 
-	hreq := httptest.NewRequest(http.MethodGet, "/admin/api/v1/auth/me", nil)
+	hreq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
 	hreq.Header.Set("Accept", "application/json")
 	resp := env.doRaw(t, hreq)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("me without a token = %d, want 401", resp.StatusCode)
 	}
-	if body := bodyOf(resp); !strings.Contains(body, "/admin/api/v1/auth/login") {
-		t.Fatalf("the login hint does not name the mounted login: %s", body)
+	if body := bodyOf(resp); !strings.Contains(body, "/api/v1/auth/login") {
+		t.Fatalf("the login hint does not name the root API login: %s", body)
+	}
+}
+
+func TestAdminAndAPIRoutesAreIndependent(t *testing.T) {
+	env := newPanelEnv(t)
+
+	// The API remains at the origin root even while the panel lives at /admin.
+	for _, path := range []string{
+		"/api/v1/auth/me",
+		"/api/v1/local/channels/10",
+	} {
+		resp := env.anonymous(t, http.MethodGet, path)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("GET %s = %d, want API authentication response 401", path, resp.StatusCode)
+		}
+	}
+
+	for _, request := range []struct{ method, path string }{
+		{http.MethodPost, "/admin/api/v1/auth/login"},
+		{http.MethodGet, "/admin/api/v1/auth/me"},
+		{http.MethodGet, "/admin/api/v1/local/channels/10"},
+		{http.MethodGet, "/admin/api/v1/telegram/accounts/test/channels"},
+	} {
+		resp := env.anonymous(t, request.method, request.path)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404 (not an API alias or SPA page)",
+				request.method, request.path, resp.StatusCode)
+		}
+	}
+
+	for _, path := range []string{"/admin", "/admin/", "/admin/channels/10"} {
+		resp := env.anonymous(t, http.MethodGet, path)
+		if resp.StatusCode != http.StatusOK ||
+			!strings.Contains(bodyOf(resp), `<div id="root">`) {
+			t.Errorf("GET %s = %d, want admin SPA document: %s",
+				path, resp.StatusCode, bodyOf(resp))
+		}
+	}
+
+	unknown := env.anonymous(t, http.MethodGet, "/api/v1/nonexistent")
+	if unknown.StatusCode != http.StatusNotFound ||
+		strings.Contains(bodyOf(unknown), `<div id="root">`) {
+		t.Errorf("unknown API route = %d, want non-SPA 404: %s",
+			unknown.StatusCode, bodyOf(unknown))
+	}
+}
+
+func TestChangingAdminBasePathDoesNotMoveAPI(t *testing.T) {
+	env := newAccountEnv(t, registry{"official": readyWorker()}, func(c *gateway.Config) {
+		c.AdminBasePath = "/control-panel"
+		c.Panel = http.StripPrefix("/control-panel", http.FileServerFS(panelTree))
+	})
+
+	if resp := env.anonymous(t, http.MethodGet, "/api/v1/auth/me"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("root API = %d, want 401 regardless of admin mount", resp.StatusCode)
+	}
+	if resp := env.anonymous(t, http.MethodGet, "/control-panel/channels"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /control-panel/channels = %d, want panel page", resp.StatusCode)
+	}
+	if resp := env.anonymous(t, http.MethodGet, "/admin/api/v1/auth/me"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("old admin-prefixed API = %d, want 404", resp.StatusCode)
 	}
 }

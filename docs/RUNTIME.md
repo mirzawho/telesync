@@ -43,6 +43,29 @@ telesync config validate --json    # {"clients":["official","the-cat"],"valid":t
 
 Exit codes: `0` valid, `1` invalid file, `2` usage error (e.g. no config path).
 
+## Back up, restore, or clear the database
+
+The SQLite database is `<runtime.data_dir>/channels.db`, relative to the
+configuration file when `runtime.data_dir` is relative. Database maintenance
+commands use the same configuration selection as the daemon and refuse to run
+while the daemon holds the persistence lock.
+
+```bash
+telesync database backup ./channels-backup.db
+telesync database restore ./channels-backup.db --yes
+telesync database delete --yes
+```
+
+Backups are SQLite-consistent snapshots, are created with private file
+permissions, and do not overwrite an existing destination. Restore validates and
+stages the backup before replacing the configured database. Restore and delete
+require `--yes` because they replace or clear database contents.
+
+Delete clears SQLite application records while preserving the database file and
+schema. It does not delete sessions, peer caches, avatar caches, or other files
+outside SQLite. Because user records are cleared too, run `telesync admin` to
+create an administrator again if needed.
+
 ## Authenticate each client, once
 
 ```bash
@@ -113,21 +136,21 @@ A restart happens only when the **process** exits or never becomes ready.
 ## Inspect
 
 ```bash
-curl -s localhost:8080/admin/healthz
-curl -s localhost:8080/admin/api/v1/telegram/official/health | jq
-curl -s localhost:8080/admin/api/v1/telegram/the-cat/profile | jq
-curl -s 'localhost:8080/admin/api/v1/telegram/official/channels?page=1&per_page=20' | jq
-curl -s 'localhost:8080/admin/api/v1/telegram/official/channels/1234567890/messages?page=1&per_page=20' | jq
+curl -s localhost:8080/healthz
+curl -s localhost:8080/api/v1/telegram/official/health | jq
+curl -s localhost:8080/api/v1/telegram/the-cat/profile | jq
+curl -s 'localhost:8080/api/v1/telegram/official/channels?page=1&per_page=20' | jq
+curl -s 'localhost:8080/api/v1/telegram/official/channels/1234567890/messages?page=1&per_page=20' | jq
 ```
 
 Both routes need a bearer token. Log in once and keep the token:
 
 ```bash
-TOKEN=$(curl -s -X POST localhost:8080/admin/api/v1/auth/login \
+TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"…"}' | jq -r .access_token)
-curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/admin/api/v1/auth/me | jq
-curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/admin/api/v1/telegram/official/health | jq
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/auth/me | jq
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/telegram/official/health | jq
 ```
 
 The token lasts `api.jwt.token_ttl` (one hour by default); log in again when it

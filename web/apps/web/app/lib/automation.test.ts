@@ -111,7 +111,10 @@ test("a webhook model never carries a plaintext secret", () => {
   assert.ok(!("secret" in item), "no secret field at all")
   assert.ok(!("secret_ciphertext" in item))
   const serialized = JSON.stringify(item)
-  assert.ok(!/secret["']?\s*:/.test(serialized), "nothing secret-shaped in JSON")
+  assert.ok(
+    !/secret["']?\s*:/.test(serialized),
+    "nothing secret-shaped in JSON"
+  )
 })
 
 test("a summary the API omits is read as not reported, not as zeroes", () => {
@@ -136,7 +139,10 @@ const wireDelivery = {
   request: {
     method: "POST",
     url: "https://example.com/hook",
-    headers: { "X-Signature": "[redacted]", "Content-Type": "application/json" },
+    headers: {
+      "X-Signature": "[redacted]",
+      "Content-Type": "application/json",
+    },
     body: '{"id":1,"secret":"[redacted]"}',
     body_truncated: true,
   },
@@ -202,7 +208,10 @@ test("redaction and truncation survive the mapping untouched", () => {
   assert.equal(delivery.request?.headers["X-Signature"], "[redacted]")
   assert.equal(delivery.request?.truncated, true)
   assert.equal(delivery.request?.body, '{"id":1,"secret":"[redacted]"}')
-  assert.equal(delivery.attempts[0]?.request.headers.Authorization, "[redacted]")
+  assert.equal(
+    delivery.attempts[0]?.request.headers.Authorization,
+    "[redacted]"
+  )
   // Nothing in the mapping rewrites a marker back into a value.
   for (const attempt of delivery.attempts) {
     for (const value of Object.values(attempt.request.headers)) {
@@ -221,6 +230,8 @@ test("a delivery with no history still reads cleanly", () => {
 const wireWorkflow = {
   id: 12,
   managed_channel_id: 5,
+  name: "Daily briefing",
+  description: "Morning news",
   channel: {
     id: 5,
     title: "کانال خبری",
@@ -271,12 +282,18 @@ const wireWorkflow = {
 test("readWorkflow maps the source channel, AI flags and destinations", () => {
   const workflow = readWorkflow(wireWorkflow) as WorkflowItem
   assert.equal(workflow.managedChannelID, 5)
+  assert.equal(workflow.name, "Daily briefing")
+  assert.equal(workflow.description, "Morning news")
   assert.equal(workflow.channel?.title, "کانال خبری")
   assert.equal(workflow.aiEnabled, true)
   assert.equal(workflow.aiPublishOnFailure, true)
   assert.equal(workflow.configRevision, 3)
   assert.deepEqual(
-    workflow.destinations.map((destination) => [destination.type, destination.channelID, destination.siteID]),
+    workflow.destinations.map((destination) => [
+      destination.type,
+      destination.channelID,
+      destination.siteID,
+    ]),
     [
       ["telegram", -100999, 0],
       ["wordpress", 0, 4],
@@ -317,14 +334,24 @@ test("workflowBody writes exactly one address per destination", () => {
   assert.equal(telegram?.position, 0)
   assert.equal(wordpress?.destination_type, "wordpress")
   assert.equal(wordpress?.site_id, 4)
-  assert.equal(wordpress?.channel_id, 0, "a wordpress row never names a channel")
-  assert.equal(wordpress?.client_key, "", "a wordpress row never names a client")
+  assert.equal(
+    wordpress?.channel_id,
+    0,
+    "a wordpress row never names a channel"
+  )
+  assert.equal(
+    wordpress?.client_key,
+    "",
+    "a wordpress row never names a client"
+  )
   assert.equal(wordpress?.position, 1)
 })
 
 test("an empty workflow draft posts defaults: AI off, one source unset", () => {
   const body = workflowBody({
     managedChannelID: null,
+    name: "Daily briefing",
+    description: "",
     enabled: true,
     aiEnabled: false,
     aiPrompt: "  ",
@@ -336,6 +363,8 @@ test("an empty workflow draft posts defaults: AI off, one source unset", () => {
   assert.equal(body.ai_send_images, false)
   assert.equal(body.ai_publish_on_failure, false)
   assert.equal(body.ai_prompt, "")
+  assert.equal(body.name, "Daily briefing")
+  assert.equal(body.description, "")
   assert.deepEqual(body.destinations, [])
 })
 
@@ -467,10 +496,7 @@ test("every enum value has a Persian label", () => {
     assert.equal(value, readDestinationType(value))
     assert.ok(label.length > 0, value)
   }
-  assert.deepEqual(
-    Object.keys(methodLabels).sort(),
-    ["PATCH", "POST", "PUT"]
-  )
+  assert.deepEqual(Object.keys(methodLabels).sort(), ["PATCH", "POST", "PUT"])
 })
 
 test("an unknown enum value falls back instead of inventing a status", () => {
@@ -573,7 +599,12 @@ test("a redacted value is rendered exactly as stored, marker and all", () => {
 })
 
 test("a header that carries a credential is never in the rendered lines", () => {
-  for (const name of ["Authorization", "authorization", "X-Api-Key", "Cookie"]) {
+  for (const name of [
+    "Authorization",
+    "authorization",
+    "X-Api-Key",
+    "Cookie",
+  ]) {
     assert.deepEqual(
       headerLines({ [name]: "hunter2", "X-Trace": "abc" }),
       ["X-Trace: abc"],
@@ -601,7 +632,10 @@ test("a missing public base URL explains what to configure", () => {
 
 test("an unlisted refusal keeps the server's own sentence", () => {
   assert.equal(
-    explainAutomationError({ code: "network_error", message: "ارتباط برقرار نشد." }),
+    explainAutomationError({
+      code: "network_error",
+      message: "ارتباط برقرار نشد.",
+    }),
     "ارتباط برقرار نشد."
   )
   assert.equal(explainAutomationError(new Error("x")), "x")
@@ -626,7 +660,10 @@ test("the API paths the screens call are the documented ones", () => {
     automationApi.retryDelivery(7, 44),
     "/local/automation/webhooks/7/deliveries/44/retry"
   )
-  assert.equal(automationApi.testWebhook(7), "/local/automation/webhooks/7/test")
+  assert.equal(
+    automationApi.testWebhook(7),
+    "/local/automation/webhooks/7/test"
+  )
   assert.equal(automationApi.workflows, "/local/automation/workflows")
   assert.equal(automationApi.workflow(12), "/local/automation/workflows/12")
   assert.equal(automationApi.runs(12), "/local/automation/workflows/12/runs")
@@ -658,7 +695,10 @@ test("the panel routes are router paths, without the /admin basename", () => {
   assert.equal(automationRoute.newWebhook, "/automation/webhooks/new")
   assert.equal(automationRoute.editWebhook(42), "/automation/webhooks/42/edit")
   assert.equal(automationRoute.newWorkflow, "/automation/workflows/new")
-  assert.equal(automationRoute.editWorkflow(42), "/automation/workflows/42/edit")
+  assert.equal(
+    automationRoute.editWorkflow(42),
+    "/automation/workflows/42/edit"
+  )
 })
 
 // --- the way back to the listing ---------------------------------------------
@@ -678,15 +718,24 @@ test("a form opened from the listing goes back to the view it left", () => {
     "the query and the page come back with it"
   )
   assert.equal(
-    automationReturnTo(automationFormLinkState("/automation?tab=workflows"), "workflows"),
+    automationReturnTo(
+      automationFormLinkState("/automation?tab=workflows"),
+      "workflows"
+    ),
     "/automation?tab=workflows"
   )
 })
 
 test("a form opened from an address bar falls back to its own tab", () => {
   for (const state of [undefined, null, {}, { from: 7 }, { from: "" }]) {
-    assert.equal(automationReturnTo(state, "webhooks"), "/automation?tab=webhooks")
-    assert.equal(automationReturnTo(state, "workflows"), "/automation?tab=workflows")
+    assert.equal(
+      automationReturnTo(state, "webhooks"),
+      "/automation?tab=webhooks"
+    )
+    assert.equal(
+      automationReturnTo(state, "workflows"),
+      "/automation?tab=workflows"
+    )
   }
 })
 
@@ -817,6 +866,8 @@ test("a webhook round-trips: what is posted is what is read back", () => {
 test("a workflow save posts managed_channel_id as a local id and one address per destination", () => {
   const body = workflowBody({
     managedChannelID: 5,
+    name: "Daily briefing",
+    description: "Morning news",
     accountID: "acc_01hxyzabcdefghijklmnopqrstuv",
     enabled: false,
     aiEnabled: true,
@@ -850,9 +901,11 @@ test("a workflow save posts managed_channel_id as a local id and one address per
     "ai_prompt",
     "ai_publish_on_failure",
     "ai_send_images",
+    "description",
     "destinations",
     "enabled",
     "managed_channel_id",
+    "name",
   ])
   assert.equal(
     body.account_id,
@@ -889,7 +942,9 @@ test("a destination's options survive an edit this panel has no editor for", () 
   const workflow = readWorkflow(wireWorkflow)
   const draft = workflowDraftOf(workflow)
   assert.deepEqual(draft.destinations[0]?.options, { silent: true })
-  const body = workflowBody(draft) as { destinations: Record<string, unknown>[] }
+  const body = workflowBody(draft) as {
+    destinations: Record<string, unknown>[]
+  }
   assert.deepEqual(
     body.destinations[0]?.options,
     { silent: true },
@@ -900,6 +955,8 @@ test("a destination's options survive an edit this panel has no editor for", () 
 test("a workflow round-trips: what is posted is what is read back", () => {
   const draft = {
     managedChannelID: 5,
+    name: "Daily briefing",
+    description: "Morning news",
     accountID: "acc_source",
     enabled: true,
     aiEnabled: true,
@@ -922,6 +979,8 @@ test("a workflow round-trips: what is posted is what is read back", () => {
   const stored = readWorkflow({ id: 12, ...body })
   const back = workflowDraftOf(stored)
   assert.equal(back.managedChannelID, draft.managedChannelID)
+  assert.equal(back.name, draft.name)
+  assert.equal(back.description, draft.description)
   assert.equal(back.enabled, draft.enabled)
   assert.equal(back.aiEnabled, draft.aiEnabled)
   assert.equal(back.aiPrompt, draft.aiPrompt)
@@ -932,8 +991,8 @@ test("a workflow round-trips: what is posted is what is read back", () => {
 
 // --- refusals the operator must see ------------------------------------------
 
-test("a new workflow starts off: switching one on is its own step", () => {
-  assert.equal(emptyWorkflowDraft().enabled, false)
+test("a new workflow defaults enabled and still requires a destination", () => {
+  assert.equal(emptyWorkflowDraft().enabled, true)
 })
 
 test("a workflow with no enabled destination cannot be switched on", () => {
@@ -972,7 +1031,8 @@ test("a workflow with no enabled destination cannot be switched on", () => {
 test("the backend's enable refusals are recognised and their reason kept", () => {
   const noDestination = {
     code: "invalid_input",
-    message: "a workflow needs at least one enabled destination before it can be enabled",
+    message:
+      "a workflow needs at least one enabled destination before it can be enabled",
   }
   const noOwner = {
     code: "invalid_input",
@@ -989,7 +1049,10 @@ test("the backend's enable refusals are recognised and their reason kept", () =>
     )
   }
   assert.equal(
-    isEnableRefusal({ code: "invalid_input", message: "method must be one of POST, PUT or PATCH." }),
+    isEnableRefusal({
+      code: "invalid_input",
+      message: "method must be one of POST, PUT or PATCH.",
+    }),
     false
   )
   assert.equal(

@@ -56,7 +56,8 @@ import {
   loginRedirect,
 } from "@/lib/automation-access"
 import { apiRequest, errorMessage } from "@/lib/api"
-import type { TelegramAccount, TelegramServer } from "@/lib/types"
+import { ensureAppResource } from "@/lib/app-resources"
+import type { TelegramAccount } from "@/lib/types"
 import { PageShell, PageError, pageMeta, section } from "@/lib/page"
 import { requireSession } from "@/lib/session"
 
@@ -72,8 +73,11 @@ import { requireSession } from "@/lib/session"
 // the link here was opened from (its tab, its search, its page), which lives in
 // the navigation state and nowhere else.
 
-export const meta = ({ params }: { params: Record<string, string | undefined> }) =>
-  pageMeta(isCreation(params.webhookId) ? "افزودن وب‌هوک" : "ویرایش وب‌هوک")
+export const meta = ({
+  params,
+}: {
+  params: Record<string, string | undefined>
+}) => pageMeta(isCreation(params.webhookId) ? "افزودن وب‌هوک" : "ویرایش وب‌هوک")
 
 export const handle = section("اتوماسیون")
 
@@ -120,7 +124,6 @@ type LoaderData =
       // The Telegram connections the source picker filters by. A channel's
       // connection is already known from the managed row's own client_key, so
       // this is a view over the record and not a second thing to store.
-      servers: TelegramServer[]
       // Whether the deployment offers the loopback exception at all.
       localhostAllowed: boolean
       // A channel list that could not be read is reported, never silently shown
@@ -152,20 +155,16 @@ export async function clientLoader({
     // still opens, the account field says the listing is unavailable, and the
     // source list stays scoped to whatever accounts are known.
     const { accounts } = await listMyAccounts(token)
-    const [channels, servers, localhostAllowed, webhook] = await Promise.all([
+    const [channels, localhostAllowed, webhook] = await Promise.all([
       listOwnedSourceChannels(token, accounts)
         .then((rows) => ({ rows, error: null as string | null }))
         .catch((error) => {
           if (isAuthLost(error) || isForbidden(error)) throw error
-          return { rows: [] as SourceChannelOption[], error: errorMessage(error) }
+          return {
+            rows: [] as SourceChannelOption[],
+            error: errorMessage(error),
+          }
         }),
-      // The connections a source channel belongs to. A failure here leaves the
-      // picker empty rather than taking the whole page down with it: the source
-      // is still a choice the operator makes, and the store is the authority on
-      // which channel belongs to which connection either way.
-      apiRequest<{ servers?: TelegramServer[] }>("GET", "/telegram", { token })
-        .then((answer) => answer.data?.servers ?? [])
-        .catch(() => [] as TelegramServer[]),
       // The deployment's half of the loopback exception. It is a capability and
       // not a setting: the form needs to know whether its switch can be turned
       // on at all, and there is nothing here to keep secret.
@@ -189,7 +188,6 @@ export async function clientLoader({
       webhook,
       channels: channels.rows,
       accounts,
-      servers,
       localhostAllowed,
       channelsError: channels.error,
       canManage: canManageWebhooks(me),
@@ -264,7 +262,9 @@ export async function clientAction({
     enabled: form.get("enabled") === "true",
     url: String(form.get("url") ?? ""),
     method: String(form.get("method") ?? "POST") as WebhookDraft["method"],
-    authMode: String(form.get("auth_mode") ?? "none") as WebhookDraft["authMode"],
+    authMode: String(
+      form.get("auth_mode") ?? "none"
+    ) as WebhookDraft["authMode"],
     authHeader: String(form.get("auth_header") ?? ""),
     timeoutMs: readInt(form.get("timeout_ms"), DEFAULT_TIMEOUT_MS),
     maxAttempts: readInt(form.get("max_attempts"), DEFAULT_MAX_ATTEMPTS),
@@ -350,7 +350,10 @@ export async function clientAction({
     if (intent === "create") {
       await apiRequest<unknown>("POST", automationApi.webhooks, { token, body })
     } else {
-      await apiRequest("PATCH", automationApi.webhook(targetID), { token, body })
+      await apiRequest("PATCH", automationApi.webhook(targetID), {
+        token,
+        body,
+      })
     }
     // The page, not this action, decides where to go: it is the listing's own
     // view and it lives in the navigation state.
@@ -427,11 +430,17 @@ function readInt(raw: FormDataEntryValue | null, fallback: number): number {
 }
 
 function validTimeout(value: number): boolean {
-  return Number.isInteger(value) && value >= MIN_TIMEOUT_MS && value <= MAX_TIMEOUT_MS
+  return (
+    Number.isInteger(value) &&
+    value >= MIN_TIMEOUT_MS &&
+    value <= MAX_TIMEOUT_MS
+  )
 }
 
 function validAttempts(value: number): boolean {
-  return Number.isInteger(value) && value >= MIN_ATTEMPTS && value <= MAX_ATTEMPTS
+  return (
+    Number.isInteger(value) && value >= MIN_ATTEMPTS && value <= MAX_ATTEMPTS
+  )
 }
 
 // The outcome of one test send, read off the exchange the service returned.
@@ -464,7 +473,7 @@ export function saveReturnTo(
 export function ErrorBoundary({ error }: { error: unknown }) {
   return (
     <PageShell title="وب‌هوک">
-      <PageError error={error} />
+      <PageError error={error} title="وب‌هوک" />
     </PageShell>
   )
 }
@@ -657,7 +666,6 @@ export default function AutomationWebhookForm({
         seed={seed}
         channels={loaderData.channels}
         accounts={loaderData.accounts}
-        servers={loaderData.servers}
         localhostAllowed={loaderData.localhostAllowed}
         channelsError={loaderData.channelsError}
         error={
@@ -683,7 +691,11 @@ export default function AutomationWebhookForm({
         onSubmit={(draft) => {
           savingRef.current = true
           submit(
-            webhookSubmitFields(draft, record ? "update" : "create", record?.id ?? null),
+            webhookSubmitFields(
+              draft,
+              record ? "update" : "create",
+              record?.id ?? null
+            ),
             { method: "post" }
           )
         }}

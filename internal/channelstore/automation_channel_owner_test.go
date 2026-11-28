@@ -34,14 +34,14 @@ func TestAWorkflowIsPerUserOwnedChannelRegistration(t *testing.T) {
 		Enabled:         true,
 	}}
 	wfA, err := store.CreateWorkflow(ctx, automation.WorkflowInput{
-		ManagedChannelID: chA, Enabled: true, CreatedBy: userA.ID, AccountID: accA,
+		ManagedChannelID: chA, Name: "Alice workflow", Enabled: true, CreatedBy: userA.ID, AccountID: accA,
 		Destinations: dest,
 	})
 	if err != nil {
 		t.Fatalf("alice's workflow: %v", err)
 	}
 	wfB, err := store.CreateWorkflow(ctx, automation.WorkflowInput{
-		ManagedChannelID: chB, Enabled: true, CreatedBy: userB.ID, AccountID: accB,
+		ManagedChannelID: chB, Name: "Bob workflow", Enabled: true, CreatedBy: userB.ID, AccountID: accB,
 		Destinations: []automation.WorkflowDestination{{
 			DestinationType: string(automation.DestinationTelegram),
 			ClientKey:       "official",
@@ -99,7 +99,7 @@ func TestAWorkflowRefusesAnAccountTheCallerDoesNotOwn(t *testing.T) {
 		ownerAccount(t, store, userB.ID, "official", channelstore.NetworkTelegram, 2), "official", 500)
 
 	if _, err := store.CreateWorkflow(ctx, automation.WorkflowInput{
-		ManagedChannelID: chB, Enabled: true, CreatedBy: userA.ID, AccountID: accA,
+		ManagedChannelID: chB, Name: "Invalid workflow", Enabled: true, CreatedBy: userA.ID, AccountID: accA,
 	}); err == nil {
 		t.Fatal("a workflow must not be created over another user's channel registration")
 	}

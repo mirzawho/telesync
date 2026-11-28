@@ -34,13 +34,9 @@ var ErrInvalidAutomationEvent = fmt.Errorf("channelstore: invalid automation eve
 // row, so at least one connection authorized to read the media stays known even
 // if the connection that created the row later loses access.
 //
-// The identity is (account_id, type, network_key, telegram_channel_id,
-// message_id). It deliberately excludes source_client_key: a second connection
-// of the same account on one network describes one logical message and must not
-// run an automation twice. It deliberately includes the account, because two
-// users may watch the same remote channel on purpose, and dropping one user's
-// event because the other had already seen the message is dropping their
-// automation silently. That is the v0.0.3 assumption this release removes.
+// The identity is (account, type, network, channel, message, revision). The
+// empty revision preserves the original created-message deduplication behavior;
+// an edited message uses a content revision so a later edit is not collapsed.
 func (s *Store) InsertMessageEvent(ctx context.Context, event automation.MessageEvent) (bool, error) {
 	if err := validateAutomationEvent(event); err != nil {
 		return false, err
@@ -59,13 +55,13 @@ func (s *Store) InsertMessageEvent(ctx context.Context, event automation.Message
 
 	res, err := tx.ExecContext(ctx, `
 INSERT INTO automation_events (
-	id, type, network_key, source_client_key, account_id, source_account_id,
+	id, type, event_revision, network_key, source_client_key, account_id, source_account_id,
 	owner_user_id, managed_channel_id,
 	telegram_channel_id, message_id, grouped_id, occurred_at, received_at,
 	payload, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (account_id, type, network_key, telegram_channel_id, message_id) DO NOTHING`,
-		event.ID, string(event.Type), event.NetworkKey, event.SourceClientKey,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (account_id, type, network_key, telegram_channel_id, message_id, event_revision) DO NOTHING`,
+		event.ID, string(event.Type), event.EventRevision, event.NetworkKey, event.SourceClientKey,
 		nullableText(event.AccountID), nullableText(event.SourceAccountID),
 		nullableOwnerID(event.AccountOwnerUserID()), event.ManagedChannelID,
 		event.TelegramChannelID, event.MessageID, nullableInt64(event.GroupedID),
@@ -89,9 +85,9 @@ ON CONFLICT (account_id, type, network_key, telegram_channel_id, message_id) DO 
 		err := tx.QueryRowContext(ctx,
 			`SELECT id FROM automation_events
 			 WHERE account_id IS ? AND type = ? AND network_key = ?
-			   AND telegram_channel_id = ? AND message_id = ?`,
-			nullableText(event.AccountID),
-			string(event.Type), event.NetworkKey, event.TelegramChannelID, event.MessageID,
+			   AND telegram_channel_id = ? AND message_id = ? AND event_revision = ?`,
+			nullableText(event.AccountID), string(event.Type), event.NetworkKey,
+			event.TelegramChannelID, event.MessageID, event.EventRevision,
 		).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, fmt.Errorf("channelstore: write automation event %s: %w", event.ID, ErrInvalidAutomationEvent)

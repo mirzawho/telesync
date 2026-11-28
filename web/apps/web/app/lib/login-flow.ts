@@ -17,6 +17,7 @@ import type {
   CodeDelivery,
   LoginAttempt,
   LoginMethod,
+  TelegramLoginAttempt,
   TelegramAccount,
 } from "@/lib/types"
 
@@ -322,7 +323,9 @@ const DELIVERY_TYPE: Readonly<Record<string, string>> = {
   sms_phrase: "sentCodeTypeSmsPhrase",
 }
 
-export function normalizeLoginAttempt(attempt: LoginAttempt): LoginAttempt {
+export function normalizeLoginAttempt(
+  attempt: LoginAttempt | TelegramLoginAttempt
+): LoginAttempt {
   const wire = attempt as LoginAttemptWire
   const rawDelivery = wire.delivery
   const delivery =

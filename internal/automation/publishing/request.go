@@ -76,6 +76,12 @@ type Request struct {
 	Content     RequestContent     `json:"content"`
 	Media       RequestMedia       `json:"media"`
 	Options     RequestOptions     `json:"options"`
+	// RandomID overrides the single-message Telegram random_id with a value
+	// persisted by a durable caller. It is transport metadata, not content.
+	RandomID int64 `json:"-"`
+	// RandomIDs supplies persisted per-member random_ids for a native album.
+	// It is keyed by source message ID and is never serialized or fingerprinted.
+	RandomIDs map[int]int64 `json:"-"`
 	// IdempotencyKey makes a retry safe. It is transport, not content: it is
 	// never part of the fingerprint a stored attempt is compared against, so a
 	// caller that renames its key still gets the same request recognised.

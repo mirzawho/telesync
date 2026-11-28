@@ -53,7 +53,8 @@ type ChannelRegistration struct {
 // and are meaningful only inside one NetworkKey, while the local managed id is
 // resolved later and is the only one a permission check may use.
 type Observation struct {
-	ClientKey string
+	ClientKey  string
+	UpdateType string
 	// AccountID is the user-owned account the observing connection belongs to.
 	AccountID         string
 	NetworkKey        string
@@ -124,6 +125,7 @@ func NewRPCIngestBackend(ingest *Ingestor, resolve ManagedChannelResolver) rpc.I
 	return rpc.IngestBackendFunc(func(ctx context.Context, msg rpc.IngestMessage) (rpc.IngestOutcome, error) {
 		outcome, _, err := ingest.Observe(ctx, resolve, Observation{
 			ClientKey:         msg.ClientKey,
+			UpdateType:        msg.UpdateType,
 			AccountID:         msg.AccountID,
 			NetworkKey:        msg.NetworkKey,
 			TelegramChannelID: msg.TelegramChannelID,

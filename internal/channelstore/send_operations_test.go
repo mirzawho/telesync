@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mirza/telesync/internal/accountid"
 	"github.com/mirza/telesync/internal/channelstore"
 )
 
@@ -132,6 +133,70 @@ func TestDAKeyIsScopedToItsAccount(t *testing.T) {
 	}
 	if second.PublicID == first.PublicID {
 		t.Fatal("two accounts share one operation")
+	}
+}
+
+// Two accounts owned by one user are independent send destinations. Reusing an
+// idempotency key on another account must not return the first account's
+// operation, even when the request payload and server key are identical.
+func TestSendIdempotencyKeyIsScopedToTheTelegramAccount(t *testing.T) {
+	store, user := sendStore(t)
+	ctx := context.Background()
+	accountA, err := accountid.New()
+	if err != nil {
+		t.Fatalf("accountid.New A: %v", err)
+	}
+	accountB, err := accountid.New()
+	if err != nil {
+		t.Fatalf("accountid.New B: %v", err)
+	}
+	for _, id := range []string{accountA, accountB} {
+		if _, err := store.Create(ctx, channelstore.Account{
+			ID: id, OwnerUserID: user, ServerKey: "cat",
+			NetworkType: channelstore.NetworkCustom,
+			Status:      channelstore.AccountStatusConnected,
+		}); err != nil {
+			t.Fatalf("create account %s: %v", id, err)
+		}
+	}
+
+	// Existing rows without an account remain in their own legacy scope. A
+	// bound account must not inherit an old operation merely because the user
+	// reused the same key after account routing was introduced.
+	legacy, created, err := store.BeginSendOperation(ctx, sendOp(user, "same-user-key", "same-request"))
+	if err != nil || !created {
+		t.Fatalf("legacy BeginSendOperation: created=%v err=%v", created, err)
+	}
+
+	firstRequest := sendOp(user, "same-user-key", "same-request")
+	firstRequest.AccountID = accountA
+	first, created, err := store.BeginSendOperation(ctx, firstRequest)
+	if err != nil || !created {
+		t.Fatalf("first BeginSendOperation: created=%v err=%v", created, err)
+	}
+	if first.PublicID == legacy.PublicID {
+		t.Fatal("the account-bound operation reused a legacy unbound operation")
+	}
+	secondRequest := firstRequest
+	secondRequest.AccountID = accountB
+	second, created, err := store.BeginSendOperation(ctx, secondRequest)
+	if err != nil {
+		t.Fatalf("second BeginSendOperation: %v", err)
+	}
+	if !created {
+		t.Fatal("the second account reused the first account's operation")
+	}
+	if second.PublicID == first.PublicID || second.AccountID != accountB {
+		t.Fatalf("second operation = %q/account %q; want a distinct operation for %q",
+			second.PublicID, second.AccountID, accountB)
+	}
+	legacyAgain, created, err := store.BeginSendOperation(ctx, sendOp(user, "same-user-key", "same-request"))
+	if err != nil {
+		t.Fatalf("repeat legacy BeginSendOperation: %v", err)
+	}
+	if created || legacyAgain.PublicID != legacy.PublicID {
+		t.Fatalf("legacy repeat = %q/created=%v; want existing unbound operation %q",
+			legacyAgain.PublicID, created, legacy.PublicID)
 	}
 }
 

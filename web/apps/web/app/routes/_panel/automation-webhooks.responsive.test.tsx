@@ -108,6 +108,7 @@ test("the webhook table is one scroller with a pinned actions column", () => {
     />
   )
   assertTableShape(markup, "webhooks")
+  assert.match(markup, /data-component="data-table"/)
   for (const text of [
     "نام",
     "کانال‌های مبدأ",
@@ -152,8 +153,11 @@ const delivery: DeliveryItem = {
 }
 
 test("the delivery history is one scroller with a pinned actions column", () => {
-  const markup = routed(<DeliveriesTable deliveries={[delivery]} webhookID={7} />)
+  const markup = routed(
+    <DeliveriesTable deliveries={[delivery]} webhookID={7} />
+  )
   assertTableShape(markup, "deliveries")
+  assert.match(markup, /data-component="data-table"/)
   for (const text of [
     "وضعیت",
     "شناسه تحویل",
@@ -171,13 +175,18 @@ test("the delivery history is one scroller with a pinned actions column", () => 
   assert.ok(!/Authorization/.test(markup), "no credential column")
   // A list row carries no per-attempt timings, so the duration shown is the one
   // the store's own timestamps give and nothing more.
-  assert.ok(markup.includes(faDigits(3_600_000)), "the stored interval is shown")
+  assert.ok(
+    markup.includes(faDigits(3_600_000)),
+    "the stored interval is shown"
+  )
 })
 
 const workflow: WorkflowItem = {
   id: 12,
   accountID: "acc_fixture000000000000000",
   managedChannelID: 5,
+  name: "Responsive workflow",
+  description: "",
   channel: {
     id: 5,
     title: "کانال خبری",
@@ -193,9 +202,9 @@ const workflow: WorkflowItem = {
   configRevision: 1,
   destinations: [
     {
-    id: 1,
-    type: "telegram",
-    accountID: "acc_destination",
+      id: 1,
+      type: "telegram",
+      accountID: "acc_destination",
       clientKey: "official",
       channelID: -100999,
       siteID: 0,
@@ -204,9 +213,9 @@ const workflow: WorkflowItem = {
       enabled: true,
     },
     {
-    id: 2,
-    type: "wordpress",
-    accountID: "",
+      id: 2,
+      type: "wordpress",
+      accountID: "",
       clientKey: "",
       channelID: 0,
       siteID: 4,
@@ -236,6 +245,7 @@ test("the workflow table is one scroller with a pinned actions column", () => {
     />
   )
   assertTableShape(markup, "workflows")
+  assert.match(markup, /data-component="data-table"/)
   for (const text of [
     "کانال مبدأ",
     "وضعیت",
@@ -275,9 +285,9 @@ const run: RunItem = {
   completedAt: "2026-01-01T00:00:05Z",
   publications: [
     {
-    id: 1,
-    type: "telegram",
-    accountID: "acc_destination",
+      id: 1,
+      type: "telegram",
+      accountID: "acc_destination",
       clientKey: "official",
       channelID: -100999,
       siteID: 0,
@@ -296,6 +306,7 @@ const run: RunItem = {
 test("the run history is one scroller with a pinned actions column", () => {
   const markup = routed(<RunsTable runs={[run]} workflowID={12} />)
   assertTableShape(markup, "runs")
+  assert.match(markup, /data-component="data-table"/)
   for (const text of [
     "پیام مبدأ",
     "زمان دریافت",

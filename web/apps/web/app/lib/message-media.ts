@@ -1,4 +1,4 @@
-import { API_BASE } from "@/lib/api"
+import { apiURL } from "@/lib/api"
 import { getToken } from "@/lib/session"
 
 // The media route needs the bearer token, and a browser sends none on an
@@ -45,15 +45,12 @@ export async function fetchMedia(
 
   await acquire(isBrowser)
   try {
-    const response = await fetch(
-      new URL(API_BASE + path, window.location.origin),
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])
-          : AbortSignal.timeout(TIMEOUT_MS),
-      }
-    )
+    const response = await fetch(apiURL(path), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])
+        : AbortSignal.timeout(TIMEOUT_MS),
+    })
     if (response.status === 404) return ""
     if (!response.ok) throw new Error(`media_error_${response.status}`)
     return URL.createObjectURL(await response.blob())
@@ -95,15 +92,12 @@ export async function downloadMedia(
   await acquire(isBrowser)
   let objectUrl = ""
   try {
-    const response = await fetch(
-      new URL(API_BASE + path, window.location.origin),
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)])
-          : AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-      }
-    )
+    const response = await fetch(apiURL(path), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)])
+        : AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    })
     if (!response.ok) throw new Error(`media_error_${response.status}`)
     objectUrl = URL.createObjectURL(await response.blob())
     const anchor = document.createElement("a")

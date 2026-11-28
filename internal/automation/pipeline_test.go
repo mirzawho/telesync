@@ -128,7 +128,6 @@ func newPipeline(t *testing.T) *pipeline {
 	enqueuer := queue.NewEnqueuer(store, 3)
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout: 5 * time.Second, MaxAttempts: 3,
 			MaxResponseBytes: 64 << 10, MaxConcurrentDeliveries: 2,

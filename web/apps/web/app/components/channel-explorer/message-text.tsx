@@ -23,7 +23,7 @@ export function MessageText({
     [text, entities]
   )
   return (
-    <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+    <div dir="auto" className="whitespace-pre-wrap [overflow-wrap:anywhere]">
       {nodes.map((node, index) => (
         <Inline key={index} node={node} />
       ))}

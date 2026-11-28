@@ -3,6 +3,7 @@ package publishing
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/mirza/telesync/internal/channelstore"
 	"github.com/mirza/telesync/internal/rpc"
@@ -53,6 +54,50 @@ type Error struct {
 	Message string
 }
 
+type retryAfterError struct {
+	cause error
+	delay time.Duration
+}
+
+func (e *retryAfterError) Error() string {
+	if e == nil || e.cause == nil {
+		return ""
+	}
+	return e.cause.Error()
+}
+
+func (e *retryAfterError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
+func (e *retryAfterError) RetryAfter() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.delay
+}
+
+func withRetryAfter(failure *Error, cause error) error {
+	var delay time.Duration
+	var flood interface{ FloodSeconds() int }
+	if errors.As(cause, &flood) && flood.FloodSeconds() > 0 {
+		delay = time.Duration(flood.FloodSeconds()) * time.Second
+	}
+	if delay <= 0 {
+		var coded *rpc.Error
+		if errors.As(cause, &coded) && coded.RetryAfter > 0 {
+			delay = time.Duration(coded.RetryAfter) * time.Second
+		}
+	}
+	if delay <= 0 {
+		return failure
+	}
+	return &retryAfterError{cause: failure, delay: delay}
+}
+
 // Error implements error.
 func (e *Error) Error() string {
 	if e == nil {
@@ -78,6 +123,10 @@ func CodeOf(err error) string {
 // the same thing to a caller, so both read as the code.
 func sendFailureOf(err error) string {
 	switch {
+	case errors.Is(err, rpc.ErrNeedsAuth):
+		return rpc.CodeNeedsAuth
+	case errors.Is(err, rpc.ErrNotConnected):
+		return rpc.CodeNotConnected
 	case errors.Is(err, rpc.ErrSendForbidden):
 		return rpc.CodeSendForbidden
 	case errors.Is(err, rpc.ErrSendUnsupported):
@@ -138,6 +187,10 @@ func statusOf(err error, code string) int {
 		return http.StatusTooManyRequests
 	case CodePublishUnknown:
 		return http.StatusConflict
+	case rpc.CodeNeedsAuth:
+		return http.StatusConflict
+	case CodeWorkerUnavail:
+		return http.StatusServiceUnavailable
 	}
 	var coded *rpc.Error
 	if errors.As(err, &coded) {
@@ -154,6 +207,10 @@ func statusOf(err error, code string) int {
 // which is a different failure with a different remedy.
 func messageFor(err error, code string) string {
 	switch sendFailureOf(err) {
+	case rpc.CodeNeedsAuth:
+		return "The Telegram account requires authorization before it can publish."
+	case rpc.CodeNotConnected:
+		return "The Telegram connection is not ready to publish."
 	case rpc.CodeSendForbidden:
 		return "The destination refused the message: this account may not post there."
 	case rpc.CodeSendUnsupported:
@@ -192,6 +249,12 @@ func classifySend(sendErr error, mediaSent bool) (channelstore.PublishStatus, *E
 	switch {
 	case errors.As(sendErr, &flood):
 		code = CodeRateLimited
+	case sent == rpc.CodeNeedsAuth:
+		code = rpc.CodeNeedsAuth
+	case sent == rpc.CodeRateLimited:
+		code = CodeRateLimited
+	case sent == rpc.CodeNotConnected:
+		code = CodeWorkerUnavail
 	case sent == rpc.CodeSendForbidden:
 		code = CodePublishDenied
 	case sent == rpc.CodeSendUnsupported:

@@ -20,7 +20,9 @@ export function AutomationFormLayout({
   className?: string
 }) {
   return (
-    <div className={cn("mx-auto flex w-full max-w-4xl flex-col gap-6", className)}>
+    <div
+      className={cn("mx-auto flex w-full max-w-4xl flex-col gap-6", className)}
+    >
       {children}
     </div>
   )
@@ -51,7 +53,7 @@ export function AutomationFormActions({
         type="button"
         variant="outline"
         onClick={onCancel}
-        disabled={pending || disabled}
+        disabled={pending}
       >
         انصراف
       </Button>

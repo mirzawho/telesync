@@ -132,8 +132,7 @@ func TestTheUpdateCallbackReturnsWithoutWaitingOnDelivery(t *testing.T) {
 	close(delivered)
 }
 
-// Only new channel messages are observations. Edits, reactions and service
-// updates are not the event the pipeline consumes and must not become one.
+// Private messages and unrelated service updates are not automation sources.
 func TestNonMessageUpdatesProduceNoObservation(t *testing.T) {
 	var got []rpc.IngestMessage
 	h := newUpdateHandler("official", "acc_00000000000000000000000001", "official", collectSink(&got), nil, nil)
@@ -143,16 +142,39 @@ func TestNonMessageUpdatesProduceNoObservation(t *testing.T) {
 		&tg.UpdateNewMessage{Message: &tg.Message{
 			ID: 1, PeerID: &tg.PeerUser{UserID: 2}, Date: 1, Message: "dm",
 		}},
-		// An edit is not a new message.
-		&tg.UpdateEditChannelMessage{Message: &tg.Message{
-			ID: 2, PeerID: &tg.PeerChannel{ChannelID: 500}, Date: 2, Message: "edited",
-		}},
 	}}
 	if err := h.Handle(context.Background(), u); err != nil {
 		t.Fatalf("handle: %v", err)
 	}
 	if len(got) != 0 {
 		t.Fatalf("produced %d observations for non-message updates, want 0", len(got))
+	}
+}
+
+// A channel edit is a source-message update, not a creation, but it must still
+// reach the daemon so existing destination mappings can be updated.
+func TestAnEditedChannelMessageReachesTheIngestSink(t *testing.T) {
+	var got []rpc.IngestMessage
+	h := newUpdateHandler("official", "acc_00000000000000000000000001", "official", collectSink(&got), nil, nil)
+
+	u := &tg.Updates{Updates: []tg.UpdateClass{
+		&tg.UpdateEditChannelMessage{Message: &tg.Message{
+			ID: 22, PeerID: &tg.PeerChannel{ChannelID: 500}, Date: 2,
+			Message: "edited source text",
+		}},
+	}}
+	if err := h.Handle(context.Background(), u); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("produced %d observations for edited channel message, want 1", len(got))
+	}
+	if got[0].TelegramChannelID != 500 || got[0].Message.ID != 22 ||
+		got[0].Message.Text != "edited source text" {
+		t.Fatalf("edit observation = %+v, want channel 500 message 22 with updated text", got[0])
+	}
+	if got[0].UpdateType != "edited" {
+		t.Fatalf("update type = %q, want edited", got[0].UpdateType)
 	}
 }
 

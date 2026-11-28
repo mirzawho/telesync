@@ -1335,7 +1335,7 @@ func TestMediaDescriptorCarriesAFetchableURL(t *testing.T) {
 	}
 	// A path below the API root, so a client joins it to the root it talks to
 	// and not to the site's /api/v1 (which, behind the /admin mount, would be
-	// /admin/api/v1/api/v1/...).
+	// /api/v1/api/v1/...).
 	want := "/telegram/official/channels/1671633563/messages/179/media"
 	if m.URL != want {
 		t.Fatalf("url = %q, want %q", m.URL, want)

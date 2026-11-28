@@ -23,7 +23,7 @@ type fakeTerms struct {
 	refuseID int
 }
 
-func (f *fakeTerms) VerifyTerms(_ context.Context, siteID int64, taxonomy string, termIDs []int) error {
+func (f *fakeTerms) VerifyTerms(_ context.Context, ownerUserID, siteID int64, taxonomy string, termIDs []int) error {
 	f.calls = append(f.calls, fmt.Sprintf("%d/%s/%v", siteID, taxonomy, termIDs))
 	for _, id := range termIDs {
 		if id == f.refuseID {

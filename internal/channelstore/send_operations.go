@@ -168,7 +168,7 @@ func (s *Store) BeginSendOperation(ctx context.Context, op SendOperation) (SendO
 	}
 
 	if key := strings.TrimSpace(op.IdempotencyKey); key != "" {
-		existing, found, err := s.SendOperationFor(ctx, op.UserID, key)
+		existing, found, err := s.SendOperationFor(ctx, op.UserID, op.AccountID, key)
 		if err != nil {
 			return SendOperation{}, false, err
 		}
@@ -203,7 +203,8 @@ INSERT INTO message_send_operations (
 		// settles it: the one that lost is answered with the one that won, and
 		// never with a second operation of its own.
 		if isUniqueViolation(err) {
-			existing, found, lookupErr := s.SendOperationFor(ctx, op.UserID, strings.TrimSpace(op.IdempotencyKey))
+			existing, found, lookupErr := s.SendOperationFor(ctx, op.UserID, op.AccountID,
+				strings.TrimSpace(op.IdempotencyKey))
 			if lookupErr != nil {
 				return SendOperation{}, false, lookupErr
 			}
@@ -222,9 +223,9 @@ INSERT INTO message_send_operations (
 		return SendOperation{}, false, fmt.Errorf("channelstore: begin send operation id: %w", err)
 	}
 	return SendOperation{
-		ID:                   id,
-		PublicID:             publicID,
-		UserID:               op.UserID,
+		ID:       id,
+		PublicID: publicID,
+		UserID:   op.UserID,
 		// The binding is reported back as it was stored. Leaving it out here
 		// would make a freshly created operation look ownerless to its caller.
 		AccountID:            op.AccountID,
@@ -260,14 +261,16 @@ func (s *Store) SendOperation(ctx context.Context, publicID string) (SendOperati
 	return scanSendOperation(row)
 }
 
-// SendOperationFor reads one operation by its account and idempotency key.
-func (s *Store) SendOperationFor(ctx context.Context, userID int64, key string) (SendOperation, bool, error) {
+// SendOperationFor reads one operation by its owner, account and idempotency
+// key. An empty account retains the legacy per-user scope for old rows.
+func (s *Store) SendOperationFor(ctx context.Context, userID int64, accountID, key string) (SendOperation, bool, error) {
 	if key == "" {
 		return SendOperation{}, false, nil
 	}
 	row := s.db.QueryRowContext(ctx,
 		`SELECT `+sendOperationColumns+` FROM message_send_operations
-		 WHERE user_id = ? AND idempotency_key = ?`, userID, key)
+		 WHERE user_id = ? AND COALESCE(account_id, '') = ? AND idempotency_key = ?`,
+		userID, accountID, key)
 	return scanSendOperation(row)
 }
 

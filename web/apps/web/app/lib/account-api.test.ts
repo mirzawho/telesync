@@ -4,21 +4,20 @@ import { test } from "node:test"
 import { accountApi, listAccountChannels } from "@/lib/account-api"
 import { API_BASE } from "@/lib/api"
 
-// These are the contract's own paths (`V005-ACCOUNT-CONTRACTS.md` §6.1). The
-// test holds the panel to them: a route the contract does not define must not
-// appear here, and a path segment must never be a username or a phone number.
+// Keep the browser client aligned with the two canonical Telegram resources.
 
 const CONTRACT_ROUTES = [
-  "GET /me/telegram-accounts",
-  "GET /me/telegram-accounts/{account_id}",
-  "POST /me/telegram-accounts/login/start",
-  "GET /me/telegram-accounts/login/{attempt_id}",
-  "POST /me/telegram-accounts/login/{attempt_id}/code",
-  "POST /me/telegram-accounts/login/{attempt_id}/password",
-  "POST /me/telegram-accounts/login/{attempt_id}/cancel",
-  "POST /me/telegram-accounts/{account_id}/disconnect",
-  "POST /me/telegram-accounts/{account_id}/logout",
-  "DELETE /me/telegram-accounts/{account_id}",
+  "GET /telegram/accounts",
+  "GET /telegram/accounts/{account_id}",
+  "POST /telegram/login-attempts",
+  "GET /telegram/login-attempts/{attempt_id}",
+  "POST /telegram/login-attempts/{attempt_id}/code",
+  "POST /telegram/login-attempts/{attempt_id}/password",
+  "DELETE /telegram/login-attempts/{attempt_id}",
+  "POST /telegram/accounts/{account_id}/disconnect",
+  "POST /telegram/accounts/{account_id}/logout",
+  "GET /telegram/accounts/{account_id}/stats",
+  "DELETE /telegram/accounts/{account_id}",
 ]
 
 test("every route the contract defines is reachable through one name", () => {
@@ -28,25 +27,33 @@ test("every route the contract defines is reachable through one name", () => {
   // Replacing what this build generated with the placeholder proves the shape
   // matches without pretending the ids are not there.
   const placeholder = (path: string) =>
-    path
-      .replaceAll(account, "{account_id}")
-      .replaceAll(attempt, "{attempt_id}")
+    path.replaceAll(account, "{account_id}").replaceAll(attempt, "{attempt_id}")
   const built = [
     `GET ${accountApi.list()}`,
     `GET ${accountApi.get(account)}`,
-    `POST ${accountApi.loginStart()}`,
+    `POST ${accountApi.loginCreate()}`,
     `GET ${accountApi.loginStatus(attempt)}`,
     `POST ${accountApi.loginCode(attempt)}`,
     `POST ${accountApi.loginPassword(attempt)}`,
-    `POST ${accountApi.loginCancel(attempt)}`,
+    `DELETE ${accountApi.loginCancel(attempt)}`,
     `POST ${accountApi.disconnect(account)}`,
     `POST ${accountApi.logout(account)}`,
+    `GET ${accountApi.stats(account)}`,
     `DELETE ${accountApi.remove(account)}`,
   ].map((route) => {
     const [method, ...rest] = route.split(" ")
     return `${method} ${placeholder(rest.join(" "))}`
   })
   assert.deepEqual(built, CONTRACT_ROUTES)
+})
+
+test("the API base stays at the origin root, not under the admin panel mount", () => {
+  assert.equal(API_BASE, "/api/v1")
+  const apiURL = new URL(
+    `${API_BASE}/local/channels/10`,
+    "https://panel.example/admin/"
+  )
+  assert.equal(apiURL.href, "https://panel.example/api/v1/local/channels/10")
 })
 
 test("no account route is addressed by a username or a phone number", () => {
@@ -67,7 +74,7 @@ test("no account route is addressed by a username or a phone number", () => {
 test("an id is percent-encoded, so a hostile value cannot widen a route", () => {
   const hostile = "acc_x/../../admin"
   const path = accountApi.get(hostile)
-  assert.equal(path, "/me/telegram-accounts/acc_x%2F..%2F..%2Fadmin")
+  assert.equal(path, "/telegram/accounts/acc_x%2F..%2F..%2Fadmin")
   assert.ok(!path.includes("/../"))
 })
 
@@ -104,10 +111,12 @@ test("account destination listing uses the selected account path and sends query
     urls.push(new URL(String(input)))
     return new Response(
       JSON.stringify({
-        data: { channels: [{ id: 154, title: "Example", permissions: { new: true } }] },
+        data: {
+          channels: [{ id: 154, title: "Example", permissions: { new: true } }],
+        },
         meta: { page: 1, per_page: 100, total: 1 },
       }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
+      { status: 200, headers: { "Content-Type": "application/json" } }
     )
   }
   try {
@@ -116,7 +125,7 @@ test("account destination listing uses the selected account path and sends query
     assert.equal(urls.length, 1)
     assert.equal(
       urls[0]?.pathname,
-      `${API_BASE}${accountApi.channelList(account)}`,
+      `${API_BASE}${accountApi.channelList(account)}`
     )
     assert.equal(urls[0]?.searchParams.get("page"), "1")
     assert.equal(urls[0]?.searchParams.get("per_page"), "100")
@@ -146,7 +155,13 @@ test("account destination listing fetches all pages and does not swallow page er
     return new Response(
       JSON.stringify({
         data: {
-          channels: [{ id: page, title: `Page ${page}`, permissions: { new: true } }],
+          channels: [
+            {
+              id: page === 1 ? "9007199254740993" : "9007199254740995",
+              title: `Page ${page}`,
+              permissions: { new: true },
+            },
+          ],
         },
         meta: {
           page,
@@ -156,14 +171,22 @@ test("account destination listing fetches all pages and does not swallow page er
           ...(page === 1 ? { next_page: 2 } : {}),
         },
       }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
+      { status: 200, headers: { "Content-Type": "application/json" } }
     )
   }
   try {
     const channels = await listAccountChannels("test-token", account)
-    assert.deepEqual(channels.map((channel) => channel.id), [1, 2])
-    assert.deepEqual(urls.map((url) => url.searchParams.get("page")), ["1", "2"])
-    assert.ok(urls.every((url) => url.searchParams.get("capability") === "send"))
+    assert.deepEqual(
+      channels.map((channel) => channel.id),
+      ["9007199254740993", "9007199254740995"]
+    )
+    assert.deepEqual(
+      urls.map((url) => url.searchParams.get("page")),
+      ["1", "2"]
+    )
+    assert.ok(
+      urls.every((url) => url.searchParams.get("capability") === "send")
+    )
   } finally {
     globalThis.fetch = previousFetch
     Object.defineProperty(globalThis, "window", {

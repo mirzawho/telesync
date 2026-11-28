@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -340,6 +341,17 @@ func (e *Enqueuer) EnqueueMessageSend(ctx context.Context, operationID string, c
 // of unrelated targets to proceed concurrently.
 func (e *Enqueuer) EnqueueMessageEdit(ctx context.Context, operationID string, targetID int64, owner automation.Owner) error {
 	return e.enqueue(ctx, operationID, automation.JobTelegramMessageEdit, targetID, owner)
+}
+
+// EnqueueChannelCopy schedules one run of a durable range copy. A new
+// generation is used after an explicit resume so the completed queue row is
+// never reopened or mistaken for the earlier run.
+func (e *Enqueuer) EnqueueChannelCopy(ctx context.Context, operationID string, runNumber int, targetID int64, owner automation.Owner) error {
+	if strings.TrimSpace(operationID) == "" || runNumber <= 0 {
+		return errors.New("queue: channel copy operation and run number are required")
+	}
+	eventID := fmt.Sprintf("%s#run-%d", operationID, runNumber)
+	return e.enqueue(ctx, eventID, automation.JobTelegramChannelCopy, targetID, owner)
 }
 
 // Reopen gives already-queued work a fresh attempt budget.

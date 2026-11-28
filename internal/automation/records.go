@@ -193,6 +193,8 @@ type WorkflowSourceChannel struct {
 type Workflow struct {
 	ID               int64
 	ManagedChannelID int64
+	Name             string
+	Description      string
 	// OwnerUserID and AccountID are the ownership binding. The product rule is
 	// one workflow per managed source channel, and under user-owned accounts the
 	// unit is the registration: two users subscribed to one remote channel are
@@ -267,6 +269,8 @@ type WorkflowDestination struct {
 // only; an update never reassigns it.
 type WorkflowInput struct {
 	ManagedChannelID int64
+	Name             string
+	Description      string
 	// AccountID names the account the workflow runs under. It must be one
 	// CreatedBy owns, and it must be the account that owns the source channel
 	// registration: background execution runs as the source channel's owner and

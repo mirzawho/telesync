@@ -1,6 +1,7 @@
 import type * as React from "react"
 import { matchPath } from "react-router"
 import {
+  ChartNoAxesCombinedIcon,
   FolderTreeIcon,
   GlobeIcon,
   LayoutDashboardIcon,
@@ -12,7 +13,9 @@ import {
 
 // The panel's navigation. `access` names the /auth/me access flag that makes
 // the item readable; an item without one is always shown.
-type AccessKind = "channels" | "categories" | "users" | "automation"
+type AccessKind =
+  "channels" | "categories" | "users" | "automation" | "servers" | "stats"
+export type NavGroupId = "content" | "access" | "operations"
 
 // Where the phone's floating bar keeps an item. The bar has room for the five
 // destinations below, each a first-class 44px icon; anything after them is a
@@ -29,44 +32,82 @@ export interface NavAccess {
   categories: boolean
   users: boolean
   automation: boolean
+  servers: boolean
+  stats?: boolean
 }
 
 interface NavItem {
+  id: string
   to: string
   label: string
   icon: React.ComponentType<{ className?: string }>
   access: AccessKind | null
+  group: NavGroupId
+  order: number
   placement: NavPlacement
+}
+
+export interface NavGroup {
+  id: NavGroupId
+  label: string
+  order: number
+  items: NavItem[]
+}
+
+// Stable group ids/orders are part of the navigation model, not renderer
+// conventions. The WordPress entry remains ungated because /auth/me omits its
+// per-site grants; accounts remain ungated because their API is caller-scoped.
+export const navGroupMetadata: ReadonlyArray<
+  Pick<NavGroup, "id" | "label" | "order">
+> = [
+  { id: "content", label: "مدیریت محتوا", order: 10 },
+  { id: "access", label: "حساب و دسترسی", order: 20 },
+  { id: "operations", label: "عملیات", order: 30 },
+]
+
+function defineNavItem(item: Omit<NavItem, "id">): NavItem {
+  return {
+    ...item,
+    // Derive the stable item id from the route itself; keep each destination
+    // configured once instead of repeating its path as a separate identifier.
+    id: item.to.split("/").filter(Boolean).join("-"),
+  }
 }
 
 // DOM order is the section order everywhere: the sidebar in this sequence, and
 // the phone's bar right to left in this RTL panel. The five first-class
-// destinations keep their positions; the sections added after them — personal
-// accounts and automation — are overflow items, which keeps the bar at its five
-// 44px icons and puts them one tap behind the "more" affordance at its end.
+// destinations keep their positions; personal accounts, automation, and stats
+// are overflow items, which keeps the bar at its five 44px icons and puts them
+// one tap behind the "more" affordance at its end.
 export const navItems: NavItem[] = [
-  {
+  defineNavItem({
     to: "/dashboard",
     label: "پیشخان",
     icon: LayoutDashboardIcon,
     access: null,
+    group: "content",
+    order: 10,
     placement: "primary",
-  },
-  {
+  }),
+  defineNavItem({
     to: "/categories",
     label: "دسته‌بندی‌ها",
     icon: FolderTreeIcon,
     access: "categories",
+    group: "content",
+    order: 20,
     placement: "primary",
-  },
-  {
+  }),
+  defineNavItem({
     to: "/channels",
     label: "کانال‌ها",
     icon: SendIcon,
     access: "channels",
+    group: "content",
+    order: 30,
     placement: "primary",
-  },
-  {
+  }),
+  defineNavItem({
     to: "/wordpress",
     label: "سایت‌های وردپرسی",
     icon: GlobeIcon,
@@ -74,16 +115,20 @@ export const navItems: NavItem[] = [
     // is always shown; the page itself answers with a forbidden state when the
     // caller lacks the right.
     access: null,
+    group: "content",
+    order: 40,
     placement: "primary",
-  },
-  {
+  }),
+  defineNavItem({
     to: "/administrators",
     label: "مدیرها",
     icon: UserCogIcon,
     access: "users",
+    group: "access",
+    order: 50,
     placement: "primary",
-  },
-  {
+  }),
+  defineNavItem({
     to: "/accounts",
     label: "حساب‌های من",
     icon: UserRoundIcon,
@@ -91,46 +136,87 @@ export const navItems: NavItem[] = [
     // no permission behind it: the list is scoped to the caller by the API, not
     // by a right that could be granted or withheld.
     access: null,
+    group: "access",
+    order: 60,
     placement: "overflow",
-  },
-  {
+  }),
+  defineNavItem({
     to: "/automation",
     label: "اتوماسیون",
     icon: WorkflowIcon,
     access: "automation",
+    group: "operations",
+    order: 70,
     placement: "overflow",
-  },
+  }),
+  defineNavItem({
+    to: "/stats",
+    label: "آمار",
+    icon: ChartNoAxesCombinedIcon,
+    access: null,
+    group: "operations",
+    order: 80,
+    placement: "overflow",
+  }),
 ]
 
 function readable(access?: Partial<NavAccess>): Record<AccessKind, boolean> {
-  // The navigation names channel, category, account and automation sections;
-  // the server status is a card on the dashboard, so servers.view adds no item
-  // here. A flag the summary omitted is not an implicit grant.
+  // A flag the summary omitted is not an implicit grant.
   return {
     channels: access?.channels === true,
     categories: access?.categories === true,
     users: access?.users === true,
     automation: access?.automation === true,
+    servers: access?.servers === true,
+    stats: access?.stats === true,
   }
 }
 
 export function visibleNavItems(access?: Partial<NavAccess>) {
-  if (!access) {
-    return navItems
-  }
   const granted = readable(access)
-  return navItems.filter((item) => item.access === null || granted[item.access])
+  return navItems
+    .filter((item) => item.access === null || granted[item.access])
+    .sort((left, right) => left.order - right.order)
+}
+
+// Desktop and mobile renderers share this permission-filtered, ordered model.
+// A group without a visible destination is omitted rather than rendered empty.
+export function visibleNavGroups(access?: Partial<NavAccess>): NavGroup[] {
+  const visible = visibleNavItems(access)
+  return navGroupMetadata
+    .map((group) => ({
+      ...group,
+      items: visible
+        .filter((item) => item.group === group.id)
+        .sort((left, right) => left.order - right.order),
+    }))
+    .filter((group) => group.items.length > 0)
+    .sort((left, right) => left.order - right.order)
+}
+
+function visibleGroupedNavItems(access?: Partial<NavAccess>) {
+  return visibleNavGroups(access).flatMap((group) => group.items)
+}
+
+// Split the already-filtered grouped model once so both mobile surfaces always
+// describe the same access snapshot and preserve the same canonical order.
+export function mobileNavItems(access?: Partial<NavAccess>) {
+  const items = visibleGroupedNavItems(access)
+  return {
+    primary: items.filter((item) => item.placement === "primary"),
+    overflow: items.filter((item) => item.placement === "overflow"),
+  }
 }
 
 // The phone's bar: its five first-class icons and the items behind the compact
 // "more" affordance, both already filtered by access. A caller that may show
 // nothing in the overflow never renders the affordance at all.
 export function primaryNavItems(access?: Partial<NavAccess>) {
-  return visibleNavItems(access).filter((item) => item.placement === "primary")
+  return mobileNavItems(access).primary
 }
 
 export function overflowNavItems(access?: Partial<NavAccess>) {
-  return visibleNavItems(access).filter((item) => item.placement === "overflow")
+  return mobileNavItems(access).overflow
 }
 
 export type NavItemData = (typeof navItems)[number]

@@ -9,6 +9,7 @@ export default [
   route("logout", "routes/logout.tsx"),
   layout("routes/_panel/layout.tsx", [
     route("dashboard", "routes/_panel/dashboard.tsx"),
+    route("stats", "routes/_panel/stats.tsx"),
     route("categories", "routes/_panel/categories.tsx"),
     // The channel workspace and the open channel's timeline are one screen:
     // the explorer renders the channel list, and the message history is its
@@ -33,7 +34,10 @@ export default [
     // create page and `:id/edit` is the same form seeded from the stored row.
     // `new` is a literal and outranks `:webhookId` below, so it is never taken
     // for a record id.
-    route("automation/webhooks/new", "routes/_panel/automation-webhook-form.tsx"),
+    route(
+      "automation/webhooks/new",
+      "routes/_panel/automation-webhook-form.tsx"
+    ),
     route(
       "automation/webhooks/:webhookId/edit",
       "routes/_panel/automation-webhook-form.tsx",
@@ -61,7 +65,10 @@ export default [
       "automation/webhooks/:webhookId/deliveries/:deliveryId",
       "routes/_panel/automation-delivery.tsx"
     ),
-    route("automation/workflows/new", "routes/_panel/automation-workflow-form.tsx"),
+    route(
+      "automation/workflows/new",
+      "routes/_panel/automation-workflow-form.tsx"
+    ),
     route(
       "automation/workflows/:workflowId/edit",
       "routes/_panel/automation-workflow-form.tsx",

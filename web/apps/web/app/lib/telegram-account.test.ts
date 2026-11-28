@@ -70,7 +70,10 @@ test("only a connected account counts as connected", () => {
   assert.equal(isAccountConnected(NEEDS_LOGIN), false)
   assert.equal(isAccountConnected(DISCONNECTED), false)
   // A transport that looks healthy does not make an account connected.
-  assert.equal(isAccountConnected({ ...NEEDS_LOGIN, status: "connecting" }), false)
+  assert.equal(
+    isAccountConnected({ ...NEEDS_LOGIN, status: "connecting" }),
+    false
+  )
 })
 
 test("the status tone matches what the status means", () => {
@@ -78,11 +81,15 @@ test("the status tone matches what the status means", () => {
   assert.equal(accountStatusTone(NEEDS_LOGIN), "warn")
   assert.equal(accountStatusTone(DISCONNECTED), "off")
   assert.equal(accountStatusTone({ ...CONNECTED, status: "error" }), "bad")
-  assert.equal(accountStatusTone({ ...CONNECTED, status: "connecting" }), "busy")
+  assert.equal(
+    accountStatusTone({ ...CONNECTED, status: "connecting" }),
+    "busy"
+  )
 })
 
 test("the server is named by its network, never guessed from the key", () => {
   assert.equal(serverLabel("official", "telegram"), "رسمی تلگرام")
+  assert.equal(serverLabel("official", "telegram", "تلگرام"), "تلگرام")
   assert.equal(serverLabel("cat", "custom"), "سرور اختصاصی")
   // A key this build has no name for is shown as itself rather than described.
   assert.equal(serverLabel("mystery", undefined), "mystery")
@@ -93,7 +100,11 @@ test("the account's own display name leads the title", () => {
   assert.equal(accountTitle(CONNECTED), "میرزا")
   const noName = { ...CONNECTED, remote_display_name: "" }
   assert.equal(accountTitle(noName), "@mirza")
-  const noHandle = { ...CONNECTED, remote_display_name: "", remote_username: "" }
+  const noHandle = {
+    ...CONNECTED,
+    remote_display_name: "",
+    remote_username: "",
+  }
   assert.equal(accountTitle(noHandle), "+98 *** **45")
   const bare = {
     ...noHandle,
@@ -140,18 +151,22 @@ test("actions offered match what the account can take", () => {
   const idle = accountActionsFor(NEEDS_LOGIN)
   assert.ok(idle.includes("connect"))
   assert.ok(!idle.includes("disconnect"))
-  assert.ok(!idle.includes("logout"))
+  assert.ok(idle.includes("logout"))
 
   // A record already gone offers nothing to act on.
   assert.deepEqual(accountActionsFor({ ...CONNECTED, status: "removed" }), [])
 })
 
-test("logout is offered only where there is a session to end", () => {
-  for (const status of ["connected", "reconnecting"] as const) {
+test("logout is available for every active account, even without a live connection", () => {
+  for (const status of [
+    "connected",
+    "reconnecting",
+    "disconnected",
+    "authentication_required",
+  ] as const) {
     assert.ok(
-      accountActionsFor({ ...CONNECTED, status }).includes("logout") ===
-        (status === "connected"),
-      `${status} should not offer logout`
+      accountActionsFor({ ...CONNECTED, status }).includes("logout"),
+      status
     )
   }
 })
@@ -161,9 +176,10 @@ test("the API's own login methods win over the fallback", () => {
     loginMethodsOf({ key: "cat", login_methods: ["phone", "qr"] }),
     ["phone", "qr"]
   )
-  assert.deepEqual(loginMethodsOf({ key: "official", login_methods: ["phone"] }), [
-    "phone",
-  ])
+  assert.deepEqual(
+    loginMethodsOf({ key: "official", login_methods: ["phone"] }),
+    ["phone"]
+  )
 })
 
 test("a server without reported login methods is not guessed from its type", () => {
@@ -192,9 +208,16 @@ test("wizard server adaptation preserves explicit methods and does not invent mi
     last_error: "",
   }
   const adapted = wizardServersOf([
-    { ...base, key: "official", type: "telegram", login_methods: ["phone"] },
+    {
+      ...base,
+      key: "official",
+      name: "تلگرام",
+      type: "telegram",
+      login_methods: ["phone"],
+    },
     { ...base, key: "cat", type: "custom" },
   ])
+  assert.equal(adapted[0].name, "تلگرام")
   assert.deepEqual(adapted[0].login_methods, ["phone"])
   assert.equal("login_methods" in adapted[1], false)
 })

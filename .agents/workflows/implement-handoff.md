@@ -53,7 +53,7 @@ affected tests.
 ## 5. VALIDATE
 
 Run §H: targeted tests, full `go test ./...` regression, static checks
-(`gofmt -l .`, `go vet ./...`, `go build ./...`), plus docsgen/apidocs and
+(`gofmt -l .`, `go vet ./...`, `go build ./...`), OpenAPI contract tests, and
 `npm run typecheck` in `web/` when the change touches routes or frontend.
 
 If further work is needed (outside scope, architectural deviation): stop,

@@ -712,6 +712,70 @@ func TestMessageEditsSerializeOneTargetButLeaveOtherTargetsRunnable(t *testing.T
 	}
 }
 
+func TestChannelCopyJobsAreBoundToDestinationAccountAndResumeGeneration(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	source, err := h.store.RegisterForAccount(ctx, channelstore.Channel{
+		AccountID: h.owner.AccountID, ClientKey: "official", ChannelID: 9020,
+		PeerType: channelstore.PeerChannel, MembershipStatus: channelstore.StatusMember,
+	})
+	if err != nil {
+		t.Fatalf("register copy source: %v", err)
+	}
+	destination, err := h.store.RegisterForAccount(ctx, channelstore.Channel{
+		AccountID: h.owner.AccountID, ClientKey: "official", ChannelID: 902,
+		PeerType: channelstore.PeerChannel, MembershipStatus: channelstore.StatusMember,
+	})
+	if err != nil {
+		t.Fatalf("register copy destination: %v", err)
+	}
+	op, _, err := h.store.BeginChannelCopyOperation(ctx, channelstore.ChannelCopyOperation{
+		UserID: h.owner.OwnerUserID, SourceAccountID: h.owner.AccountID,
+		SourceLocalChannelID: source.ID, SourceChannelID: source.ChannelID,
+		DestinationAccountID:      h.owner.AccountID,
+		DestinationLocalChannelID: destination.ID, DestinationChannelID: destination.ChannelID,
+		RangeJSON:            `{"kind":"message_ids","start_id":1}`,
+		SnapshotMaxMessageID: 5, RequestFingerprint: "queue-copy-test",
+	})
+	if err != nil {
+		t.Fatalf("begin copy operation: %v", err)
+	}
+	enqueuer := queue.NewEnqueuer(h.store, 4)
+	if err := enqueuer.EnqueueChannelCopy(ctx, op.PublicID, 1, 902, h.owner); err != nil {
+		t.Fatalf("enqueue copy: %v", err)
+	}
+	if _, found, err := h.store.PauseChannelCopyOperation(ctx, h.owner.OwnerUserID, op.PublicID); err != nil || !found {
+		t.Fatalf("pause operation before resume: found=%v err=%v", found, err)
+	}
+	resumed, found, err := h.store.ResumeChannelCopyOperation(ctx, h.owner.OwnerUserID, op.PublicID)
+	if err != nil || !found || resumed.RunNumber != 2 {
+		t.Fatalf("resume operation: %#v found=%v err=%v", resumed, found, err)
+	}
+	if err := enqueuer.EnqueueChannelCopy(ctx, op.PublicID, 2, 902, h.owner); err != nil {
+		t.Fatalf("enqueue resumed copy: %v", err)
+	}
+	first, ok, err := h.store.ClaimAutomationJob(ctx, channelstore.ClaimJobRequest{
+		AccountID: h.owner.AccountID, Worker: "copy-worker-1", Lease: time.Minute,
+	})
+	if err != nil || !ok {
+		t.Fatalf("claim first copy: ok=%v err=%v", ok, err)
+	}
+	if first.Kind != automation.JobTelegramChannelCopy || first.TargetID != 902 ||
+		first.OwnerUserID != h.owner.OwnerUserID || first.AccountID != h.owner.AccountID ||
+		first.EventID != op.PublicID+"#run-1" {
+		t.Fatalf("first copy job = %#v", first)
+	}
+	if err := h.store.CompleteAutomationJob(ctx, first.ID, "copy-worker-1"); err != nil {
+		t.Fatal(err)
+	}
+	second, ok, err := h.store.ClaimAutomationJob(ctx, channelstore.ClaimJobRequest{
+		AccountID: h.owner.AccountID, Worker: "copy-worker-2", Lease: time.Minute,
+	})
+	if err != nil || !ok || second.EventID != op.PublicID+"#run-2" {
+		t.Fatalf("claim resumed copy: job=%#v ok=%v err=%v", second, ok, err)
+	}
+}
+
 // A job whose kind this process does not handle must be put back untouched, not
 // failed: another process may own it, and burning an attempt would be a lie
 // about what happened.

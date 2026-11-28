@@ -83,6 +83,27 @@ test("multipart send carries one file without overriding its boundary header", a
   }
 })
 
+test("message routes preserve large Telegram channel IDs passed as strings", async () => {
+  const accountID = "acc_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+  const remoteID = "9007199254740993"
+  const fetch = installFetch({
+    operation_id: "send_large_id",
+    status: "queued",
+    accepted_at: "2026-11-14T00:00:00Z",
+    destination: { account_id: accountID, channel_id: remoteID },
+    status_url: "/telegram/accounts/status",
+  })
+  try {
+    await sendChannelMessage(accountID, remoteID, payload, "large-id-intent")
+    assert.equal(
+      fetch.read()!.url,
+      `https://panel.test/api/v1/telegram/accounts/${accountID}/channels/${remoteID}/messages/send`
+    )
+  } finally {
+    fetch.restore()
+  }
+})
+
 test("edit, status polling, and delete address the same selected account target", async () => {
   const accountID = "acc_cccccccccccccccccccccccccc"
   const fetch = installFetch({

@@ -186,7 +186,6 @@ func newEnv(t *testing.T, responses ...scripted) *env {
 
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout:                 5 * time.Second,
 			MaxAttempts:             5,
@@ -625,7 +624,6 @@ func TestDeliveryRefusesABlockedTargetAtDeliveryTime(t *testing.T) {
 			events := map[string]automation.MessageEvent{testEventID: messageEvent(nil)}
 			svc, err := webhooks.New(webhooks.Config{
 				PublicBaseURL: "https://telesync.example.com",
-				BasePath:      "/admin",
 				Webhooks: appconfig.WebhookConfig{
 					Timeout: time.Second, MaxAttempts: 5,
 					MaxResponseBytes: 1024, MaxConcurrentDeliveries: 1,
@@ -695,7 +693,6 @@ func TestDeliveryDialsTheAddressItResolvedAndNotTheName(t *testing.T) {
 	events := map[string]automation.MessageEvent{testEventID: messageEvent(nil)}
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout: time.Second, MaxAttempts: 5,
 			MaxResponseBytes: 1024, MaxConcurrentDeliveries: 1,
@@ -756,7 +753,6 @@ func TestDeliveryRefusesAHostThatResolvesSomewherePrivate(t *testing.T) {
 	events := map[string]automation.MessageEvent{testEventID: messageEvent(nil)}
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout: time.Second, MaxAttempts: 5,
 			MaxResponseBytes: 1024, MaxConcurrentDeliveries: 1,
@@ -803,7 +799,6 @@ func TestDeliveryBoundsTheResponseBodyAndRecordsTruncation(t *testing.T) {
 	events := map[string]automation.MessageEvent{testEventID: messageEvent(nil)}
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout: time.Second, MaxAttempts: 5,
 			MaxResponseBytes: 64, MaxConcurrentDeliveries: 1,
@@ -852,7 +847,6 @@ func TestDeliveryRecordsTimeoutsAndConnectionFailuresAsRetryable(t *testing.T) {
 	events := map[string]automation.MessageEvent{testEventID: messageEvent(nil)}
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout: time.Second, MaxAttempts: 5,
 			MaxResponseBytes: 1024, MaxConcurrentDeliveries: 1,
@@ -1048,7 +1042,6 @@ func TestAnOriginlessDeploymentStillCreatesAndSendsAWebhook(t *testing.T) {
 	store := newFakeStore()
 	svc, err := webhooks.New(webhooks.Config{
 		// No public base URL at all.
-		BasePath:  "/admin",
 		Webhooks:  appconfig.WebhookConfig{Timeout: time.Second, MaxAttempts: 5, MaxResponseBytes: 1024, MaxConcurrentDeliveries: 1},
 		Store:     store,
 		Secrets:   testOpener(t),
@@ -1077,11 +1070,11 @@ func TestAnOriginlessDeploymentStillCreatesAndSendsAWebhook(t *testing.T) {
 
 	// The payload names the path and invents no address.
 	media := &rpc.Media{ID: "1:91", Type: "photo", Size: 4}
-	env, err := webhooks.NewBuilder("", "/admin").Build(messageEvent(media), webhooks.Channel{})
+	env, err := webhooks.NewBuilder("").Build(messageEvent(media), webhooks.Channel{})
 	if err != nil {
 		t.Fatalf("Build with no origin: %v", err)
 	}
-	wantPath := "/admin/api/v1/telegram/client-a/channels/-1001234/messages/91/media"
+	wantPath := "/api/v1/telegram/client-a/channels/-1001234/messages/91/media"
 	if env.Data.Message.Media == nil || env.Data.Message.Media.Path != wantPath {
 		t.Fatalf("path = %+v, want %q", env.Data.Message.Media, wantPath)
 	}
@@ -1090,7 +1083,7 @@ func TestAnOriginlessDeploymentStillCreatesAndSendsAWebhook(t *testing.T) {
 	}
 
 	// Naming an origin adds the absolute address alongside the same path.
-	full, err := webhooks.NewBuilder("https://telesync.example.com", "/admin").Build(messageEvent(media), webhooks.Channel{})
+	full, err := webhooks.NewBuilder("https://telesync.example.com").Build(messageEvent(media), webhooks.Channel{})
 	if err != nil {
 		t.Fatalf("Build with an origin: %v", err)
 	}
@@ -1269,7 +1262,6 @@ func TestRetryDeliveryGivesTheQueuedJobAFreshAttemptBudget(t *testing.T) {
 	reopen := &reopenRecorder{}
 	reopenSvc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout: 5 * time.Second, MaxAttempts: 5,
 			MaxResponseBytes: 64 << 10, MaxConcurrentDeliveries: 2,
@@ -1335,7 +1327,6 @@ func TestRetryDeliveryReportsARefusalAsAConflict(t *testing.T) {
 	refusing := &reopenRecorder{err: fmt.Errorf("%w: job 1 already succeeded and must not be repeated", automation.ErrConflict)}
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout: 5 * time.Second, MaxAttempts: 5,
 			MaxResponseBytes: 64 << 10, MaxConcurrentDeliveries: 2,
@@ -1378,7 +1369,6 @@ func TestRetryDeliveryEnqueuesWhenThereIsNoJobToReopen(t *testing.T) {
 	missing := &reopenRecorder{err: fmt.Errorf("%w: job webhook_delivery/%d/%s", automation.ErrNotFound, wh.ID, testEventID)}
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout: 5 * time.Second, MaxAttempts: 5,
 			MaxResponseBytes: 64 << 10, MaxConcurrentDeliveries: 2,

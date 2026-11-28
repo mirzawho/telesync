@@ -305,9 +305,7 @@ func TestDeletingAUserThatHeldASiteRightLeavesTheSite(t *testing.T) {
 	}
 	user := createUser(t, store, "holder")
 	if err := store.ReplacePermissions(ctx, user.ID, channelstore.PermissionSet{
-		Wordsites: []channelstore.ResourcePermissions{{ResourceID: created.ID, Permissions: []channelstore.ResourcePermission{
-			{Action: channelstore.ActionView, Effect: channelstore.EffectAllow},
-		}}},
+		Global: []channelstore.GlobalPermission{channelstore.PermissionWordPressView},
 	}); err != nil {
 		t.Fatalf("ReplacePermissions: %v", err)
 	}
@@ -319,7 +317,7 @@ func TestDeletingAUserThatHeldASiteRightLeavesTheSite(t *testing.T) {
 	}
 }
 
-func TestWordPressSitePermissionsRoundTrip(t *testing.T) {
+func TestWordPressGlobalPermissionsRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	store := open(t)
 	rec := site("https://example.com", "admin")
@@ -331,9 +329,6 @@ func TestWordPressSitePermissionsRoundTrip(t *testing.T) {
 	user := createUser(t, store, "editor")
 	if err := store.ReplacePermissions(ctx, user.ID, channelstore.PermissionSet{
 		Global: []channelstore.GlobalPermission{channelstore.PermissionWordPressView},
-		Wordsites: []channelstore.ResourcePermissions{{ResourceID: created.ID, Permissions: []channelstore.ResourcePermission{
-			{Action: channelstore.ActionUpdate, Effect: channelstore.EffectAllow},
-		}}},
 	}); err != nil {
 		t.Fatalf("ReplacePermissions: %v", err)
 	}
@@ -346,25 +341,23 @@ func TestWordPressSitePermissionsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !auth.Allowed(channelstore.KindWordPress, channelstore.ActionUpdate, created.ID) {
-		t.Fatal("the site update right did not survive a reopen")
+	if auth.Allowed(channelstore.KindWordPress, channelstore.ActionUpdate, created.ID) {
+		t.Fatal("global view unexpectedly grants a site write")
 	}
 	if !auth.CanList(channelstore.KindWordPress) {
 		t.Fatal("the global wordpress view did not survive a reopen")
 	}
 }
 
-func TestWordPressSitePermissionsRequireAnExistingSite(t *testing.T) {
+func TestReplacePermissionsRejectsUnknownGlobalPermission(t *testing.T) {
 	ctx := context.Background()
 	store := open(t)
 	user := createUser(t, store, "editor")
 	err := store.ReplacePermissions(ctx, user.ID, channelstore.PermissionSet{
-		Wordsites: []channelstore.ResourcePermissions{{ResourceID: 999, Permissions: []channelstore.ResourcePermission{
-			{Action: channelstore.ActionView, Effect: channelstore.EffectAllow},
-		}}},
+		Global: []channelstore.GlobalPermission{"unknown.permission"},
 	})
-	if !errors.Is(err, channelstore.ErrResourceNotFound) {
-		t.Fatalf("err = %v, want ErrResourceNotFound", err)
+	if !errors.Is(err, channelstore.ErrInvalidUser) {
+		t.Fatalf("err = %v, want ErrInvalidUser", err)
 	}
 }
 
@@ -378,11 +371,7 @@ func TestDeletingASiteRemovesItsAssignmentsNotTheAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := createUser(t, store, "holder")
-	if err := store.ReplacePermissions(ctx, user.ID, channelstore.PermissionSet{
-		Wordsites: []channelstore.ResourcePermissions{{ResourceID: created.ID, Permissions: []channelstore.ResourcePermission{
-			{Action: channelstore.ActionView, Effect: channelstore.EffectAllow},
-		}}},
-	}); err != nil {
+	if err := store.ReplacePermissions(ctx, user.ID, channelstore.PermissionSet{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.DeleteWordPressSite(ctx, created.ID); err != nil {

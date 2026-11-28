@@ -114,8 +114,8 @@ func TestMigrationTwentyThreeScopesPublishKeysAndPreservesLegacyRows(t *testing.
 	t.Cleanup(func() { _ = upgraded.Close() })
 
 	version, err := upgraded.SchemaVersion(ctx)
-	if err != nil || version != 23 {
-		t.Fatalf("schema version = %d, err=%v; want 23", version, err)
+	if err != nil || version != len(migrations) {
+		t.Fatalf("schema version = %d, err=%v; want %d", version, err, len(migrations))
 	}
 	bound, ok, err := upgraded.GetPublishOperationForAccount(ctx, user.ID, accountID, "account-op")
 	if err != nil || !ok || bound.AccountID != accountID || bound.Status != PublishSucceeded {

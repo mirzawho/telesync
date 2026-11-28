@@ -1,0 +1,1 @@
+import{a as e}from"./button-mE99itKz.js";function t(t){return e(t.defaultTagName??`div`,t,t)}export{t};

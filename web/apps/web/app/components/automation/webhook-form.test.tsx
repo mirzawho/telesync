@@ -51,6 +51,8 @@ import {
   type WebhookDraft,
 } from "@/lib/automation"
 import type { TelegramAccount } from "@/lib/types"
+import { setToken } from "@/lib/session"
+import { resetAuthenticatedAppState } from "@/lib/app-resources"
 
 // --- harness ----------------------------------------------------------------
 
@@ -78,6 +80,8 @@ function stubApi(
       removeItem: (key: string) => void stored.delete(key),
     },
   }
+  resetAuthenticatedAppState()
+  setToken("tok")
   ;(globalThis as Record<string, unknown>).fetch = async (
     input: unknown,
     init: RequestInit = {}
@@ -158,7 +162,7 @@ const storedWebhook = (over: Record<string, unknown> = {}) => ({
 
 const answerEditor = (call: Call, webhook: Record<string, unknown>) => {
   if (call.path === "/api/v1/auth/me") return ok(me)
-  if (call.path === "/api/v1/me/telegram-accounts") {
+  if (call.path === "/api/v1/telegram/accounts") {
     return ok({ accounts: [TEST_ACCOUNT, TEST_ACCOUNT_TWO] })
   }
   if (call.path === "/api/v1/local/channels") {
@@ -273,7 +277,9 @@ const editSeed = (): WebhookDraft => ({
 // picker and the source picker both carry links and state that read the URL.
 const html = (node: React.ReactNode) =>
   renderToStaticMarkup(
-    <MemoryRouter initialEntries={["/automation/webhooks/new"]}>{node}</MemoryRouter>
+    <MemoryRouter initialEntries={["/automation/webhooks/new"]}>
+      {node}
+    </MemoryRouter>
   )
 
 const render = (over: Partial<React.ComponentProps<typeof WebhookForm>> = {}) =>
@@ -293,7 +299,10 @@ const render = (over: Partial<React.ComponentProps<typeof WebhookForm>> = {}) =>
 test("the create screen is one full page with one form and no dialog", () => {
   const out = render()
   assert.equal(out.match(/<form/g)?.length, 1, "exactly one form")
-  assert.ok(out.includes('id="webhook-form"'), "the form carries the id the header submits")
+  assert.ok(
+    out.includes('id="webhook-form"'),
+    "the form carries the id the header submits"
+  )
   assert.ok(!/<dialog\b/i.test(out), "no <dialog> element")
   assert.ok(!out.includes('data-slot="dialog"'), "no Dialog component")
   assert.ok(!out.includes('role="dialog"'), "no dialog role")
@@ -317,7 +326,10 @@ test("the header carries the page's only save and its only cancel", () => {
   assert.ok(edit.includes("ذخیره تغییرات"), "the edit save names what it does")
   assert.ok(edit.includes("ویرایش وب‌هوک"))
   assert.ok(edit.includes("آزمایش وب‌هوک"), "an edit offers a test send")
-  assert.ok(!render().includes("آزمایش وب‌هوک"), "a create has no record to test")
+  assert.ok(
+    !render().includes("آزمایش وب‌هوک"),
+    "a create has no record to test"
+  )
 })
 
 test("the sections are all on the page with their own headings", () => {
@@ -357,14 +369,27 @@ test("the source channels are a multi-select over managed channels", () => {
   // A create has chosen no connection yet, so the channel list waits for one
   // rather than offering channels this webhook could never reach.
   const fresh = render()
-  assert.ok(fresh.includes("سرور تلگرام"), "the connection is asked for first")
-  assert.ok(fresh.includes("نخست سرور تلگرام را انتخاب کنید"))
-  assert.ok(!/<input[^>]*name="source_channel_ids"/.test(fresh), "never a box of ids")
+  assert.ok(!fresh.includes('id="webhook-source-server"'))
+  assert.ok(fresh.includes("نخست حساب تلگرام را انتخاب کنید"))
+  assert.ok(
+    !/<input[^>]*name="source_channel_ids"/.test(fresh),
+    "never a box of ids"
+  )
 
   // A record that already names channels opens on the connection those
   // channels belong to, with the picker live and the stored rows named.
-  const picked = render({ seed: { ...createSeed(), sourceChannelIds: [3] } })
-  assert.ok(picked.includes("کانال را انتخاب کنید"), "a searchable picker, not a text box")
+  const picked = render({
+    accounts: [TEST_ACCOUNT],
+    seed: {
+      ...createSeed(),
+      accountID: TEST_ACCOUNT.id,
+      sourceChannelIds: [3],
+    },
+  })
+  assert.ok(
+    picked.includes("کانال را انتخاب کنید"),
+    "a searchable picker, not a text box"
+  )
   // A picked channel is named by its stored row, never by a Telegram peer id.
   assert.ok(picked.includes("کانال خبری"))
   assert.ok(!picked.includes("-100"), "a peer id is never the label")
@@ -379,11 +404,19 @@ test("the method list is POST, PUT and PATCH and the form starts on POST", () =>
     methodOptions.map((option) => option.label),
     ["POST", "PUT", "PATCH"]
   )
-  assert.equal(methodOptions[0].detail, "پیش‌فرض", "POST says it is the default")
+  assert.equal(
+    methodOptions[0].detail,
+    "پیش‌فرض",
+    "POST says it is the default"
+  )
   // The list lives in a closed popup, so the page shows what is chosen and the
   // options themselves are asserted on the list.
   assert.ok(render().includes('value="POST"'))
-  assert.ok(render({ seed: { ...createSeed(), method: "PATCH" } }).includes('value="PATCH"'))
+  assert.ok(
+    render({ seed: { ...createSeed(), method: "PATCH" } }).includes(
+      'value="PATCH"'
+    )
+  )
 })
 
 test("a method chosen in the form is the method that is posted", async () => {
@@ -400,7 +433,10 @@ test("a method chosen in the form is the method that is posted", async () => {
   assert.equal(fields.method, "PATCH")
   const calls = stubApi((call) => {
     if (call.path === "/api/v1/auth/me") return ok(me)
-    return { status: 201, payload: { data: { webhook: storedWebhook() }, meta: {} } }
+    return {
+      status: 201,
+      payload: { data: { webhook: storedWebhook() }, meta: {} },
+    }
   })
   await clientAction({
     params: { webhookId: "new" },
@@ -427,7 +463,10 @@ test("every auth mode is offered and named", () => {
   // The canonical Persian name travels with each one, so the picker and the
   // listing never call the same mode by two different names.
   for (const option of authOptions) {
-    assert.equal(option.detail, authModeLabels[option.value as keyof typeof authModeLabels])
+    assert.equal(
+      option.detail,
+      authModeLabels[option.value as keyof typeof authModeLabels]
+    )
   }
 })
 
@@ -436,14 +475,20 @@ test("the auth mode decides which fields are on the page", () => {
     render({ seed: { ...createSeed(), authMode } })
 
   const none = withMode("none")
-  assert.ok(!none.includes('for="webhook-secret"'), "no auth means no secret field")
+  assert.ok(
+    !none.includes('for="webhook-secret"'),
+    "no auth means no secret field"
+  )
   assert.ok(!none.includes('for="webhook-auth-header"'), "and no header name")
   assert.ok(none.includes("بدون احراز هویت"))
 
   const hmac = withMode("hmac")
   assert.ok(hmac.includes('for="webhook-secret"'))
   assert.ok(hmac.includes("Secret Key"))
-  assert.ok(!hmac.includes('for="webhook-auth-header"'), "HMAC signs, it does not name a header")
+  assert.ok(
+    !hmac.includes('for="webhook-auth-header"'),
+    "HMAC signs, it does not name a header"
+  )
 
   const bearer = withMode("bearer")
   assert.ok(bearer.includes('for="webhook-secret"'))
@@ -453,13 +498,28 @@ test("the auth mode decides which fields are on the page", () => {
   const header = withMode("header")
   assert.ok(header.includes('for="webhook-auth-header"'))
   assert.ok(header.includes('for="webhook-secret"'))
-  assert.ok(header.includes("X-API-Key"), "the custom header starts on the documented default")
+  assert.ok(
+    header.includes("X-API-Key"),
+    "the custom header starts on the documented default"
+  )
 })
 
 test("the mode's own explanation is on the page, not only in the closed list", () => {
-  assert.ok(render({ seed: { ...createSeed(), authMode: "hmac" } }).includes("HMAC-SHA256"))
-  assert.ok(render({ seed: { ...createSeed(), authMode: "bearer" } }).includes("Bearer Token"))
-  assert.ok(render({ seed: { ...createSeed(), authMode: "header" } }).includes("Custom Header"))
+  assert.ok(
+    render({ seed: { ...createSeed(), authMode: "hmac" } }).includes(
+      "HMAC-SHA256"
+    )
+  )
+  assert.ok(
+    render({ seed: { ...createSeed(), authMode: "bearer" } }).includes(
+      "Bearer Token"
+    )
+  )
+  assert.ok(
+    render({ seed: { ...createSeed(), authMode: "header" } }).includes(
+      "Custom Header"
+    )
+  )
 })
 
 test("a header name that the transport owns is refused", () => {
@@ -480,7 +540,10 @@ test("a secret is masked and its reveal is opt-in", () => {
   assert.ok(!/type="text"/.test(out), "nothing is revealed by default")
   assert.match(out, /aria-pressed="false"/, "the reveal toggle starts off")
   assert.ok(out.includes("نمایش رمز"))
-  assert.ok(!out.includes("مخفی کردن رمز"), "the toggle only knows one way until pressed")
+  assert.ok(
+    !out.includes("مخفی کردن رمز"),
+    "the toggle only knows one way until pressed"
+  )
   // What is typed is in the field that holds it and nowhere else on the page.
   const outside = out.replace(/<input[^>]*>/g, "")
   assert.ok(!outside.includes("typed-by-hand"))
@@ -490,28 +553,47 @@ test("an existing secret is never loaded and never shown", () => {
   const record = { id: 5, hasSecret: true }
   const out = render({ record, seed: { ...editSeed(), authMode: "hmac" } })
   assert.ok(out.includes("رمزی ذخیره شده است"))
-  assert.ok(!/type="password"/.test(out), "no input is pre-filled with a secret")
+  assert.ok(
+    !/type="password"/.test(out),
+    "no input is pre-filled with a secret"
+  )
   assert.ok(!out.includes("whsec"))
   // The model agrees: a record carries a flag and no value.
   const item = readWebhookRecord({ webhook: storedWebhook() })
   assert.equal(item.hasSecret, true)
-  assert.equal(webhookDraftOf(item).secret, null, "the draft is seeded with nothing to keep")
+  assert.equal(
+    webhookDraftOf(item).secret,
+    null,
+    "the draft is seeded with nothing to keep"
+  )
 })
 
 test("an untouched secret posts no secret key and an explicit clear posts an empty one", async () => {
   const post = async (draft: WebhookDraft) => {
     const calls = stubApi((call) => {
       if (call.path === "/api/v1/auth/me") return ok(me)
-      return { status: 201, payload: { data: { webhook: storedWebhook() }, meta: {} } }
+      return {
+        status: 201,
+        payload: { data: { webhook: storedWebhook() }, meta: {} },
+      }
     })
     await clientAction({
       params: { webhookId: "new" },
-      request: submitTo("/automation/webhooks/new", webhookSubmitFields(draft, "create", null)),
+      request: submitTo(
+        "/automation/webhooks/new",
+        webhookSubmitFields(draft, "create", null)
+      ),
     } as never)
-    return calls.find((call) => call.method === "POST")?.body as Record<string, unknown>
+    return calls.find((call) => call.method === "POST")?.body as Record<
+      string,
+      unknown
+    >
   }
 
-  const withSecret = (secret: string | null, authMode: WebhookDraft["authMode"] = "hmac") => ({
+  const withSecret = (
+    secret: string | null,
+    authMode: WebhookDraft["authMode"] = "hmac"
+  ) => ({
     ...createSeed(),
     name: "گیرنده",
     url: "https://example.com/hook",
@@ -520,8 +602,14 @@ test("an untouched secret posts no secret key and an explicit clear posts an emp
   })
 
   const kept = await post(withSecret(null))
-  assert.ok(!("secret" in kept), "saying nothing leaves the stored secret alone")
-  assert.ok(!("secret_clear" in kept), "the wire contract has no clear flag either")
+  assert.ok(
+    !("secret" in kept),
+    "saying nothing leaves the stored secret alone"
+  )
+  assert.ok(
+    !("secret_clear" in kept),
+    "the wire contract has no clear flag either"
+  )
 
   const cleared = await post(withSecret(""))
   assert.equal(cleared.secret, "", "an explicit clear removes it")
@@ -535,7 +623,10 @@ test("an untouched secret posts no secret key and an explicit clear posts an emp
   // A mode with no authentication has no secret field at all, so a value left
   // in the form from one that does is never posted against it.
   const stale = await post(withSecret("left-over-from-hmac", "none"))
-  assert.ok(!("secret" in stale), "a stale secret is never sent for a mode that has none")
+  assert.ok(
+    !("secret" in stale),
+    "a stale secret is never sent for a mode that has none"
+  )
 })
 
 // --- 5. the conversation ----------------------------------------------------
@@ -558,11 +649,17 @@ test("a create posts exactly the fields the contract names", async () => {
   }
   const calls = stubApi((call) => {
     if (call.path === "/api/v1/auth/me") return ok(me)
-    return { status: 201, payload: { data: { webhook: storedWebhook() }, meta: {} } }
+    return {
+      status: 201,
+      payload: { data: { webhook: storedWebhook() }, meta: {} },
+    }
   })
   const result = (await clientAction({
     params: { webhookId: "new" },
-    request: submitTo("/automation/webhooks/new", webhookSubmitFields(draft, "create", null)),
+    request: submitTo(
+      "/automation/webhooks/new",
+      webhookSubmitFields(draft, "create", null)
+    ),
   } as never)) as ActionData
 
   const post = calls.find((call) => call.method === "POST")
@@ -601,7 +698,10 @@ test("an edit patches the record's own URL with the same payload", async () => {
   const calls = stubApi((call) => answerEditor(call, storedWebhook()))
   const result = (await clientAction({
     params: { webhookId: "5" },
-    request: submitTo("/automation/webhooks/5/edit", webhookSubmitFields(draft, "update", 5)),
+    request: submitTo(
+      "/automation/webhooks/5/edit",
+      webhookSubmitFields(draft, "update", 5)
+    ),
   } as never)) as ActionData
 
   const patch = calls.find((call) => call.method === "PATCH")
@@ -615,13 +715,22 @@ test("a save that succeeds returns to the listing view it came from", () => {
   const saved: ActionData = { ok: true, intent: "create" }
   assert.equal(saveReturnTo(saved, null), "/automation?tab=webhooks")
   assert.equal(
-    saveReturnTo(saved, { from: "/automation?tab=webhooks&q=%D8%AE%D8%A8%D8%B1&page=2" }),
+    saveReturnTo(saved, {
+      from: "/automation?tab=webhooks&q=%D8%AE%D8%A8%D8%B1&page=2",
+    }),
     "/automation?tab=webhooks&q=%D8%AE%D8%A8%D8%B1&page=2",
     "the listing's own tab, search and page"
   )
-  assert.equal(saveReturnTo(saved, { from: "/elsewhere" }), "/automation?tab=webhooks")
+  assert.equal(
+    saveReturnTo(saved, { from: "/elsewhere" }),
+    "/automation?tab=webhooks"
+  )
   assert.equal(saveReturnTo({ error: "x", intent: "create" }, null), null)
-  assert.equal(saveReturnTo({ ok: true, intent: "test" }, null), null, "a test goes nowhere")
+  assert.equal(
+    saveReturnTo({ ok: true, intent: "test" }, null),
+    null,
+    "a test goes nowhere"
+  )
   assert.equal(saveReturnTo(undefined, null), null)
 })
 
@@ -639,7 +748,10 @@ test("a save that is refused is shown near its field and keeps what was typed", 
   })
   const result = (await clientAction({
     params: { webhookId: "new" },
-    request: submitTo("/automation/webhooks/new", webhookSubmitFields(draft, "create", null)),
+    request: submitTo(
+      "/automation/webhooks/new",
+      webhookSubmitFields(draft, "create", null)
+    ),
   } as never)) as ActionData
 
   assert.notEqual(result.ok, true, "nothing here claims success")
@@ -652,7 +764,10 @@ test("a save that is refused is shown near its field and keeps what was typed", 
   )
 
   // The page reopens on those values, so the operator sees their own input.
-  const out = render({ seed: { ...result.values!, secret: null }, fieldErrors: result.fieldErrors })
+  const out = render({
+    seed: { ...result.values!, secret: null },
+    fieldErrors: result.fieldErrors,
+  })
   assert.ok(out.includes("secret is not valid base64"))
   assert.ok(out.includes('value="گیرنده"'))
   assert.ok(out.includes('value="https://example.com/hook"'))
@@ -664,13 +779,26 @@ test("an invalid address is refused before it travels", async () => {
     params: { webhookId: "new" },
     request: submitTo(
       "/automation/webhooks/new",
-      webhookSubmitFields({ ...createSeed(), name: "x", url: "file:///etc/passwd" }, "create", null)
+      webhookSubmitFields(
+        { ...createSeed(), name: "x", url: "file:///etc/passwd" },
+        "create",
+        null
+      )
     ),
   } as never)) as ActionData
   assert.ok(result.fieldErrors?.url)
-  assert.equal(urlErrorOf("ftp://example.com/x", false), "نشانی باید با http:// یا https:// آغاز شود.")
-  assert.equal(urlErrorOf("https://user:pass@example.com/x", false), "نشانی نباید نام کاربری یا گذرواژه داشته باشد.")
-  assert.equal(urlErrorOf("https://example.com/x#part", false), "نشانی نباید بخش # داشته باشد.")
+  assert.equal(
+    urlErrorOf("ftp://example.com/x", false),
+    "نشانی باید با http:// یا https:// آغاز شود."
+  )
+  assert.equal(
+    urlErrorOf("https://user:pass@example.com/x", false),
+    "نشانی نباید نام کاربری یا گذرواژه داشته باشد."
+  )
+  assert.equal(
+    urlErrorOf("https://example.com/x#part", false),
+    "نشانی نباید بخش # داشته باشد."
+  )
   assert.equal(urlErrorOf("", false), "نشانی مقصد الزامی است.")
   assert.equal(urlErrorOf("https://example.com/hook", false), null)
   assert.ok(
@@ -714,7 +842,13 @@ test("a loopback address this webhook asked for is not refused at the door", asy
 test("the advanced settings are bounded by the ranges the API enforces", async () => {
   const fields = (timeoutMs: number, maxAttempts: number) =>
     webhookSubmitFields(
-      { ...createSeed(), name: "x", url: "https://example.com/hook", timeoutMs, maxAttempts },
+      {
+        ...createSeed(),
+        name: "x",
+        url: "https://example.com/hook",
+        timeoutMs,
+        maxAttempts,
+      },
       "create",
       null
     )
@@ -724,7 +858,10 @@ test("the advanced settings are bounded by the ranges the API enforces", async (
     )
     return (await clientAction({
       params: { webhookId: "new" },
-      request: submitTo("/automation/webhooks/new", webhookSubmitFields(draft, "create", null)),
+      request: submitTo(
+        "/automation/webhooks/new",
+        webhookSubmitFields(draft, "create", null)
+      ),
     } as never)) as ActionData
   }
   const bad = await refuseOnce({
@@ -745,7 +882,11 @@ test("the create form starts on the safe defaults", () => {
   const out = render()
   assert.ok(out.includes('value="5000"'), "one attempt may take five seconds")
   assert.ok(out.includes('value="3"'), "one event may cost three of them")
-  assert.match(out, /role="switch"[^>]*aria-checked="true"/, "a new webhook starts enabled")
+  assert.match(
+    out,
+    /role="switch"[^>]*aria-checked="true"/,
+    "a new webhook starts enabled"
+  )
   assert.ok(out.includes("فعال"))
   assert.ok(out.includes("وضعیت وب‌هوک"))
 })
@@ -769,7 +910,8 @@ test("a field error sits next to the field that caused it", () => {
     fieldErrors,
     error: "برخی فیلدها را کامل کنید.",
   })
-  for (const message of Object.values(fieldErrors)) assert.ok(out.includes(message!))
+  for (const message of Object.values(fieldErrors))
+    assert.ok(out.includes(message!))
   assert.match(out, /role="alert"/)
   assert.ok(out.includes("برخی فیلدها را کامل کنید."))
 })
@@ -781,7 +923,10 @@ test("save, reload and reopen shows the values the server kept", async () => {
   const data = (await clientLoader({
     params: { webhookId: "5" },
     request: request("/automation/webhooks/5/edit"),
-  } as never)) as { status: string; webhook?: ReturnType<typeof readWebhookRecord> }
+  } as never)) as {
+    status: string
+    webhook?: ReturnType<typeof readWebhookRecord>
+  }
 
   assert.equal(data.status, "ok")
   const draft = webhookDraftOf(data.webhook!)
@@ -839,9 +984,25 @@ test("a create page loads the channels and no record", async () => {
     },
   ])
   assert.equal(
-    data.channels?.every((channel) => Number.isInteger(channel.id) && channel.id > 0),
+    data.channels?.every(
+      (channel) => Number.isInteger(channel.id) && channel.id > 0
+    ),
     true,
     "the picker is keyed by managed_channels.id"
+  )
+})
+
+test("loading a webhook form does not request a separate server list", async () => {
+  const calls = stubApi((call) => answerEditor(call, storedWebhook()))
+  const data = (await clientLoader({
+    params: {},
+    request: request("/automation/webhooks/new"),
+  } as never)) as { status: string }
+
+  assert.equal(data.status, "ok")
+  assert.ok(
+    !calls.some((call) => call.path === "/api/v1/telegram"),
+    "the selected account already identifies its Telegram server"
   )
 })
 
@@ -910,7 +1071,6 @@ test("the page is wired to the router, guard included", () => {
               webhook: null,
               channels,
               accounts: [],
-              servers: [],
               localhostAllowed: true,
               channelsError: null,
               canManage: true,
@@ -977,7 +1137,9 @@ test("a test send is its own request and reports the exchange as the service did
           status: "failed",
           last_error: "connection refused",
           last_http_status: 502,
-          attempts: [{ response_status: 502, error_message: "connection refused" }],
+          attempts: [
+            { response_status: 502, error_message: "connection refused" },
+          ],
         },
       })
     }
@@ -985,7 +1147,10 @@ test("a test send is its own request and reports the exchange as the service did
   })
   const result = (await clientAction({
     params: { webhookId: "5" },
-    request: submitTo("/automation/webhooks/5/edit", { intent: "test", id: "5" }),
+    request: submitTo("/automation/webhooks/5/edit", {
+      intent: "test",
+      id: "5",
+    }),
   } as never)) as ActionData
 
   const sent = calls.find((call) => call.path.endsWith("/test"))
@@ -1005,9 +1170,11 @@ test("a test send is its own request and reports the exchange as the service did
 // A button tag with its class list taken off: the shared Button always carries
 // `disabled:` variants, which say nothing about the button's own state.
 const buttonTag = (out: string, type: string) =>
-  ((out.match(/<button\b[^>]*>/g) ?? []).find((tag) =>
-    tag.includes(`type="${type}"`)
-  ) ?? "").replace(/ class="[^"]*"/, "")
+  (
+    (out.match(/<button\b[^>]*>/g) ?? []).find((tag) =>
+      tag.includes(`type="${type}"`)
+    ) ?? ""
+  ).replace(/ class="[^"]*"/, "")
 
 test("advanced settings sit in one accordion, shut until it is opened", () => {
   const out = render()
@@ -1020,33 +1187,104 @@ test("advanced settings sit in one accordion, shut until it is opened", () => {
   assert.ok(out.includes("بیشینه تلاش‌ها"))
 })
 
-test("the connection is chosen before the channels that follow from it", () => {
-  const out = render({ servers: [telegramServer("official")] })
-  assert.ok(out.includes("سرور تلگرام"), "the connection is asked for")
-  assert.ok(
-    out.indexOf('id="webhook-source-server"') < out.indexOf('id="webhook-sources"'),
-    "and it is above the channel list"
-  )
-  assert.ok(
-    out.includes('aria-disabled="true"'),
-    "the channel picker waits for a connection"
-  )
-  assert.ok(out.includes("نخست سرور تلگرام را انتخاب کنید"))
+test("the selected account scopes the multi-source picker", () => {
+  const out = render({ accounts: [TEST_ACCOUNT] })
+  assert.ok(!out.includes('id="webhook-source-server"'))
+  assert.ok(out.includes("نخست حساب تلگرام را انتخاب کنید"))
+  assert.ok(out.includes('aria-disabled="true"'))
 })
 
 test("a webhook with no source cannot be saved at all", () => {
-  const blank = render({ servers: [telegramServer("official")] })
+  const blank = render()
   assert.ok(
     / disabled[ =>/]/.test(buttonTag(blank, "submit")),
     "no connection and no channel: nothing to save"
   )
+  assert.ok(
+    !/ disabled(?:="[^"]*")?/.test(buttonTag(blank, "button")),
+    "Cancel remains available while required fields are incomplete"
+  )
   const sourced = render({
-    servers: [telegramServer("official")],
-    seed: { ...createSeed(), sourceChannelIds: [3] },
+    accounts: [TEST_ACCOUNT, TEST_ACCOUNT_TWO],
+    seed: {
+      ...createSeed(),
+      accountID: TEST_ACCOUNT.id,
+      sourceChannelIds: [3],
+    },
   })
   assert.ok(
     !/ disabled[ =>/]/.test(buttonTag(sourced, "submit")),
-    "a source on the chosen connection is enough to save"
+    "an explicitly scoped account and source can save"
+  )
+})
+
+test("a webhook source cannot be saved until its Telegram account is explicit", () => {
+  const sourced = render({
+    accounts: [TEST_ACCOUNT, TEST_ACCOUNT_TWO],
+    servers: [telegramServer("official")],
+    seed: {
+      ...createSeed(),
+      name: "گیرنده",
+      url: "https://example.com/hook",
+      sourceChannelIds: [3],
+    },
+  })
+  assert.ok(
+    / disabled[ =>/]/.test(buttonTag(sourced, "submit")),
+    "a source and server do not silently choose an account"
+  )
+
+  const scoped = render({
+    accounts: [TEST_ACCOUNT, TEST_ACCOUNT_TWO],
+    servers: [telegramServer("official")],
+    seed: {
+      ...createSeed(),
+      accountID: TEST_ACCOUNT.id,
+      name: "گیرنده",
+      url: "https://example.com/hook",
+      sourceChannelIds: [3],
+    },
+  })
+  assert.ok(
+    !/ disabled[ =>/]/.test(buttonTag(scoped, "submit")),
+    "the explicit account and one of its local channels are sufficient"
+  )
+})
+
+test("a webhook source follows its account without a separate server choice", () => {
+  const out = render({
+    accounts: [TEST_ACCOUNT, TEST_ACCOUNT_TWO],
+    seed: {
+      ...createSeed(),
+      accountID: TEST_ACCOUNT.id,
+    },
+  })
+
+  assert.ok(out.includes('id="webhook-account"'))
+  assert.ok(!out.includes('id="webhook-source-server"'))
+  assert.ok(!out.includes("سرور تلگرام"))
+  assert.ok(
+    out.includes("کانال را انتخاب کنید"),
+    "choosing the account makes its source channels available"
+  )
+})
+
+test("choosing a webhook account enables its source-channel picker", () => {
+  const out = render({
+    accounts: [TEST_ACCOUNT, TEST_ACCOUNT_TWO],
+    seed: {
+      ...createSeed(),
+      accountID: TEST_ACCOUNT.id,
+    },
+  })
+  const sourcePicker =
+    out.match(/<section\b[^>]*aria-labelledby="webhook-sources"[^>]*>/)?.[0] ??
+    ""
+
+  assert.ok(sourcePicker, "the source-channel picker is present")
+  assert.ok(
+    !sourcePicker.includes('aria-disabled="true"'),
+    "the selected account is enough to enable it"
   )
 })
 
@@ -1055,13 +1293,27 @@ test("the source list is the chosen connection's, and a saved one is not dropped
     { id: 3, label: "کانال خبری", clientKey: "official" },
     { id: 9, label: "کانال ورزشی", clientKey: "custom" },
   ]
-  assert.deepEqual(channelsForServer(both, "official").map((c) => c.id), [3])
-  assert.deepEqual(channelsForServer(both, undefined), [], "no connection, no list")
+  assert.deepEqual(
+    channelsForServer(both, "official").map((c) => c.id),
+    [3]
+  )
+  assert.deepEqual(
+    channelsForServer(both, undefined),
+    [],
+    "no connection, no list"
+  )
 
   // A record already naming channels from two connections keeps both: they are
   // listed and they are posted, rather than trimmed to the visible filter.
-  assert.deepEqual(sourceItems(both, "official", [3, 9]).map((c) => c.id), [3, 9])
-  assert.equal(serverKeyFor(both, [9, 3]), "custom", "the first known one names it")
+  assert.deepEqual(
+    sourceItems(both, "official", [3, 9]).map((c) => c.id),
+    [3, 9]
+  )
+  assert.equal(
+    serverKeyFor(both, [9, 3]),
+    "custom",
+    "the first known one names it"
+  )
 
   // But choosing a different connection is a decision, and a channel it cannot
   // reach is not a source that can deliver.
@@ -1093,16 +1345,24 @@ test("the page is drawn in the shared automation layout", () => {
 // status row above it is another switch and would answer first.
 const switchTag = (out: string) => {
   const at = out.indexOf("اجازه ارسال به localhost")
-  return (out.slice(at).match(/<[^>]*data-slot="switch"[^>]*>/g) ?? [""])[0] ?? ""
+  return (
+    (out.slice(at).match(/<[^>]*data-slot="switch"[^>]*>/g) ?? [""])[0] ?? ""
+  )
 }
 
 test("the localhost switch sits in Advanced Settings and starts off", () => {
   const out = render({ localhostAllowed: true })
   const trigger = out.indexOf("تنظیمات پیشرفته")
   const switchAt = out.indexOf("اجازه ارسال به localhost")
-  assert.ok(trigger > -1 && switchAt > trigger, "the switch is behind the accordion")
+  assert.ok(
+    trigger > -1 && switchAt > trigger,
+    "the switch is behind the accordion"
+  )
   const sw = switchTag(out)
-  assert.ok(sw.includes('aria-checked="false"'), "a new webhook does not ask for the exception")
+  assert.ok(
+    sw.includes('aria-checked="false"'),
+    "a new webhook does not ask for the exception"
+  )
   assert.ok(
     out.includes("اجازه ارسال وب‌هوک به localhost بدون نیاز به HTTPS"),
     "and it says what it is for"
@@ -1167,5 +1427,9 @@ test("the saved setting is what the form shows and what it posts", () => {
   )
   const body = webhookBody({ ...createSeed(), allowLocalhost: true })
   assert.equal(body.allow_localhost, true)
-  assert.equal(webhookBody(createSeed()).allow_localhost, false, "and it defaults to off")
+  assert.equal(
+    webhookBody(createSeed()).allow_localhost,
+    false,
+    "and it defaults to off"
+  )
 })

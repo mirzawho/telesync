@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,8 +41,9 @@ var pdfBytes = []byte("%PDF-1.7\n1 0 obj\n<< >>\nendobj\n")
 
 // sendWorker is one Telegram connection that records what it was asked to send.
 type sendWorker struct {
-	sends   []rpc.SendRequest
-	sendErr error
+	sends      []rpc.SendRequest
+	sendErr    error
+	channelErr error
 	// sendsAfter is the error to answer with once sends have reached this many,
 	// so a test can fail the first attempt and succeed the second.
 	failFirst int
@@ -55,6 +58,9 @@ func (w *sendWorker) Media(context.Context, int64, int, int, rpc.MediaSlice) (rp
 }
 
 func (w *sendWorker) Channel(context.Context, rpc.ChannelRef) (rpc.ChannelResult, error) {
+	if w.channelErr != nil {
+		return rpc.ChannelResult{}, w.channelErr
+	}
 	return rpc.ChannelResult{Channel: rpc.ChannelInfo{
 		ID: "98", Permissions: rpc.Permissions{New: true, Read: true},
 	}}, nil
@@ -79,6 +85,7 @@ func (w *sendWorker) SendMessage(_ context.Context, req rpc.SendRequest) (rpc.Se
 type harness struct {
 	store   *channelstore.Store
 	dir     string
+	dbPath  string
 	stage   *staging.Staging
 	worker  *sendWorker
 	sender  *publishing.Service
@@ -99,7 +106,8 @@ func newHarness(t *testing.T) *harness {
 func newHarnessLimit(t *testing.T, max int64) *harness {
 	t.Helper()
 	ctx := context.Background()
-	store, err := channelstore.Open(filepath.Join(t.TempDir(), "state", "channels.db"), channelstore.Options{})
+	dbPath := filepath.Join(t.TempDir(), "state", "channels.db")
+	store, err := channelstore.Open(dbPath, channelstore.Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -125,11 +133,11 @@ func newHarnessLimit(t *testing.T, max int64) *harness {
 	}); err != nil {
 		t.Fatalf("Create account: %v", err)
 	}
-	if _, err := store.Upsert(ctx, channelstore.Channel{
+	if _, err := store.UpsertFor(ctx, accountID, channelstore.Channel{
 		ClientKey: "cat", ChannelID: 98, PeerType: channelstore.PeerChannel,
 		Title: "Destination", MembershipStatus: channelstore.StatusMember,
 	}); err != nil {
-		t.Fatalf("Upsert: %v", err)
+		t.Fatalf("UpsertFor: %v", err)
 	}
 	if err := store.ReplacePermissions(ctx, user.ID, channelstore.PermissionSet{
 		Global: []channelstore.GlobalPermission{
@@ -148,7 +156,7 @@ func newHarnessLimit(t *testing.T, max int64) *harness {
 	worker := &sendWorker{}
 	sender := &publishing.Service{
 		Workers: publishing.RegistryFunc(func(key string) (publishing.Worker, bool) {
-			if key != "cat" {
+			if key != accountID {
 				return nil, false
 			}
 			return worker, true
@@ -158,7 +166,7 @@ func newHarnessLimit(t *testing.T, max int64) *harness {
 		Actors:    store,
 	}
 	return &harness{
-		store: store, dir: dir, stage: stagingArea, worker: worker, sender: sender,
+		store: store, dir: dir, dbPath: dbPath, stage: stagingArea, worker: worker, sender: sender,
 		service: &sending.Service{
 			Sender:           sender,
 			Operations:       store,
@@ -179,6 +187,41 @@ func (h *harness) actor(t *testing.T) publishing.Actor {
 		t.Fatalf("AuthorizerFor: %v", err)
 	}
 	return publishing.Actor{UserID: h.user.ID, AccountID: h.accountID, Auth: authr}
+}
+
+type accountBoundSender struct {
+	service *publishing.Service
+	actor   publishing.Actor
+}
+
+func (s accountBoundSender) ActorFor(context.Context, int64) (publishing.Actor, error) {
+	return s.actor, nil
+}
+
+func (s accountBoundSender) SendDirect(ctx context.Context, actor publishing.Actor, clientKey string,
+	destinationID int64, request rpc.SendRequest) (publishing.DirectResult, error) {
+	return s.service.SendDirect(ctx, actor, clientKey, destinationID, request)
+}
+
+// useAccountWorker makes the registry strict, like runtime's account-keyed
+// registry, and gives account-scoped publishing a local destination row.
+func (h *harness) useAccountWorker(t *testing.T) {
+	t.Helper()
+	if _, err := h.store.UpsertFor(context.Background(), h.accountID, channelstore.Channel{
+		ClientKey: "cat", ChannelID: 98, PeerType: channelstore.PeerChannel,
+		Title: "Destination", MembershipStatus: channelstore.StatusMember,
+	}); err != nil {
+		t.Fatalf("UpsertFor: %v", err)
+	}
+	h.sender.Workers = publishing.RegistryFunc(func(accountID string) (publishing.Worker, bool) {
+		return h.worker, accountID == h.accountID
+	})
+}
+
+func (h *harness) useAccountBoundSender(t *testing.T) {
+	t.Helper()
+	h.useAccountWorker(t)
+	h.service.Sender = accountBoundSender{service: h.sender, actor: h.actor(t)}
 }
 
 // jobFor is the queue's claim of one accepted send, as a worker receives it.
@@ -403,6 +446,334 @@ func TestJTheBackgroundSendPostsTheMessageAndRecordsItsID(t *testing.T) {
 	}
 	if op.RemoteMessageID != 1234 {
 		t.Fatalf("remote message id = %d, want the one the destination confirmed", op.RemoteMessageID)
+	}
+}
+
+// A queued send must use the exact account recorded at acceptance. A legacy
+// server-key lookup here would mask the bug: the daemon's publishing registry
+// accepts account IDs only.
+func TestExecuteRoutesThroughTheOperationAccount(t *testing.T) {
+	h := newHarness(t)
+	h.useAccountWorker(t)
+	got := h.accept(t, textSend("account-bound"))
+
+	if err := h.service.Execute(context.Background(), jobFor(got.Operation, 1)); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(h.worker.sends) != 1 {
+		t.Fatalf("sent %d messages, want exactly one through account %s", len(h.worker.sends), h.accountID)
+	}
+	op, _, err := h.store.SendOperation(context.Background(), got.Operation.PublicID)
+	if err != nil {
+		t.Fatalf("SendOperation: %v", err)
+	}
+	if op.Status != channelstore.SendSent {
+		t.Fatalf("status = %q, want %q", op.Status, channelstore.SendSent)
+	}
+}
+
+// During daemon startup the account record may still say connected before its
+// socket is ready. That is a safe pre-send retry, not a missing destination or
+// an ambiguous Telegram send.
+func TestStartupRaceKeepsNotConnectedRetryableAndThenSendsOnce(t *testing.T) {
+	h := newHarness(t)
+	h.useAccountBoundSender(t)
+	h.worker.channelErr = rpc.ErrNotConnected
+	got := h.accept(t, textSend("wait-for-ready"))
+
+	err := h.service.Execute(context.Background(), jobFor(got.Operation, 1))
+	var jobErr *automation.JobError
+	if !errors.As(err, &jobErr) {
+		t.Fatalf("first Execute error = %v, want a retryable readiness failure", err)
+	}
+	if !jobErr.Retryable || jobErr.Code != publishing.CodeWorkerUnavail {
+		t.Errorf("first Execute error = %v, want retryable %q", err, publishing.CodeWorkerUnavail)
+	}
+	op, _, err := h.store.SendOperation(context.Background(), got.Operation.PublicID)
+	if err != nil {
+		t.Fatalf("SendOperation after startup race: %v", err)
+	}
+	if op.Status != channelstore.SendRetrying || op.LastErrorCode != publishing.CodeWorkerUnavail {
+		t.Errorf("after startup race status/code = %q/%q, want retrying/%q",
+			op.Status, op.LastErrorCode, publishing.CodeWorkerUnavail)
+	}
+	if len(h.worker.sends) != 0 {
+		t.Errorf("%d sends reached Telegram before readiness", len(h.worker.sends))
+	}
+
+	h.worker.channelErr = nil
+	if err := h.service.Execute(context.Background(), jobFor(got.Operation, 2)); err != nil {
+		t.Fatalf("Execute after readiness: %v", err)
+	}
+	op, _, err = h.store.SendOperation(context.Background(), got.Operation.PublicID)
+	if err != nil {
+		t.Fatalf("SendOperation after readiness: %v", err)
+	}
+	if op.Status != channelstore.SendSent || len(h.worker.sends) != 1 {
+		t.Fatalf("after readiness status/sends = %q/%d, want sent/1", op.Status, len(h.worker.sends))
+	}
+	if h.worker.sends[0].RandomID != got.Operation.RandomID {
+		t.Fatalf("sent random_id %d, want persisted id %d", h.worker.sends[0].RandomID, got.Operation.RandomID)
+	}
+}
+
+func TestSendStageNotConnectedFailureRetriesWithSameRandomID(t *testing.T) {
+	h := newHarness(t)
+	h.useAccountBoundSender(t)
+	got := h.accept(t, textSend("disconnect-before-send"))
+	h.worker.sendErr = rpc.ErrNotConnected
+
+	err := h.service.Execute(context.Background(), jobFor(got.Operation, 1))
+	var jobErr *automation.JobError
+	if !errors.As(err, &jobErr) || !jobErr.Retryable ||
+		jobErr.Code != publishing.CodeWorkerUnavail {
+		t.Fatalf("first Execute error = %v, want retryable %q", err, publishing.CodeWorkerUnavail)
+	}
+	op, _, err := h.store.SendOperation(context.Background(), got.Operation.PublicID)
+	if err != nil {
+		t.Fatalf("SendOperation after disconnect: %v", err)
+	}
+	if op.Status != channelstore.SendRetrying || op.LastErrorCode != publishing.CodeWorkerUnavail {
+		t.Fatalf("after disconnect status/code = %q/%q, want retrying/%q",
+			op.Status, op.LastErrorCode, publishing.CodeWorkerUnavail)
+	}
+	if len(h.worker.sends) != 1 || h.worker.sends[0].RandomID != got.Operation.RandomID {
+		t.Fatalf("first send attempts/random_id = %d/%d, want 1/%d",
+			len(h.worker.sends), h.worker.sends[0].RandomID, got.Operation.RandomID)
+	}
+
+	h.worker.sendErr = nil
+	if err := h.service.Execute(context.Background(), jobFor(got.Operation, 2)); err != nil {
+		t.Fatalf("Execute after reconnect: %v", err)
+	}
+	op, _, err = h.store.SendOperation(context.Background(), got.Operation.PublicID)
+	if err != nil {
+		t.Fatalf("SendOperation after reconnect: %v", err)
+	}
+	if op.Status != channelstore.SendSent || len(h.worker.sends) != 2 {
+		t.Fatalf("after reconnect status/sends = %q/%d, want sent/2", op.Status, len(h.worker.sends))
+	}
+	if h.worker.sends[0].RandomID != got.Operation.RandomID ||
+		h.worker.sends[1].RandomID != got.Operation.RandomID {
+		t.Fatalf("retry random_ids = %d/%d, want the persisted id %d",
+			h.worker.sends[0].RandomID, h.worker.sends[1].RandomID, got.Operation.RandomID)
+	}
+}
+
+// Authorization failure is terminal and remains actionable. It must not be
+// flattened into a generic destination lookup failure and retried.
+func TestUnauthorizedAccountIsRecordedAsTerminalNeedsAuth(t *testing.T) {
+	for _, stage := range []string{"preflight", "send"} {
+		t.Run(stage, func(t *testing.T) {
+			h := newHarness(t)
+			h.useAccountBoundSender(t)
+			got := h.accept(t, textSend("auth-required"))
+			if stage == "preflight" {
+				h.worker.channelErr = rpc.ErrNeedsAuth
+			} else {
+				h.worker.sendErr = rpc.ErrNeedsAuth
+			}
+
+			err := h.service.Execute(context.Background(), jobFor(got.Operation, 1))
+			var jobErr *automation.JobError
+			if !errors.As(err, &jobErr) {
+				t.Fatalf("Execute error = %v, want a terminal authorization failure", err)
+			}
+			if jobErr.Retryable || jobErr.Code != rpc.CodeNeedsAuth {
+				t.Errorf("Execute error = %v, want terminal %q", err, rpc.CodeNeedsAuth)
+			}
+			if !strings.Contains(strings.ToLower(jobErr.Message), "authoriz") {
+				t.Errorf("authorization failure message %q is not actionable", jobErr.Message)
+			}
+			op, _, err := h.store.SendOperation(context.Background(), got.Operation.PublicID)
+			if err != nil {
+				t.Fatalf("SendOperation: %v", err)
+			}
+			if op.Status != channelstore.SendFailed || op.LastErrorCode != rpc.CodeNeedsAuth {
+				t.Errorf("status/code = %q/%q, want failed/%q",
+					op.Status, op.LastErrorCode, rpc.CodeNeedsAuth)
+			}
+			wantCalls := 0
+			if stage == "send" {
+				wantCalls = 1
+			}
+			if len(h.worker.sends) != wantCalls {
+				t.Errorf("worker received %d send RPC(s), want %d", len(h.worker.sends), wantCalls)
+			}
+		})
+	}
+}
+
+// A queue's last allowed attempt is terminal for the send operation too. The
+// queue row alone is not the API's status: leaving this operation retrying
+// would strand the caller after the job has stopped.
+func TestLastAttemptRecordsTerminalSendFailure(t *testing.T) {
+	h := newHarness(t)
+	h.useAccountBoundSender(t)
+	h.service.Jobs = queue.NewEnqueuer(h.store, 1)
+	got := h.accept(t, textSend("last-attempt"))
+	h.worker.sendErr = rpc.NewError(rpc.CodeRateLimited, "slow down", 30)
+	claimed, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "last-attempt-test", Lease: time.Minute,
+	})
+	if err != nil || !ok {
+		t.Fatalf("ClaimAutomationJob: claimed=%v err=%v", ok, err)
+	}
+	if claimed.Job().MaxAttempts != 1 {
+		t.Fatalf("claimed MaxAttempts = %d, want 1", claimed.Job().MaxAttempts)
+	}
+	runner := queue.New(h.store, automation.JobHandlers{
+		automation.JobTelegramMessageSend: h.service.Execute,
+	}, queue.Config{})
+
+	if err := runner.Execute(context.Background(), "last-attempt-test", claimed); err != nil {
+		t.Fatalf("Runner.Execute: %v", err)
+	}
+	job, found, err := h.store.AutomationJob(context.Background(), claimed.ID)
+	if err != nil || !found {
+		t.Fatalf("AutomationJob: found=%v err=%v", found, err)
+	}
+	if job.Status != automation.JobFailed {
+		t.Errorf("job status = %q, want %q", job.Status, automation.JobFailed)
+	}
+	if len(h.worker.sends) != 1 {
+		t.Errorf("worker received %d send attempts, want the one final attempt", len(h.worker.sends))
+	}
+	op, _, err := h.store.SendOperation(context.Background(), got.Operation.PublicID)
+	if err != nil {
+		t.Fatalf("SendOperation: %v", err)
+	}
+	if op.Status != channelstore.SendFailed {
+		t.Errorf("status = %q, want %q after the queue's final attempt", op.Status, channelstore.SendFailed)
+	}
+}
+
+// Accepted work must survive reopening the database and staging area. The
+// recovered claim still dispatches through the recorded account and reuses the
+// original MTProto RandomID.
+func TestQueuedSendResumesAfterStoreRestartWithSameRandomID(t *testing.T) {
+	h := newHarness(t)
+	h.useAccountWorker(t)
+	got := h.accept(t, textSend("survives-restart"))
+	randomID := got.Operation.RandomID
+	if err := h.store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	reopened, err := channelstore.Open(h.dbPath, channelstore.Options{})
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	h.store = reopened
+	h.sender.Channels, h.sender.Publishes, h.sender.Actors = reopened, reopened, reopened
+	h.service.Operations = reopened
+	h.service.Jobs = queue.NewEnqueuer(reopened, 5)
+	h.stage, err = staging.Open(h.dir, 1<<20)
+	if err != nil {
+		t.Fatalf("reopen staging: %v", err)
+	}
+	h.service.Staging = h.stage
+	h.sender.Workers = publishing.RegistryFunc(func(accountID string) (publishing.Worker, bool) {
+		return h.worker, accountID == h.accountID
+	})
+	h.service.Sender = accountBoundSender{service: h.sender, actor: h.actor(t)}
+
+	claimed, ok, err := reopened.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "restart-test/0", Lease: time.Minute,
+	})
+	if err != nil || !ok {
+		t.Fatalf("ClaimAutomationJob: claimed=%v err=%v", ok, err)
+	}
+	if claimed.EventID != got.Operation.PublicID || claimed.Owner().AccountID != h.accountID {
+		t.Fatalf("recovered job = event %q / account %q, want operation %q / account %q",
+			claimed.EventID, claimed.Owner().AccountID, got.Operation.PublicID, h.accountID)
+	}
+	if err := h.service.Execute(context.Background(), claimed.Job()); err != nil {
+		t.Fatalf("Execute recovered job: %v", err)
+	}
+	op, _, err := reopened.SendOperation(context.Background(), got.Operation.PublicID)
+	if err != nil {
+		t.Fatalf("SendOperation after restart: %v", err)
+	}
+	if op.Status != channelstore.SendSent || len(h.worker.sends) != 1 ||
+		h.worker.sends[0].RandomID != randomID {
+		t.Errorf("recovered send status/sends/random_id = %q/%d/%d; want sent/1/%d",
+			op.Status, len(h.worker.sends), h.worker.sends[0].RandomID, randomID)
+	}
+}
+
+// Simultaneous retries with one idempotency key converge on one operation and
+// one durable queue item. This is also exercised under -race by the handoff.
+func TestConcurrentIdempotentAcceptsConvergeOnOneOperation(t *testing.T) {
+	h := newHarness(t)
+	actor := h.actor(t)
+	const callers = 12
+	start := make(chan struct{})
+	type result struct {
+		accepted sending.Accepted
+		err      error
+	}
+	results := make(chan result, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			accepted, err := h.service.Accept(context.Background(), actor,
+				withKey(textSend("concurrent"), "concurrent-idempotency-key"))
+			results <- result{accepted: accepted, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	created := 0
+	publicID := ""
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("concurrent Accept: %v", result.err)
+		}
+		if result.accepted.Created {
+			created++
+		}
+		if publicID == "" {
+			publicID = result.accepted.Operation.PublicID
+		} else if result.accepted.Operation.PublicID != publicID {
+			t.Fatalf("concurrent request returned operation %q, want %q",
+				result.accepted.Operation.PublicID, publicID)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("%d concurrent requests created an operation, want exactly one", created)
+	}
+}
+
+func TestSendLogsCorrelateOperationAndAccountWithoutLoggingPayload(t *testing.T) {
+	h := newHarness(t)
+	h.useAccountBoundSender(t)
+	var logs strings.Builder
+	h.service.Logf = func(format string, args ...any) {
+		_, _ = fmt.Fprintf(&logs, format+"\n", args...)
+	}
+	in := withKey(textSend("must-not-appear-in-logs"), "private-idempotency-key")
+	got := h.accept(t, in)
+	if err := h.service.Execute(context.Background(), jobFor(got.Operation, 1)); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	out := logs.String()
+	for _, want := range []string{got.Operation.PublicID, h.accountID, "attempt=1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("send log does not contain correlation value %q: %q", want, out)
+		}
+	}
+	for _, forbidden := range []string{"must-not-appear-in-logs", "private-idempotency-key"} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("send log contains private request value %q: %q", forbidden, out)
+		}
 	}
 }
 

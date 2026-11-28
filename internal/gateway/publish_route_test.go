@@ -97,20 +97,24 @@ func TestCopyRouteConsumesSourceMessage(t *testing.T) {
 	}
 }
 
-// TestCopyRouteIsVisibleUnderAdminMount: the panel mounts the API under
-// /admin, and the copy route must be reachable there exactly as it is at the
-// root. The mount strips the prefix before routing, so this is one route, not
-// two.
-func TestCopyRouteIsVisibleUnderAdminMount(t *testing.T) {
-	env, worker, row := publishEnv(t, func(c *gateway.Config) { c.BasePath = "/admin" })
+// The API route remains at the origin root when the panel is mounted at /admin.
+func TestCopyRouteStaysAtRootWithAdminMounted(t *testing.T) {
+	env, worker, row := publishEnv(t, func(c *gateway.Config) { c.AdminBasePath = "/admin" })
 	grantPublish(t, env, env.defaults)
 
-	resp := env.send(t, defaultCaller, http.MethodPost, "/admin"+copyPath, publishBody(row.ID, 9, "hello"))
+	resp := env.send(t, defaultCaller, http.MethodPost, copyPath, publishBody(row.ID, 9, "hello"))
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 under the /admin mount", resp.StatusCode)
+		t.Fatalf("status = %d, want 200 at the root API path", resp.StatusCode)
 	}
 	if worker.sendCalls != 1 {
 		t.Fatalf("worker sends = %d, want 1", worker.sendCalls)
+	}
+	alias := env.send(t, defaultCaller, http.MethodPost, "/admin"+copyPath, publishBody(row.ID, 9, "second"))
+	if alias.StatusCode != http.StatusNotFound {
+		t.Fatalf("admin-prefixed alias = %d, want 404", alias.StatusCode)
+	}
+	if worker.sendCalls != 1 {
+		t.Fatalf("admin-prefixed API request reached the worker; sends = %d", worker.sendCalls)
 	}
 }
 

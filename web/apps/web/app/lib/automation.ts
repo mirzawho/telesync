@@ -29,12 +29,14 @@ export const automationRoute = {
   // it, so a bookmark lands where it always meant to.
   newWebhook: "/automation/webhooks/new",
   editWebhook: (webhookID: number) => `/automation/webhooks/${webhookID}/edit`,
-  deliveries: (webhookID: number) => `/automation/webhooks/${webhookID}/deliveries`,
+  deliveries: (webhookID: number) =>
+    `/automation/webhooks/${webhookID}/deliveries`,
   delivery: (webhookID: number, deliveryID: number) =>
     `/automation/webhooks/${webhookID}/deliveries/${deliveryID}`,
   workflows: "/automation/workflows",
   newWorkflow: "/automation/workflows/new",
-  editWorkflow: (workflowID: number) => `/automation/workflows/${workflowID}/edit`,
+  editWorkflow: (workflowID: number) =>
+    `/automation/workflows/${workflowID}/edit`,
   workflow: (workflowID: number) => `/automation/workflows/${workflowID}`,
   runs: (workflowID: number) => `/automation/workflows/${workflowID}/runs`,
   run: (workflowID: number, runID: number) =>
@@ -92,11 +94,7 @@ export const automationApi = {
 export type HttpMethod = "POST" | "PUT" | "PATCH"
 export type AuthMode = "hmac" | "bearer" | "header" | "none"
 export type DeliveryStatus =
-  | "pending"
-  | "delivering"
-  | "succeeded"
-  | "failed"
-  | "cancelled"
+  "pending" | "delivering" | "succeeded" | "failed" | "cancelled"
 export type RunStatus =
   | "queued"
   | "processing"
@@ -222,6 +220,8 @@ interface WireRunSummary {
 interface WireWorkflowView {
   id: number
   managed_channel_id: number
+  name: string
+  description: string
   // The workflow's owning account, added by the account refactor. Optional
   // here because a record saved before it existed has none, and that is read as
   // "not bound to an account" rather than as an error.
@@ -432,6 +432,8 @@ export interface WorkflowItem {
   // The source channel, as a local managed_channels.id. Its title is resolved
   // from the channel rows, or from `channel` when the API filled that in.
   managedChannelID: number
+  name: string
+  description: string
   // accountID is the user-owned account the workflow runs as, when the record
   // carries one. Empty means a workflow saved before accounts existed, or one
   // whose owner is not established — never "any account will do".
@@ -563,7 +565,9 @@ const num = (value: unknown): number =>
 const bool = (value: unknown): boolean => value === true
 
 function ids(value: unknown): number[] {
-  return Array.isArray(value) ? value.filter((v): v is number => Number.isInteger(v)) : []
+  return Array.isArray(value)
+    ? value.filter((v): v is number => Number.isInteger(v))
+    : []
 }
 
 function headers(value: unknown): Record<string, string> {
@@ -577,7 +581,8 @@ function headers(value: unknown): Record<string, string> {
 }
 
 function recordedBody(
-  source: { headers?: unknown; body?: unknown; body_truncated?: unknown } | undefined
+  source:
+    { headers?: unknown; body?: unknown; body_truncated?: unknown } | undefined
 ): RecordedBody {
   return {
     headers: headers(source?.headers),
@@ -682,10 +687,10 @@ export function readDelivery(raw: unknown): DeliveryItem {
 // the fallback keeps a stored response readable without inventing a number the
 // server did not say. A channel the server did not report is null, never a
 // zero-valued row.
-export function readChannelRef(
-  raw: unknown
-): WorkflowChannelRef | null {
-  const channel = (raw ?? {}) as Partial<WireChannelRef> & { channel_id?: unknown }
+export function readChannelRef(raw: unknown): WorkflowChannelRef | null {
+  const channel = (raw ?? {}) as Partial<WireChannelRef> & {
+    channel_id?: unknown
+  }
   if (!raw || typeof raw !== "object") return null
   const id = num(channel.id)
   if (id <= 0) return null
@@ -706,6 +711,8 @@ export function readWorkflow(raw: unknown): WorkflowItem {
   return {
     id: num(wire.id),
     managedChannelID: num(wire.managed_channel_id),
+    name: str(wire.name),
+    description: str(wire.description),
     accountID: str(wire.account_id),
     channel: readChannelRef(channel),
     enabled: bool(wire.enabled),
@@ -714,23 +721,25 @@ export function readWorkflow(raw: unknown): WorkflowItem {
     aiSendImages: bool(wire.ai_send_images),
     aiPublishOnFailure: bool(wire.ai_publish_on_failure),
     configRevision: num(wire.config_revision),
-    destinations: destinations.map((rawDestination): WorkflowDestinationItem => {
-      const destination = (rawDestination ?? {}) as Partial<WireDestination>
-      return {
-        id: num(destination.id),
-        type: readDestinationType(destination.destination_type),
-        clientKey: str(destination.client_key),
-        channelID: num(destination.channel_id),
-        siteID: num(destination.site_id),
-        accountID: str(destination.account_id),
-        options:
-          destination.options && typeof destination.options === "object"
-            ? (destination.options as Record<string, unknown>)
-            : {},
-        position: num(destination.position),
-        enabled: bool(destination.enabled),
+    destinations: destinations.map(
+      (rawDestination): WorkflowDestinationItem => {
+        const destination = (rawDestination ?? {}) as Partial<WireDestination>
+        return {
+          id: num(destination.id),
+          type: readDestinationType(destination.destination_type),
+          clientKey: str(destination.client_key),
+          channelID: num(destination.channel_id),
+          siteID: num(destination.site_id),
+          accountID: str(destination.account_id),
+          options:
+            destination.options && typeof destination.options === "object"
+              ? (destination.options as Record<string, unknown>)
+              : {},
+          position: num(destination.position),
+          enabled: bool(destination.enabled),
+        }
       }
-    }),
+    ),
     createdAt: str(wire.created_at),
     updatedAt: str(wire.updated_at),
     lastRun: lastRun
@@ -777,8 +786,8 @@ export function readRun(raw: unknown): RunItem {
         type: readDestinationType(publication.destination_type),
         clientKey: str(publication.client_key),
         channelID: num(publication.channel_id),
-      siteID: num(publication.site_id),
-      accountID: str(publication.account_id),
+        siteID: num(publication.site_id),
+        accountID: str(publication.account_id),
         status: readPublicationStatus(publication.status),
         remoteMessageID: num(publication.remote_message_id),
         remotePostID: num(publication.remote_post_id),
@@ -804,7 +813,9 @@ export function statusRecord(data: unknown): unknown {
 
 export function readStatus(raw: unknown): AutomationStatusItem {
   const wire = (raw ?? {}) as Partial<WireStatusView>
-  const failures = Array.isArray(wire.recent_failures) ? wire.recent_failures : []
+  const failures = Array.isArray(wire.recent_failures)
+    ? wire.recent_failures
+    : []
   return {
     enabled: bool(wire.enabled),
     workers: num(wire.workers),
@@ -813,9 +824,13 @@ export function readStatus(raw: unknown): AutomationStatusItem {
     processing: num(wire.processing),
     failedRecent: num(wire.failed_recent),
     recentFailures: failures.map((rawFailure): AutomationFailureItem => {
-      const failure = (rawFailure ?? {}) as WireStatusView["recent_failures"][number]
+      const failure = (rawFailure ??
+        {}) as WireStatusView["recent_failures"][number]
       return {
-        jobType: failure.job_type === "workflow_run" ? "workflow_run" : "webhook_delivery",
+        jobType:
+          failure.job_type === "workflow_run"
+            ? "workflow_run"
+            : "webhook_delivery",
         targetID: num(failure.target_id),
         errorCode: str(failure.error_code),
         errorMessage: str(failure.error_message),
@@ -944,7 +959,8 @@ export const jobTypeLabels: Record<JobType, string> = {
 
 export type Tone = "default" | "success" | "warning" | "destructive" | "muted"
 
-const tone = (map: Record<string, Tone>, value: string): Tone => map[value] ?? "muted"
+const tone = (map: Record<string, Tone>, value: string): Tone =>
+  map[value] ?? "muted"
 
 const deliveryTones: Record<string, Tone> = {
   pending: "warning",
@@ -989,7 +1005,9 @@ export const aiStatusTone = (status: AIStatus): Tone => tone(aiTones, status)
 // A manual retry is offered only for a terminal failure. Anything still in
 // flight, still queued, already delivered or cancelled is left alone: a retry
 // on those would either duplicate work or undo an operator's cancellation.
-export function canRetryDelivery(delivery: Pick<DeliveryItem, "status">): boolean {
+export function canRetryDelivery(
+  delivery: Pick<DeliveryItem, "status">
+): boolean {
   return delivery.status === "failed"
 }
 
@@ -1067,8 +1085,7 @@ const errorExplanations: Record<string, string> = {
     "برای این کانال ورک‌فلوی دیگری ثبت شده است. هر کانال فقط یک ورک‌فلو دارد؛ همان را ویرایش کنید.",
   public_base_url_required:
     "برای استفاده از وب‌هوک باید نشانی عمومی سرویس (api.public_base_url) در پیکربندی تنظیم شود؛ بدون آن نشانی رسانه‌ها برای گیرنده قابل دسترسی نیست.",
-  automation_source_forbidden:
-    "مجوز دسترسی به کانال مبدأ را ندارید.",
+  automation_source_forbidden: "مجوز دسترسی به کانال مبدأ را ندارید.",
   automation_destination_forbidden:
     "مجوز انتشار در یکی از مقاصد انتخاب‌شده را ندارید.",
   automation_unavailable:
@@ -1098,11 +1115,14 @@ export function explainAutomationError(error: unknown): string {
 // How long one run took, from the moment it was queued to the moment it
 // finished. A run still going has no duration yet, and a clock that runs
 // backwards is reported as unknown rather than as a negative number.
-export function runDurationMs(run: Pick<RunItem, "createdAt" | "completedAt">): number | null {
+export function runDurationMs(
+  run: Pick<RunItem, "createdAt" | "completedAt">
+): number | null {
   if (!run.completedAt) return null
   const end = new Date(run.completedAt).getTime()
   const start = new Date(run.createdAt).getTime()
-  if (!Number.isFinite(end) || !Number.isFinite(start) || end < start) return null
+  if (!Number.isFinite(end) || !Number.isFinite(start) || end < start)
+    return null
   return end - start
 }
 
@@ -1174,8 +1194,8 @@ export function webhookBody(draft: WebhookDraft): Record<string, unknown> {
     // means not bound yet; the backend refuses to enable a webhook that is not
     // bound to one of its owner's accounts.
     account_id: draft.accountID ?? "",
-    name: draft.name.trim(),
-    description: draft.description.trim(),
+    name: (draft.name ?? "").trim(),
+    description: (draft.description ?? "").trim(),
     enabled: draft.enabled,
     url: draft.url.trim(),
     method: draft.method,
@@ -1208,6 +1228,8 @@ export interface DestinationDraft {
 
 export interface WorkflowDraft {
   managedChannelID: number | null
+  name: string
+  description: string
   // accountID is the user-owned account this workflow runs as. It is an opaque
   // `acc_…` id and never a server key: the workflow publishes under one
   // identity, and that identity is the reader's own. It is never inferred from
@@ -1225,11 +1247,10 @@ export interface WorkflowDraft {
 export function emptyWorkflowDraft(): WorkflowDraft {
   return {
     managedChannelID: null,
+    name: "",
+    description: "",
     accountID: null,
-    // A new workflow starts off. Switching one on is a separate, deliberate
-    // step — and one the backend refuses unless the workflow has an enabled
-    // destination to publish to and an account to publish under.
-    enabled: false,
+    enabled: true,
     aiEnabled: false,
     aiPrompt: "",
     aiSendImages: false,
@@ -1277,6 +1298,8 @@ export function wordpressDestination(
 export function workflowDraftOf(workflow: WorkflowItem): WorkflowDraft {
   return {
     managedChannelID: workflow.managedChannelID,
+    name: workflow.name,
+    description: workflow.description,
     accountID: workflow.accountID,
     enabled: workflow.enabled,
     aiEnabled: workflow.aiEnabled,
@@ -1302,6 +1325,8 @@ export function workflowDraftOf(workflow: WorkflowItem): WorkflowDraft {
 export function workflowBody(draft: WorkflowDraft): Record<string, unknown> {
   return {
     managed_channel_id: draft.managedChannelID,
+    name: draft.name.trim(),
+    description: draft.description.trim(),
     // The workflow's own account, written with every save so a workflow is
     // never left running under an identity nobody chose. An empty string is a
     // workflow that is not bound yet, which the backend refuses to enable.
@@ -1351,7 +1376,8 @@ export function bodyView(body: RecordedBody): BodyView {
 
 export function bodyViewOf(raw: string, truncated: boolean): BodyView {
   const text = raw ?? ""
-  if (text.trim() === "") return { text: "", json: false, truncated, empty: true }
+  if (text.trim() === "")
+    return { text: "", json: false, truncated, empty: true }
   try {
     return {
       text: JSON.stringify(JSON.parse(text), null, 2),

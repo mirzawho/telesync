@@ -6,7 +6,6 @@ import {
   isRouteErrorResponse,
   useLocation,
   useMatches,
-  useRouteLoaderData,
   useSubmit,
 } from "react-router"
 import {
@@ -32,6 +31,7 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarHeader,
+  SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -41,10 +41,9 @@ import {
 import { appVersion } from "@/components/app-version"
 import { BottomNav } from "@/components/bottom-nav"
 import { ChangePasswordDialog } from "@/components/change-password-dialog"
-import { Breadcrumbs } from "@/components/page-header"
 import { ErrorState } from "@/components/states"
 import { cn } from "@workspace/ui/lib/utils"
-import { navItemActive, navItemFor, visibleNavItems } from "@/lib/nav"
+import { navItemActive, visibleNavGroups } from "@/lib/nav"
 import type { SectionHandle } from "@/lib/page"
 import { requireSession, setToken, type Me } from "@/lib/session"
 
@@ -88,15 +87,14 @@ export default function PanelLayout({ loaderData }: Route.ComponentProps) {
       </Sidebar>
 
       <div className="flex h-svh min-w-0 flex-1 flex-col">
-        <AppHeader />
-        {/* The one scroll container on a panel page: the header stays put and
-            the sidebar never moves because the document itself does not scroll.
+        {/* The one scroll container on a panel page: the sidebar never moves
+            because the document itself does not scroll.
             The page column is a flex column so a page that fills the viewport —
             the channel workspace, with panes that scroll on their own — can. */}
         <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {fullBleed ? (
-            // The whole content area, directly under the breadcrumb bar: the
-            // workspace fills it and scrolls its own panes, so the document
+            // The whole content area: the workspace fills it and scrolls its
+            // own panes, so the document
             // never scrolls and there is no gutter around the work.
             // Clear of the floating bar below lg: padding rather than a
             // spacer, so the workspace still exactly fills the space above it.
@@ -150,7 +148,7 @@ export function PanelSidebar({ me }: { me: Me }) {
       <SidebarContent>
         <SidebarNav access={me.access} />
       </SidebarContent>
-      <SidebarFooter>
+      <SidebarFooter className="border-0">
         <AccountMenu fullname={me.fullname} username={me.username} />
       </SidebarFooter>
     </>
@@ -163,54 +161,32 @@ export function PanelSidebar({ me }: { me: Me }) {
 export function SidebarNav({ access }: { access: Me["access"] }) {
   const { pathname } = useLocation()
   return (
-    <SidebarGroup>
-      <SidebarMenu>
-        {/* The same permission filter the phone's bottom bar uses. The
-            sidebar used to walk the raw list, so a caller without a right
-            still saw its destination and only met a refusal there. */}
-        {visibleNavItems(access).map((item) => (
-          <SidebarMenuItem key={item.to}>
-            {/* The link and the highlight are the router's own answer to
-                the URL, so a nested screen (/automation/webhooks/9) keeps
-                its section marked and the two can never disagree. */}
-            <SidebarMenuButton
-              isActive={navItemActive(pathname, item.to)}
-              render={<NavLink to={item.to} />}
-            >
-              <item.icon />
-              <span>{item.label}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        ))}
-      </SidebarMenu>
-    </SidebarGroup>
-  )
-}
-
-function AppHeader() {
-  const matches = useMatches()
-  const { pathname } = useLocation()
-
-  // The deepest matched route that names a section is the page on screen.
-  const named = [...matches]
-    .reverse()
-    .find((m) => (m.handle as SectionHandle | undefined)?.section)
-  const section =
-    (named?.handle as SectionHandle | undefined)?.section ??
-    navItemFor(pathname)?.label
-
-  return (
-    // Desktop only: below lg the shell has no header and the bottom nav
-    // carries navigation; the breadcrumb has no shelf to sit on there.
-    <header className="sticky top-0 z-30 hidden h-14 items-center gap-3 border-b border-border bg-background/95 px-4 backdrop-blur sm:px-6 lg:flex lg:px-8">
-      <Breadcrumbs
-        className="hidden sm:block"
-        items={[
-          { label: "پیشخان", to: "/dashboard" },
-          { label: section ?? "پنل" },
-        ]}
-      />
-    </header>
+    <>
+      {visibleNavGroups(access).map((group) => (
+        <SidebarGroup
+          key={group.id}
+          data-nav-group={group.id}
+          data-nav-group-order={group.order}
+        >
+          <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+          <SidebarMenu>
+            {group.items.map((item) => (
+              <SidebarMenuItem key={item.id}>
+                {/* The router keeps nested destinations highlighted using its
+                    own segment-wise matcher. */}
+                <SidebarMenuButton
+                  isActive={navItemActive(pathname, item.to)}
+                  render={<NavLink to={item.to} />}
+                >
+                  <item.icon />
+                  <span>{item.label}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ))}
+          </SidebarMenu>
+        </SidebarGroup>
+      ))}
+    </>
   )
 }
 
@@ -252,7 +228,6 @@ function AccountMenu({
               </span>
               <span
                 className="max-w-40 truncate text-xs text-muted-foreground"
-                dir="ltr"
               >
                 {username}
               </span>
@@ -261,15 +236,6 @@ function AccountMenu({
           <ChevronsUpDownIcon className="size-4 text-muted-foreground" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel className="flex flex-col gap-0.5">
-              <span className="text-sm font-medium text-foreground">
-                {fullname}
-              </span>
-              <span dir="ltr">{username}</span>
-            </DropdownMenuLabel>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => setPasswordOpen(true)}>
             <KeyRoundIcon />
             تغییر رمز عبور

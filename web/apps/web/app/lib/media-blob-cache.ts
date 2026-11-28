@@ -1,4 +1,4 @@
-import { API_BASE } from "@/lib/api"
+import { apiURL } from "@/lib/api"
 
 // One shared copy of an attachment's bytes, drawn through an object URL.
 //
@@ -96,10 +96,13 @@ async function download(path: string, token: string): Promise<string> {
   await acquire()
   let objectUrl = ""
   try {
-    const response = await fetch(new URL(API_BASE + path, globalThis.location?.origin ?? "http://localhost"), {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    })
+    const response = await fetch(
+      apiURL(path, globalThis.location?.origin ?? "http://localhost"),
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      }
+    )
     // A missing attachment is empty, not broken: the message may simply no
     // longer carry the file, and that is not a read that failed.
     if (response.status === 404) return ""

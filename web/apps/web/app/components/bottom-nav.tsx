@@ -5,9 +5,8 @@ import { EllipsisIcon } from "lucide-react"
 import { cn } from "@workspace/ui/lib/utils"
 
 import {
+  mobileNavItems,
   navItemActive,
-  overflowNavItems,
-  primaryNavItems,
   type NavAccess,
   type NavItemData,
 } from "@/lib/nav"
@@ -75,11 +74,9 @@ function BottomNavLink({ item }: { item: NavItemData }) {
   )
 }
 
-// The overflow: one compact disclosure, not a sixth destination. It is the one
-// target in the bar that is deliberately under 44px — it opens a menu rather
-// than navigating, and the row that does navigate is a full 44px target. It is
-// only rendered when there is something behind it, so an account without the
-// automation right gets the plain five-icon bar and nothing more.
+// The overflow is a disclosure, not a sixth destination. Its ellipsis stays
+// visually compact while its touch target matches the 44px destination links.
+// It is only rendered when there is something behind it.
 export function BottomNavOverflow({ items }: { items: NavItemData[] }) {
   const [open, setOpen] = useState(false)
   const wrapper = useRef<HTMLDivElement>(null)
@@ -118,7 +115,7 @@ export function BottomNavOverflow({ items }: { items: NavItemData[] }) {
         aria-expanded={open}
         aria-controls="bottom-nav-overflow"
         onClick={() => setOpen((value) => !value)}
-        className={itemClassName(current, "size-9")}
+        className={itemClassName(current, "size-11")}
       >
         <EllipsisIcon className="size-5" />
       </button>
@@ -128,14 +125,14 @@ export function BottomNavOverflow({ items }: { items: NavItemData[] }) {
       <div
         id="bottom-nav-overflow"
         className={cn(
-          "absolute bottom-full end-0 z-50 mb-2 w-48",
+          "absolute end-0 bottom-full z-50 mb-2 w-48",
           "rounded-xl border border-border/70 bg-background p-1 shadow-lg",
           !open && "hidden"
         )}
       >
         <ul className="flex flex-col gap-1">
           {items.map((item) => (
-            <li key={item.to}>
+            <li key={item.id}>
               <NavLink
                 to={item.to}
                 aria-label={item.label}
@@ -173,8 +170,7 @@ export function BottomNav({
   access?: Partial<NavAccess>
   hidden?: boolean
 }) {
-  const items = primaryNavItems(access)
-  const overflow = overflowNavItems(access)
+  const { primary: items, overflow } = mobileNavItems(access)
   if (items.length === 0 && overflow.length === 0) return null
   return (
     <nav
@@ -183,9 +179,8 @@ export function BottomNav({
       inert={hidden || undefined}
       className={cn(
         "fixed inset-x-4 z-40 mx-auto flex w-auto max-w-[420px] items-center justify-between gap-1 rounded-full border border-border/70 bg-background/95 p-2 shadow-lg backdrop-blur-md lg:hidden",
-        // Five 44px destinations plus the compact overflow, their gaps and the
-        // pill's padding need 292px. `inset-x-4` leaves 288px on a 320px
-        // viewport, so there the side inset gives way instead of the targets.
+        // Five 44px destinations and the 44px overflow trigger need 300px
+        // including gaps and padding. At 320px, `inset-x-2` gives the pill 304px.
         "max-[339px]:inset-x-2",
         "bottom-[calc(1rem+env(safe-area-inset-bottom))]",
         "transition-[translate,opacity] duration-300 ease-out motion-reduce:transition-none",
@@ -195,7 +190,7 @@ export function BottomNav({
       )}
     >
       {items.map((item) => (
-        <BottomNavLink key={item.to} item={item} />
+        <BottomNavLink key={item.id} item={item} />
       ))}
       {overflow.length > 0 && <BottomNavOverflow items={overflow} />}
     </nav>

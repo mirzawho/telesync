@@ -456,6 +456,21 @@ func TestPhoneLoginPassesFullPhoneTransientlyAndStoresOnlyMasked(t *testing.T) {
 	}
 }
 
+func TestPhoneLoginNormalizesPersianDigitsBeforeMTProto(t *testing.T) {
+	mtproto := &fakeMTProto{}
+	svc, _, _ := newService(t, mtproto)
+
+	_, err := svc.Start(context.Background(), owner, accountauth.StartRequest{
+		ServerKey: "cat", NetworkType: "custom", Phone: "+۹۸۹۱۲۳۴۵۶۷۸۹",
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if mtproto.startPhone != "+989123456789" {
+		t.Fatalf("phone passed to MTProto = %q, want +989123456789", mtproto.startPhone)
+	}
+}
+
 func TestLoginAttemptRejectsAnInvalidTransition(t *testing.T) {
 	mtproto := &fakeMTProto{statusUser: authorizedUser()}
 	svc, _, _ := newService(t, mtproto)

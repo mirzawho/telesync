@@ -50,7 +50,7 @@ func TestDaemonRefusesANonLoopbackListenerWhenWordPressIsUnconfigured(t *testing
 	// routes through their 503.
 	err := runtime.RunDaemon(context.Background(), runtime.DaemonOptions{
 		Config: appconfig.Config{
-			API:     appconfig.APIConfig{ListenAddr: "0.0.0.0:0"},
+			API:     appconfig.APIConfig{ListenAddr: "0.0.0.0:0", AllowLocalhostPort: true},
 			Clients: []appconfig.Client{{Key: "off", Type: appconfig.Official, Enabled: false}},
 		},
 		Listen:                func(string) (net.Listener, error) { return nil, errStop },
@@ -58,6 +58,26 @@ func TestDaemonRefusesANonLoopbackListenerWhenWordPressIsUnconfigured(t *testing
 	})
 	if err == nil || !strings.Contains(err.Error(), "api.wordpress") {
 		t.Fatalf("err = %v, want a refusal naming api.wordpress", err)
+	}
+}
+
+func TestDaemonAllowsLocalOnlyContainerBootstrapWithoutWordPressKey(t *testing.T) {
+	called := false
+	err := runtime.RunDaemon(context.Background(), runtime.DaemonOptions{
+		Config: appconfig.Config{
+			API: appconfig.APIConfig{ListenAddr: "0.0.0.0:8080", AllowLocalhostPort: true},
+		},
+		Listen: func(string) (net.Listener, error) {
+			called = true
+			return nil, errStop
+		},
+		WordPressUnconfigured: errors.New("secrets: key is not set"),
+	})
+	if !called {
+		t.Fatal("daemon did not open the listener for the empty bootstrap")
+	}
+	if !errors.Is(err, errStop) {
+		t.Fatalf("err = %v, want listener error after startup", err)
 	}
 }
 

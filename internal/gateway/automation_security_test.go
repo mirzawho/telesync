@@ -19,10 +19,10 @@ import (
 func TestAutomationNeverReturnsAWebhookSecret(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks",
-		autoWebhookPOST("Secretive", source))
+		autoWebhookPOST(e.accountID, "Secretive", source))
 	autoCreated(t, rec)
 	var created autoWebhookBody
 	autoDecode(t, rec, &created)
@@ -63,10 +63,11 @@ func TestAutomationHistoryNeverRecordsACredential(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			e := newAutoEnv(t)
 			source := e.channelWithID(t, 1001)
-			e.grantChannelView(t, e.defaults, source)
+			e.grantChannelView(t, e.owner, source)
 
 			body := map[string]any{
-				"name": "Redacted", "url": autoWebhookURL, "method": "POST",
+				"account_id": e.accountID,
+				"name":       "Redacted", "url": autoWebhookURL, "method": "POST",
 				"auth_mode": mode, "secret": autoSecret, "enabled": true,
 				"source_channel_ids": []int64{source},
 			}
@@ -156,7 +157,7 @@ func assertRedacted(t *testing.T, headers map[string]string, mode string) {
 func TestAutomationRefusesAnAuthenticationWithoutASecret(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	for _, mode := range []string{"hmac", "bearer", "header"} {
 		for name, fields := range map[string]map[string]any{
@@ -165,7 +166,8 @@ func TestAutomationRefusesAnAuthenticationWithoutASecret(t *testing.T) {
 		} {
 			t.Run(mode+" with an "+name, func(t *testing.T) {
 				body := map[string]any{
-					"name": "No secret", "url": autoWebhookURL, "method": "POST",
+					"account_id": e.accountID,
+					"name":       "No secret", "url": autoWebhookURL, "method": "POST",
 					"auth_mode": mode, "source_channel_ids": []int64{source},
 				}
 				for k, v := range fields {
@@ -182,7 +184,8 @@ func TestAutomationRefusesAnAuthenticationWithoutASecret(t *testing.T) {
 
 	// Explicitly choosing no authentication is accepted without one.
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoJSON(t, map[string]any{
-		"name": "Open", "url": autoWebhookURL, "method": "POST",
+		"account_id": e.accountID,
+		"name":       "Open", "url": autoWebhookURL, "method": "POST",
 		"auth_mode": "none", "source_channel_ids": []int64{source},
 	}))
 	autoCreated(t, rec)
@@ -191,7 +194,7 @@ func TestAutomationRefusesAnAuthenticationWithoutASecret(t *testing.T) {
 	// refused too: removing the secret is only allowed alongside a mode that
 	// sends none.
 	rec = e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks",
-		autoWebhookPOST("Signed", source))
+		autoWebhookPOST(e.accountID, "Signed", source))
 	autoCreated(t, rec)
 	var created autoWebhookBody
 	autoDecode(t, rec, &created)
@@ -216,7 +219,7 @@ func TestAutomationRefusesAnAuthenticationWithoutASecret(t *testing.T) {
 func TestAutomationRefusesAReservedAuthenticationHeader(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	reserved := []string{
 		"Host", "Content-Length", "Connection", "Transfer-Encoding",
@@ -227,7 +230,8 @@ func TestAutomationRefusesAReservedAuthenticationHeader(t *testing.T) {
 	}
 	for _, header := range reserved {
 		rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoJSON(t, map[string]any{
-			"name": "Smuggler", "url": autoWebhookURL, "method": "POST",
+			"account_id": e.accountID,
+			"name":       "Smuggler", "url": autoWebhookURL, "method": "POST",
 			"auth_mode": "header", "auth_header": header, "secret": autoSecret,
 			"source_channel_ids": []int64{source},
 		}))
@@ -236,7 +240,8 @@ func TestAutomationRefusesAReservedAuthenticationHeader(t *testing.T) {
 
 	// An ordinary custom header is accepted.
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoJSON(t, map[string]any{
-		"name": "Ordinary", "url": autoWebhookURL, "method": "POST",
+		"account_id": e.accountID,
+		"name":       "Ordinary", "url": autoWebhookURL, "method": "POST",
 		"auth_mode": "header", "auth_header": "X-API-Key", "secret": autoSecret,
 		"source_channel_ids": []int64{source},
 	}))
@@ -253,7 +258,7 @@ func TestAutomationRefusesAReservedAuthenticationHeader(t *testing.T) {
 func TestAutomationWorksWithoutAPublicBaseURL(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	// Take the origin away before anything exists, exactly as a deployment that
 	// never set one is configured.
@@ -261,7 +266,8 @@ func TestAutomationWorksWithoutAPublicBaseURL(t *testing.T) {
 	e.rewire(t)
 
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoJSON(t, map[string]any{
-		"name": "Originless", "url": autoWebhookURL, "method": "POST",
+		"account_id": e.accountID,
+		"name":       "Originless", "url": autoWebhookURL, "method": "POST",
 		"auth_mode": "none", "enabled": true, "source_channel_ids": []int64{source},
 	}))
 	autoCreated(t, rec)
@@ -290,7 +296,7 @@ func TestAutomationWorksWithoutAPublicBaseURL(t *testing.T) {
 func TestAutomationRefusesASecondWorkflowForOneChannel(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	body := autoJSON(t, map[string]any{
 		"managed_channel_id": source, "enabled": false, "destinations": []any{},
@@ -322,7 +328,7 @@ func TestAutomationRefusesToMoveAWorkflowBetweenChannels(t *testing.T) {
 	e := newAutoEnv(t)
 	first := e.channelWithID(t, 1001)
 	second := e.channelWithID(t, 1002)
-	e.grantChannelView(t, e.defaults, first, second)
+	e.grantChannelView(t, e.owner, first, second)
 
 	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/workflows", autoJSON(t, map[string]any{
 		"managed_channel_id": first, "enabled": false, "destinations": []any{},
@@ -345,10 +351,11 @@ func TestAutomationRefusesToMoveAWorkflowBetweenChannels(t *testing.T) {
 func TestAutomationRefusesAMalformedWebhookBody(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
+	e.grantChannelView(t, e.owner, source)
 
 	base := map[string]any{
-		"name": "Shaped", "url": autoWebhookURL, "method": "POST",
+		"account_id": e.accountID,
+		"name":       "Shaped", "url": autoWebhookURL, "method": "POST",
 		"auth_mode": "none", "source_channel_ids": []int64{source},
 	}
 	for name, patch := range map[string]map[string]any{

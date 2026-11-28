@@ -31,7 +31,7 @@ type autoAccounts struct {
 func (e *autoEnv) accounts(t *testing.T) autoAccounts {
 	t.Helper()
 	return autoAccounts{
-		admin:    e.account(t, "auto-admin", channelstore.GlobalPermissions()...),
+		admin:    e.owner,
 		viewer:   e.account(t, "auto-viewer", channelstore.PermissionAutomationView),
 		outsider: e.account(t, "auto-outsider"),
 		manager: e.account(t, "auto-manager",
@@ -103,7 +103,7 @@ func TestAutomationViewReadsButDoesNotWrite(t *testing.T) {
 	e.grantChannelView(t, a.viewer, source)
 
 	// The administrator sets up a readable webhook and workflow.
-	rec := e.call(t, a.admin.token, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST("Read only", source))
+	rec := e.call(t, a.admin.token, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST(e.accountID, "Read only", source))
 	autoCreated(t, rec)
 	var hook autoWebhookBody
 	autoDecode(t, rec, &hook)
@@ -123,7 +123,10 @@ func TestAutomationViewReadsButDoesNotWrite(t *testing.T) {
 		hookAt + "/deliveries", autoAPI + "/workflows", flowAt, flowAt + "/runs",
 	} {
 		rec := e.call(t, a.viewer.token, http.MethodGet, path, "")
-		autoOK(t, rec)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status = %d, want 200 (%s)",
+				path, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Writes, each refused with the one 403.
@@ -174,7 +177,7 @@ func TestAutomationResourceTheCallerCannotSeeIs404(t *testing.T) {
 
 	// An administrator makes a webhook and a workflow on the other account's
 	// channel.
-	rec := e.call(t, a.admin.token, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST("Theirs", theirs))
+	rec := e.call(t, a.admin.token, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST(e.accountID, "Theirs", theirs))
 	autoCreated(t, rec)
 	var hook autoWebhookBody
 	autoDecode(t, rec, &hook)
@@ -252,7 +255,7 @@ func TestAutomationExplicitDenyBeatsTheGlobalView(t *testing.T) {
 	denied := e.channelWithID(t, 1001)
 	e.grantChannelView(t, a.admin, denied)
 
-	rec := e.call(t, a.admin.token, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST("Denied", denied))
+	rec := e.call(t, a.admin.token, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST(e.accountID, "Denied", denied))
 	autoCreated(t, rec)
 	var hook autoWebhookBody
 	autoDecode(t, rec, &hook)
@@ -294,10 +297,11 @@ func TestAutomationRefusesAnUnreachableSourceOrDestination(t *testing.T) {
 	theirs := e.channelWithID(t, 1002)
 	e.grantChannelView(t, a.admin, mine, theirs)
 	e.grantChannelView(t, a.manager, mine)
+	managerAccountID := e.sessionAccount(t, a.manager, "official", channelstore.NetworkTelegram, readyWorker())
 
 	// A source channel the caller cannot see.
 	rec := e.call(t, a.manager.token, http.MethodPost, autoAPI+"/webhooks", autoJSON(t, map[string]any{
-		"name": "Not yours", "url": autoWebhookURL, "method": "POST",
+		"account_id": managerAccountID, "name": "Not yours", "url": autoWebhookURL, "method": "POST",
 		"auth_mode": "none", "source_channel_ids": []int64{theirs},
 	}))
 	autoFail(t, rec, http.StatusForbidden, gateway.CodeAutomationSourceDenied)
@@ -412,22 +416,18 @@ func TestAuthMeReportsAutomationAccess(t *testing.T) {
 	}
 }
 
-// TestOperatorTokenHoldsTheAutomationRights is the deployment credential: it may
-// configure automation, and it has no account behind it.
+// TestOperatorTokenHoldsTheAutomationRights is the deployment credential: it
+// may administer workflows but cannot bind a webhook to a personal account.
 func TestOperatorTokenHoldsTheAutomationRights(t *testing.T) {
 	e := newAutoEnv(t)
 	source := e.channelWithID(t, 1001)
 
-	rec := e.call(t, operatorToken, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST("Operator", source))
-	autoCreated(t, rec)
-	var hook autoWebhookBody
-	autoDecode(t, rec, &hook)
-	autoOK(t, e.call(t, operatorToken, http.MethodGet,
-		autoAPI+"/webhooks/"+strconv.FormatInt(hook.Webhook.ID, 10), ""))
+	rec := e.call(t, operatorToken, http.MethodPost, autoAPI+"/webhooks",
+		autoWebhookPOST(e.accountID, "Operator", source))
+	autoFail(t, rec, http.StatusNotFound, gateway.CodeNotFound)
 
-	// A workflow may be created through it for inspection, but not switched on:
-	// a workflow publishes under the account that created it, and the operator
-	// token is not one.
+	// A workflow publishes under the account that created it, so the operator
+	// token cannot switch it on.
 	rec = e.call(t, operatorToken, http.MethodPost, autoAPI+"/workflows", autoJSON(t, map[string]any{
 		"managed_channel_id": source, "enabled": true,
 		"destinations": []any{map[string]any{

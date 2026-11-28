@@ -1,15 +1,32 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import * as React from "react"
 
 import { renderToStaticMarkup } from "react-dom/server"
 
 import {
+  ChannelMessageAttachmentSheet,
   ChannelMessageComposer,
   classifyMediaSuggestion,
   shouldSubmitOnEnter,
 } from "@/components/channel-explorer/channel-message-composer"
 
 const html = (node: React.ReactNode) => renderToStaticMarkup(node)
+
+test("attachment picker sheet has an accessible name", () => {
+  const sheet = ChannelMessageAttachmentSheet({
+    open: true,
+    onOpenChange: () => undefined,
+    onPick: () => undefined,
+  }) as React.ReactElement<{ children: React.ReactNode }>
+  const content = React.Children.toArray(sheet.props.children)[0]
+
+  assert.ok(React.isValidElement(content))
+  assert.equal(
+    (content.props as { "aria-label"?: string })["aria-label"],
+    "انتخاب پیوست"
+  )
+})
 
 test("composer is a compact Persian RTL messenger input without a media Select", () => {
   const out = html(

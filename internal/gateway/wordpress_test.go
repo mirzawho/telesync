@@ -719,6 +719,52 @@ func TestWordPressCallerWithNoPermissionSeesNothing(t *testing.T) {
 	}
 }
 
+func TestWordPressSitesAreOwnedByTheCreatingAdministrator(t *testing.T) {
+	env := newWPEnv(t)
+	env.signedIn = true
+	owner := env.account(t, "owner", channelstore.PermissionWordPressView, channelstore.PermissionWordPressManage)
+	other := env.account(t, "other", channelstore.PermissionWordPressView, channelstore.PermissionWordPressManage)
+
+	env.serveSite(`{"title":"Owner site","site_icon":0}`, nil)
+	created, raw := env.create(t, owner.token, registerBody)
+	if created.StatusCode != http.StatusCreated {
+		t.Fatalf("create owner site = %d: %s", created.StatusCode, raw)
+	}
+	siteID := firstSite(t, raw).ID
+
+	listed := env.send(t, other.token, http.MethodGet, "/api/v1/local/wordpress", "")
+	if listed.StatusCode != http.StatusOK {
+		t.Fatalf("other user's list = %d: %s", listed.StatusCode, bodyOf(listed))
+	}
+	var list struct {
+		Data struct {
+			Sites []siteView `json:"sites"`
+		} `json:"data"`
+	}
+	decodeResp(t, listed, &list)
+	for _, site := range list.Data.Sites {
+		if site.ID == siteID {
+			t.Fatalf("other user's list exposes owned site %d", siteID)
+		}
+	}
+
+	for _, request := range []struct {
+		method string
+		body   string
+	}{
+		{http.MethodGet, ""},
+		{http.MethodPatch, `{"username":"stolen"}`},
+		{http.MethodDelete, ""},
+	} {
+		resp := env.send(t, other.token, request.method,
+			fmt.Sprintf("/api/v1/local/wordpress/%d", siteID), request.body)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s owned site as other user = %d, want 404: %s",
+				request.method, resp.StatusCode, bodyOf(resp))
+		}
+	}
+}
+
 // countSites is the number of registrations the store holds.
 func (e *wpEnv) countSites(t *testing.T) int {
 	t.Helper()
@@ -790,22 +836,17 @@ func TestWordPressNonNumericIconIDIsNotAnError(t *testing.T) {
 func TestWordPressSiteListShowsOnlySitesTheCallerMaySee(t *testing.T) {
 	env := newWPEnv(t)
 	env.signedIn = true
+	holder := env.account(t, "holder", channelstore.PermissionWordPressView, channelstore.PermissionWordPressManage)
+	other := env.account(t, "other-owner", channelstore.PermissionWordPressView, channelstore.PermissionWordPressManage)
 	env.serveSite(`{"title":"Mine","site_icon":0}`, nil)
-	_, raw := env.create(t, env.defaults.token, registerBody)
+	_, raw := env.create(t, holder.token, registerBody)
 	mine := firstSite(t, raw).ID
 	env.serveSite(`{"title":"Theirs","site_icon":0}`, nil)
-	_, raw = env.create(t, env.defaults.token,
+	_, raw = env.create(t, other.token,
 		`{"url":"https://other.example.com","username":"admin","password":"p"}`)
 	theirs := firstSite(t, raw).ID
 
-	// A per-site allow shows exactly that site: the global list would show
-	// both, and a site with no assignment is hidden.
-	holder := env.account(t, "holder")
-	env.grantWordPress(t, holder, channelstore.ResourcePermissions{ResourceID: mine,
-		Permissions: []channelstore.ResourcePermission{
-			{Action: channelstore.ActionView, Effect: channelstore.EffectAllow},
-		}})
-
+	// The caller's global view capability is scoped to sites they own.
 	resp := env.send(t, holder.token, http.MethodGet, "/api/v1/local/wordpress", "")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)

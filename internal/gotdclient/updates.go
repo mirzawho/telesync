@@ -124,8 +124,9 @@ func (h *updateHandler) Handle(ctx context.Context, u tg.UpdatesClass) error {
 // through the authorized media pipeline.
 func normalizeIngest(clientKey, accountID, networkKey string, u tg.UpdatesClass, received time.Time) []rpc.IngestMessage {
 	var out []rpc.IngestMessage
-	forEachUpdate(u, func(msg *tg.Message, channelID int64, users map[int64]*tg.User) {
+	forEachUpdate(u, func(msg *tg.Message, channelID int64, users map[int64]*tg.User, updateType string) {
 		out = append(out, rpc.IngestMessage{
+			UpdateType:        updateType,
 			AccountID:         accountID,
 			ClientKey:         clientKey,
 			NetworkKey:        networkKey,
@@ -138,9 +139,9 @@ func normalizeIngest(clientKey, accountID, networkKey string, u tg.UpdatesClass,
 	return out
 }
 
-// forEachUpdate walks the new channel messages of an update batch in order,
-// pairing each with its channel id and the batch's user table (for sender names).
-func forEachUpdate(u tg.UpdatesClass, f func(msg *tg.Message, channelID int64, users map[int64]*tg.User)) {
+// forEachUpdate walks new and edited channel messages in an update batch in
+// order, pairing each with its channel id and the batch's user table.
+func forEachUpdate(u tg.UpdatesClass, f func(msg *tg.Message, channelID int64, users map[int64]*tg.User, updateType string)) {
 	var updates []tg.UpdateClass
 	var users []tg.UserClass
 	switch v := u.(type) {
@@ -158,11 +159,18 @@ func forEachUpdate(u tg.UpdatesClass, f func(msg *tg.Message, channelID int64, u
 		}
 	}
 	for _, up := range updates {
-		newMsg, ok := up.(*tg.UpdateNewChannelMessage)
-		if !ok {
+		var msgClass tg.MessageClass
+		updateType := "created"
+		switch update := up.(type) {
+		case *tg.UpdateNewChannelMessage:
+			msgClass = update.Message
+		case *tg.UpdateEditChannelMessage:
+			msgClass = update.Message
+			updateType = "edited"
+		default:
 			continue
 		}
-		msg, ok := newMsg.Message.(*tg.Message)
+		msg, ok := msgClass.(*tg.Message)
 		if !ok {
 			continue
 		}
@@ -170,7 +178,7 @@ func forEachUpdate(u tg.UpdatesClass, f func(msg *tg.Message, channelID int64, u
 		if channelID == 0 {
 			continue
 		}
-		f(msg, channelID, userByID)
+		f(msg, channelID, userByID, updateType)
 	}
 }
 

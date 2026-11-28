@@ -1,6 +1,6 @@
 ---
 name: api-documentation
-description: Keep docs/api synchronized with gateway routes; generator workflow and checks.
+description: Keep the standalone OpenAPI contract synchronized with gateway routes.
 ---
 
 # API documentation
@@ -11,20 +11,19 @@ status, permission, limit, pagination rule, or its API documentation.
 ## Procedure
 
 1. Change the code and behavior tests first; use the TDD skill for the test loop.
-2. Register every route in `internal/apidocs/table.go`.
-3. Run `go run ./cmd/docsgen`; it owns `docs/api/generated/` and the composed
-   pages. Do not hand-rewrite generated files.
-4. Put meaning, limits, partial-failure behavior, and retry guidance the
-   generator cannot infer in `docs/api/manual/components/`. Add new components
-   to the group page marker.
-5. Resolve every entry in `docs/api/generated/unresolved.md` from source facts;
-   never guess a missing permission, body, or response.
-6. Run `go run ./cmd/docsgen --check` and `go test ./internal/apidocs`.
-7. If the served docs are affected, inspect `/docs` or the docs gateway tests.
+2. Verify the route, method, request/response types, statuses and authorization
+   against the gateway handlers and their DTOs. Do not infer contracts from
+   endpoint names or invent a route.
+3. Update `docs/openapi.yaml`, which is the standalone source embedded by
+   `docs/docs.go` and publicly served at `/docs/openapi.yaml`.
+4. Keep authentication accurate: protected API routes use `BearerAuth`;
+   `/healthz` and `POST /api/v1/auth/login` are public.
+5. Run `go test ./docs ./internal/gateway -run 'OpenAPI|ScalarDocs' -count=1`
+   and the relevant handler tests. Tests validate the YAML, component
+   references, security, route parameters, public Scalar/spec endpoints, and
+   authentication isolation.
+6. The Scalar page is served at `/docs` and must continue to resolve its spec
+   when mounted under `/admin`.
 
-The generator checks route coverage, links, anchors, examples, schemas, and the
-embedded `/docs` tree. Read `docs/api/README.md` for the public contract and
-`.claude/rules/api-documentation.md` for the path-scoped invariant. For
-add/change/remove route steps and generator limits, read
-`references/route-changes.md`; for the served docs and file ownership, see
-`docs/api/DEVELOPING.md`.
+Never hand-edit generated pages: the OpenAPI YAML is intentionally maintained
+as a single standalone contract, not generated from Go source.

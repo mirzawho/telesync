@@ -1,0 +1,61 @@
+package docs_test
+
+import (
+	"testing"
+
+	apidocs "github.com/mirza/telesync/docs"
+	"gopkg.in/yaml.v3"
+)
+
+func TestOpenAPIContainsProtectedChannelCopyOperations(t *testing.T) {
+	const collection = "/api/v1/telegram/accounts/{source_account_id}/channels/{source_channel_id}/messages/copy"
+	const operation = collection + "/{operation_id}"
+
+	var spec struct {
+		Paths map[string]map[string]struct {
+			OperationID string                `yaml:"operationId"`
+			Security    []map[string][]string `yaml:"security"`
+		} `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(apidocs.OpenAPISpec(), &spec); err != nil {
+		t.Fatalf("parse OpenAPI document: %v", err)
+	}
+
+	for _, route := range []struct {
+		path   string
+		method string
+	}{
+		{collection, "post"},
+		{operation, "get"},
+		{operation + "/pause", "post"},
+		{operation + "/resume", "post"},
+		{operation + "/cancel", "post"},
+	} {
+		methods, ok := spec.Paths[route.path]
+		if !ok {
+			t.Errorf("OpenAPI path %s is missing", route.path)
+			continue
+		}
+		entry, ok := methods[route.method]
+		if !ok {
+			t.Errorf("OpenAPI operation %s %s is missing", route.method, route.path)
+			continue
+		}
+		if entry.OperationID == "" {
+			t.Errorf("%s %s has no operationId", route.method, route.path)
+		}
+		protected := false
+		for _, requirement := range entry.Security {
+			if _, ok := requirement["BearerAuth"]; ok {
+				protected = true
+				break
+			}
+		}
+		if !protected {
+			t.Errorf("%s %s is not protected by BearerAuth", route.method, route.path)
+		}
+	}
+	if len(spec.Paths) == 0 {
+		t.Fatal("OpenAPI paths are empty")
+	}
+}

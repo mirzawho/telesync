@@ -2,7 +2,7 @@ import type * as React from "react"
 
 import { PageHeader } from "@/components/page-header"
 import { ErrorState } from "@/components/states"
-import { errorMessage } from "@/lib/api"
+import { errorMessage, isConnectionError } from "@/lib/api"
 
 // Every page under _panel names its section with a route `handle`, so the
 // layout's breadcrumbs and the document title know it without owning the page's
@@ -57,13 +57,29 @@ export function PageShell({
   )
 }
 
-// PageError is a whole-page failure, with the layout and the page's title
-// still in place.
-export function PageError({ error }: { error: unknown }) {
+// PageError is a route-boundary fallback. Keep connection details out of the
+// page, since apiRequest already reports the failure through the toast layer.
+export function PageError({
+  error,
+  title,
+}: {
+  error: unknown
+  title?: string
+}) {
   return (
-    <ErrorState
-      message={errorMessage(error)}
-      onRetry={() => window.location.reload()}
-    />
+    <PageShell title={title ?? "مدیریت"}>
+      {isConnectionError(error) ? (
+        <ErrorState
+          title="ارتباط با سرویس برقرار نشد"
+          message="اتصال شبکه را بررسی کنید و دوباره تلاش کنید."
+          onRetry={() => window.location.reload()}
+        />
+      ) : (
+        <ErrorState
+          message={errorMessage(error)}
+          onRetry={() => window.location.reload()}
+        />
+      )}
+    </PageShell>
   )
 }

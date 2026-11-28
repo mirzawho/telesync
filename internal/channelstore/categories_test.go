@@ -67,6 +67,37 @@ func TestCreateRejectsDuplicateNamesIgnoringCase(t *testing.T) {
 	}
 }
 
+func TestCategoryNamesAreUniqueWithinOwner(t *testing.T) {
+	ctx := context.Background()
+	store := open(t)
+	firstOwner := mustUser(t, store, "first-category-owner", true)
+	secondOwner := mustUser(t, store, "second-category-owner", true)
+
+	if _, err := store.CreateCategoryForOwner(ctx, firstOwner.ID, "Technology", ""); err != nil {
+		t.Fatalf("first owner create: %v", err)
+	}
+	if _, err := store.CreateCategoryForOwner(ctx, secondOwner.ID, "technology", ""); err != nil {
+		t.Fatalf("second owner should be able to reuse name: %v", err)
+	}
+	if _, err := store.CreateCategoryForOwner(ctx, firstOwner.ID, "technology", ""); !errors.Is(err, channelstore.ErrDuplicateName) {
+		t.Fatalf("same-owner create error = %v, want ErrDuplicateName", err)
+	}
+	secondCategory, err := store.CreateCategoryForOwner(ctx, secondOwner.ID, "Taken", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCategory, err := store.CreateCategoryForOwner(ctx, firstOwner.ID, "Other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateCategoryForOwner(ctx, firstOwner.ID, firstCategory.ID, secondCategory.Name, ""); err != nil {
+		t.Fatalf("update to another owner's name: %v", err)
+	}
+	if _, err := store.UpdateCategoryForOwner(ctx, firstOwner.ID, firstCategory.ID, "technology", ""); !errors.Is(err, channelstore.ErrDuplicateName) {
+		t.Fatalf("update to same-owner duplicate error = %v, want ErrDuplicateName", err)
+	}
+}
+
 func TestListCategoriesPaginatesAndCounts(t *testing.T) {
 	ctx := context.Background()
 	store := open(t)
@@ -220,8 +251,14 @@ func TestDeleteCategoryRemovesOnlyTheCategoryAndItsAssignments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat := mustCreate(t, store, "Technology", "")
-	other := mustCreate(t, store, "News", "")
+	cat, err := store.CreateCategoryForOwner(ctx, account.OwnerUserID, "Technology", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.CreateCategoryForOwner(ctx, account.OwnerUserID, "News", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []int64{cat.ID, other.ID} {
 		if _, err := store.AssignChannel(ctx, account.ID, strconv.FormatInt(managed.ChannelID, 10), id); err != nil {
 			t.Fatal(err)
@@ -275,10 +312,13 @@ func TestDeleteCategoryMissesCleanly(t *testing.T) {
 func TestAssignChannelRepresentsEachChannelOnce(t *testing.T) {
 	ctx := context.Background()
 	store := open(t)
-	cat := mustCreate(t, store, "Technology", "")
 	owner := mustUser(t, store, "category-owner", true)
 	firstAccount := mustAccount(t, store, newAccount(owner.ID, "acc_category_a", "official", 801))
 	secondAccount := mustAccount(t, store, newAccount(owner.ID, "acc_category_b", "official", 802))
+	cat, err := store.CreateCategoryForOwner(ctx, owner.ID, "Technology", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	first, err := store.AssignChannel(ctx, firstAccount.ID, "100", cat.ID)
 	if err != nil {
@@ -315,9 +355,16 @@ func TestAssignChannelRepresentsEachChannelOnce(t *testing.T) {
 func TestCategoryChannelsForOwnerKeepsDuplicateRegistrationsIsolated(t *testing.T) {
 	ctx := context.Background()
 	store := open(t)
-	category := mustCreate(t, store, "Shared label", "")
 	ownerA := mustUser(t, store, "category-owner-a", true)
 	ownerB := mustUser(t, store, "category-owner-b", true)
+	categoryA, err := store.CreateCategoryForOwner(ctx, ownerA.ID, "A label", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	categoryB, err := store.CreateCategoryForOwner(ctx, ownerB.ID, "B label", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	accountA := mustAccount(t, store, newAccount(ownerA.ID, "acc_cat_owner_a", "official", 901))
 	accountBInput := newAccount(ownerB.ID, "acc_cat_owner_b", "official", 902)
 	accountBInput.Status = channelstore.AccountStatusDisconnected
@@ -331,19 +378,23 @@ func TestCategoryChannelsForOwnerKeepsDuplicateRegistrationsIsolated(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ReplaceCategories(ctx, account.ID, managed.ChannelID, []int64{category.ID}); err != nil {
+		categoryID := categoryA.ID
+		if account.OwnerUserID == ownerB.ID {
+			categoryID = categoryB.ID
+		}
+		if err := store.ReplaceCategories(ctx, account.ID, managed.ChannelID, []int64{categoryID}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	got, err := store.CategoryChannelsForOwner(ctx, ownerA.ID, category.ID)
+	got, err := store.CategoryChannelsForOwner(ctx, ownerA.ID, categoryA.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].AccountID != accountA.ID {
 		t.Fatalf("owner A category channels = %+v, want only account %q", got, accountA.ID)
 	}
-	got, err = store.CategoryChannelsForOwner(ctx, ownerB.ID, category.ID)
+	got, err = store.CategoryChannelsForOwner(ctx, ownerB.ID, categoryB.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,8 +410,11 @@ func TestCategoriesSurviveAReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat := mustCreate(t, first, "Technology", "about")
 	account := categoryTestAccount(t, first, "official", "acc_category_reopen")
+	cat, err := first.CreateCategoryForOwner(ctx, account.OwnerUserID, "Technology", "about")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := first.AssignChannel(ctx, account.ID, "555", cat.ID); err != nil {
 		t.Fatal(err)
 	}

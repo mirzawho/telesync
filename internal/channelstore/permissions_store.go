@@ -2,11 +2,7 @@ package channelstore
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"sort"
-	"strconv"
-	"strings"
 )
 
 // ResourcePermission is one action's effect on one resource.
@@ -21,12 +17,17 @@ type ResourcePermissions struct {
 	Permissions []ResourcePermission
 }
 
-// PermissionSet is every assignment one user holds, as stored.
+// PermissionSet carries system permissions. The resource slices are retained
+// only for source compatibility with older internal callers; persistence and
+// authorization ignore them. Resource access is derived from ownership.
 type PermissionSet struct {
-	Global     []GlobalPermission
-	Channels   []ResourcePermissions
+	Global []GlobalPermission
+	// Deprecated: resource assignments are not read or written.
+	Channels []ResourcePermissions
+	// Deprecated: resource assignments are not read or written.
 	Categories []ResourcePermissions
-	Wordsites  []ResourcePermissions
+	// Deprecated: resource assignments are not read or written.
+	Wordsites []ResourcePermissions
 }
 
 // PermissionsOf reads one user's assignments.
@@ -34,26 +35,10 @@ type PermissionSet struct {
 // The result is what is stored, not what is effective: a deny stays visible as
 // a deny.
 func (s *Store) PermissionsOf(ctx context.Context, userID int64) (PermissionSet, error) {
-	set := PermissionSet{Global: []GlobalPermission{}, Channels: []ResourcePermissions{},
-		Categories: []ResourcePermissions{}, Wordsites: []ResourcePermissions{}}
+	set := PermissionSet{Global: []GlobalPermission{}}
 	if err := s.readGlobal(ctx, userID, &set); err != nil {
 		return set, err
 	}
-	channels, err := s.resourcePermissions(ctx, "user_channels_permission", "channel_id", userID)
-	if err != nil {
-		return set, err
-	}
-	set.Channels = channels
-	categories, err := s.resourcePermissions(ctx, "user_categories_permission", "category_id", userID)
-	if err != nil {
-		return set, err
-	}
-	set.Categories = categories
-	wordsites, err := s.resourcePermissions(ctx, "user_wordpress_permission", "site_id", userID)
-	if err != nil {
-		return set, err
-	}
-	set.Wordsites = wordsites
 	return set, nil
 }
 
@@ -77,37 +62,6 @@ func (s *Store) readGlobal(ctx context.Context, userID int64, set *PermissionSet
 	return nil
 }
 
-func (s *Store) resourcePermissions(ctx context.Context, table, column string, userID int64) ([]ResourcePermissions, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+column+`, permission, effect FROM `+table+` WHERE user_id = ? ORDER BY `+column,
-		userID)
-	if err != nil {
-		return nil, fmt.Errorf("channelstore: read user permissions: %w", err)
-	}
-	defer rows.Close()
-
-	out := []ResourcePermissions{}
-	for rows.Next() {
-		var (
-			id                 int64
-			permission, effect string
-		)
-		if err := rows.Scan(&id, &permission, &effect); err != nil {
-			return nil, fmt.Errorf("channelstore: read user permissions: %w", err)
-		}
-		if n := len(out); n == 0 || out[n-1].ResourceID != id {
-			out = append(out, ResourcePermissions{ResourceID: id})
-		}
-		last := &out[len(out)-1]
-		last.Permissions = append(last.Permissions,
-			ResourcePermission{Action: Action(permission), Effect: Effect(effect)})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("channelstore: read user permissions: %w", err)
-	}
-	return out, nil
-}
-
 // AuthorizerFor builds the authorization view for one user.
 //
 // Packages that need only "may this user do X" depend on AuthorizerFor; the
@@ -121,22 +75,7 @@ func (s *Store) AuthorizerFor(ctx context.Context, userID int64) (*Authorizer, e
 }
 
 func authorizerOf(userID int64, set PermissionSet) *Authorizer {
-	var grants []Grant
-	for kind, group := range map[ResourceKind][]ResourcePermissions{
-		KindChannel:   set.Channels,
-		KindCategory:  set.Categories,
-		KindWordPress: set.Wordsites,
-	} {
-		for _, rp := range group {
-			for _, p := range rp.Permissions {
-				grants = append(grants, Grant{
-					UserID: userID, Kind: kind, ResourceID: rp.ResourceID,
-					Action: p.Action, Effect: p.Effect,
-				})
-			}
-		}
-	}
-	return NewAuthorizerFor(userID, set.Global, grants)
+	return NewAuthorizerFor(userID, set.Global, nil)
 }
 
 // ReplacePermissions writes a user's full permission set in one transaction.
@@ -163,47 +102,16 @@ func (s *Store) ReplacePermissions(ctx context.Context, userID int64, set Permis
 	if exists == 0 {
 		return ErrUserNotFound
 	}
-	if err := verifyResourceIDs(ctx, tx, set.Channels, "managed_channels", "channel"); err != nil {
-		return err
-	}
-	if err := verifyResourceIDs(ctx, tx, set.Categories, "categories", "category"); err != nil {
-		return err
-	}
-	if err := verifyResourceIDs(ctx, tx, set.Wordsites, "wordpress_sites", "wordpress site"); err != nil {
-		return err
-	}
 
 	now := formatTime(s.now())
-	for _, table := range []string{"user_permissions", "user_channels_permission",
-		"user_categories_permission", "user_wordpress_permission"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id = ?`, userID); err != nil {
-			return fmt.Errorf("channelstore: replace permissions: %w", err)
-		}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_permissions WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("channelstore: replace permissions: %w", err)
 	}
 	for _, p := range set.Global {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO user_permissions (user_id, permission, created_at, updated_at) VALUES (?, ?, ?, ?)`,
 			userID, string(p), now, now); err != nil {
 			return fmt.Errorf("channelstore: replace permissions: %w", err)
-		}
-	}
-	for _, group := range []struct {
-		table, column string
-		set           []ResourcePermissions
-	}{
-		{"user_channels_permission", "channel_id", set.Channels},
-		{"user_categories_permission", "category_id", set.Categories},
-		{"user_wordpress_permission", "site_id", set.Wordsites},
-	} {
-		for _, rp := range group.set {
-			for _, p := range rp.Permissions {
-				if _, err := tx.ExecContext(ctx,
-					`INSERT INTO `+group.table+` (user_id, `+group.column+`, permission, effect, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?)`,
-					userID, rp.ResourceID, string(p.Action), string(p.Effect), now, now); err != nil {
-					return fmt.Errorf("channelstore: replace permissions: %w", err)
-				}
-			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -223,85 +131,6 @@ func validatePermissionSet(set PermissionSet) error {
 			return fmt.Errorf("%w: global permission %q is listed twice", ErrInvalidUser, p)
 		}
 		seenGlobal[p] = true
-	}
-	for _, group := range []struct {
-		name string
-		set  []ResourcePermissions
-	}{
-		{"channel", set.Channels},
-		{"category", set.Categories},
-		{"site", set.Wordsites},
-	} {
-		seenIDs := map[int64]bool{}
-		for _, rp := range group.set {
-			if rp.ResourceID <= 0 {
-				return fmt.Errorf("%w: %s_id must be a positive integer", ErrInvalidUser, group.name)
-			}
-			if seenIDs[rp.ResourceID] {
-				return fmt.Errorf("%w: %s_id %d is listed twice", ErrInvalidUser, group.name, rp.ResourceID)
-			}
-			seenIDs[rp.ResourceID] = true
-			seenActions := map[Action]bool{}
-			for _, p := range rp.Permissions {
-				if !ValidAction(p.Action) {
-					return fmt.Errorf("%w: unknown %s action %q", ErrInvalidUser, group.name, p.Action)
-				}
-				if p.Action == ActionCreate {
-					return fmt.Errorf("%w: creating a %s is a global permission, not a per-%s one",
-						ErrInvalidUser, group.name, group.name)
-				}
-				if !ValidEffect(p.Effect) {
-					return fmt.Errorf("%w: effect for %s %q must be allow or deny",
-						ErrInvalidUser, group.name, p.Action)
-				}
-				if seenActions[p.Action] {
-					return fmt.Errorf("%w: %s %d action %q is listed twice",
-						ErrInvalidUser, group.name, rp.ResourceID, p.Action)
-				}
-				seenActions[p.Action] = true
-			}
-		}
-	}
-	return nil
-}
-
-// verifyResourceIDs rejects an assignment to a resource that is not in table.
-func verifyResourceIDs(ctx context.Context, tx *sql.Tx, set []ResourcePermissions, table, label string) error {
-	if len(set) == 0 {
-		return nil
-	}
-	args := make([]any, 0, len(set))
-	for _, rp := range set {
-		args = append(args, rp.ResourceID)
-	}
-	rows, err := tx.QueryContext(ctx,
-		`SELECT id FROM `+table+` WHERE id IN (`+placeholders(len(set))+`)`, args...)
-	if err != nil {
-		return fmt.Errorf("channelstore: replace permissions: %w", err)
-	}
-	found := map[int64]bool{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return fmt.Errorf("channelstore: replace permissions: %w", err)
-		}
-		found[id] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("channelstore: replace permissions: %w", err)
-	}
-
-	var missing []string
-	for _, rp := range set {
-		if !found[rp.ResourceID] {
-			missing = append(missing, strconv.FormatInt(rp.ResourceID, 10))
-		}
-	}
-	if len(missing) > 0 {
-		sort.Strings(missing)
-		return fmt.Errorf("%w: no %s has id %s", ErrResourceNotFound, label, strings.Join(missing, ", "))
 	}
 	return nil
 }

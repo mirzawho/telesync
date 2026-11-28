@@ -1,6 +1,17 @@
 import * as React from "react"
 
-import { MultiCombobox } from "@workspace/ui/components/combobox"
+import {
+  Combobox,
+  ComboboxChip,
+  ComboboxChips,
+  ComboboxChipsInput,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxValue,
+  useComboboxAnchor,
+} from "@workspace/ui/components/combobox"
 import { cn } from "@workspace/ui/lib/utils"
 
 // MultiPicker is the app's multi-select field: a titled, searchable combobox
@@ -38,24 +49,64 @@ export function MultiPicker<T extends { id: number }>({
   const selected = value
     .map((itemID) => byID.get(itemID))
     .filter((item): item is T => item !== undefined)
+  const anchor = useComboboxAnchor()
+  const inputLabel = title?.trim() || placeholder
+
   return (
     <section
       className={cn("flex flex-col gap-2", className)}
       aria-labelledby={id}
       aria-disabled={disabled || undefined}
     >
-      <h3 id={id} className="text-sm font-medium">
-        {title}
-      </h3>
-      <MultiCombobox
+      {title && (
+        <h3 id={id} className="text-sm font-medium">
+          {title}
+        </h3>
+      )}
+      <Combobox
+        multiple
+        autoHighlight
+        disabled={disabled}
         items={items}
         value={selected}
-        onValueChange={(next) => onValueChange(next.map((item) => item.id))}
-        placeholder={placeholder}
-        emptyText={emptyText}
-        labelOf={labelOf}
-        disabled={disabled}
-      />
+        onValueChange={(next) =>
+          onValueChange((next as T[] | null)?.map((item) => item.id) ?? [])
+        }
+        itemToStringLabel={labelOf}
+        itemToStringValue={labelOf}
+      >
+        <ComboboxChips
+          ref={anchor}
+          className="w-full"
+          data-disabled={disabled ? "" : undefined}
+        >
+          <ComboboxValue>
+            {(values: T[]) => (
+              <React.Fragment>
+                {values.map((item) => (
+                  <ComboboxChip key={labelOf(item)}>
+                    {labelOf(item)}
+                  </ComboboxChip>
+                ))}
+                <ComboboxChipsInput
+                  placeholder={placeholder}
+                  aria-label={inputLabel}
+                />
+              </React.Fragment>
+            )}
+          </ComboboxValue>
+        </ComboboxChips>
+        <ComboboxContent anchor={anchor}>
+          <ComboboxEmpty>{emptyText}</ComboboxEmpty>
+          <ComboboxList>
+            {(item: T) => (
+              <ComboboxItem key={labelOf(item)} value={item}>
+                {labelOf(item)}
+              </ComboboxItem>
+            )}
+          </ComboboxList>
+        </ComboboxContent>
+      </Combobox>
       {description && (
         <p className="text-xs text-muted-foreground">{description}</p>
       )}

@@ -13,7 +13,12 @@ import { useToast } from "@workspace/ui/components/toast"
 
 import { PasswordInput } from "@/components/password-input"
 import { SubmitButton } from "@/components/submit-button"
-import { apiRequest, errorMessage, type ApiError } from "@/lib/api"
+import {
+  apiRequest,
+  errorMessage,
+  isConnectionFailureMessage,
+  type ApiError,
+} from "@/lib/api"
 import { getToken } from "@/lib/session"
 
 // The one response the password route returns, unpacked as the API sends it.
@@ -187,7 +192,7 @@ export function ChangePasswordDialog({
             error={confirmError}
             description="فقط برای بررسی یکسان بودن؛ به سریس فرستاده نمی‌شود."
           />
-          {error && (
+          {error && !isConnectionFailureMessage(error) && (
             <p
               role="alert"
               className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"

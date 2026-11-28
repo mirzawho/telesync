@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 
 import type { User } from "@/lib/types"
 
-import { AdministratorsTable } from "./administrators"
+import { AdministratorsTable, AdministratorsToolbar } from "./administrators"
 
 const user = (id: number, active: boolean): User => ({
   id,
@@ -66,6 +66,7 @@ test("actions column is pinned to the physical left over an opaque background", 
 test("one scroll container, owned by the table", () => {
   assert.equal(html.split("overflow-x-auto").length - 1, 1)
   assert.match(html, /data-slot="table-container"[^>]*overflow-x-auto/)
+  assert.match(html, /data-component="data-table"/)
 })
 
 test("headers, values and ltr usernames render", () => {
@@ -89,4 +90,21 @@ test("headers, values and ltr usernames render", () => {
     assert.ok(html.includes(text), text)
   }
   assert.equal(html.split('dir="ltr"').length - 1, 2)
+})
+
+test("administrator search uses the shared wrapping toolbar and keeps clear as an action", () => {
+  const toolbar = renderToStaticMarkup(
+    <AdministratorsToolbar
+      query="ali"
+      onQueryChange={() => {}}
+      onSearch={(event) => event.preventDefault()}
+      hasQuery
+      onClear={() => {}}
+    />
+  )
+  assert.match(toolbar, /role="search"/)
+  assert.match(toolbar, /data-slot="data-toolbar"/)
+  assert.match(toolbar, /placeholder="جستجوی مدیر…"/)
+  assert.match(toolbar, /data-slot="data-toolbar-actions"/)
+  assert.match(toolbar, /type="button"[^>]*>حذف جستجو/)
 })

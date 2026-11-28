@@ -149,6 +149,33 @@ func TestGetUserReturnsTheProfileAndStoredPermissions(t *testing.T) {
 	}
 }
 
+func TestGetUserOmitsLegacyResourceAssignments(t *testing.T) {
+	env := newAccountEnv(t, registry{"official": readyWorker()})
+	admin := env.account(t, "boss", channelstore.PermissionUsersManage, channelstore.PermissionUsersView)
+	target := env.account(t, "alice", channelstore.PermissionChannelsView, channelstore.PermissionWordPressView)
+
+	resp := env.send(t, admin.token, http.MethodGet,
+		fmt.Sprintf("%s/%d", usersPath, target.user.ID), "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %s", resp.StatusCode, bodyOf(resp))
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(bodyOf(resp)), &body); err != nil {
+		t.Fatal(err)
+	}
+	data := body["data"].(map[string]any)
+	user := data["user"].(map[string]any)
+	permissions := user["permissions"].(map[string]any)
+	if _, ok := permissions["global"]; !ok {
+		t.Fatalf("system-level permissions are missing: %v", permissions)
+	}
+	for _, key := range []string{"channels", "categories", "wordpress"} {
+		if _, ok := permissions[key]; ok {
+			t.Errorf("legacy resource assignment %q returned: %v", key, permissions)
+		}
+	}
+}
+
 func TestAUserMayReadItselfButNotOthersWithoutThePermission(t *testing.T) {
 	env := newAccountEnv(t, registry{"official": readyWorker()})
 	env.session = ""
@@ -352,19 +379,13 @@ func TestDeactivatingAUserIsRefusedWhenItWouldStrandTheDeployment(t *testing.T) 
 	}
 }
 
-func TestPermissionsEndpointReadsAndReplacesTheWholeSet(t *testing.T) {
+func TestPermissionsEndpointEditsOnlySystemPermissionsAndPreservesLegacyRows(t *testing.T) {
 	env := newAccountEnv(t, registry{"official": readyWorker()})
 	admin := env.account(t, "boss", channelstore.PermissionUsersManage)
 	ctx := context.Background()
-	ch := env.channelRow(t, "official", 500)
-	cat, _ := env.store.CreateCategory(ctx, "News", "")
 	target := env.account(t, "alice")
 
-	body := fmt.Sprintf(`{
-		"global_permissions": ["users.view", "channels.view", "channels.create"],
-		"channel_permissions": [{"channel_id": %d, "permissions": {"view": "allow", "update": "allow", "delete": "deny"}}],
-		"category_permissions": [{"category_id": %d, "permissions": {"view": "allow", "update": "deny", "delete": "deny"}}]
-	}`, ch.ID, cat.ID)
+	body := `{"global_permissions":["users.view","channels.view","channels.create"]}`
 	resp := env.send(t, admin.token, http.MethodPut, fmt.Sprintf("%s/%d/permissions", usersPath, target.user.ID), body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d: %s", resp.StatusCode, bodyOf(resp))
@@ -378,16 +399,14 @@ func TestPermissionsEndpointReadsAndReplacesTheWholeSet(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Data.Permissions.Global) != 3 || len(got.Data.Permissions.Channels) != 1 || len(got.Data.Permissions.Categories) != 1 {
+	if len(got.Data.Permissions.Global) != 3 || len(got.Data.Permissions.Channels) != 0 || len(got.Data.Permissions.Categories) != 0 {
 		t.Fatalf("permissions = %+v (raw %s)", got.Data.Permissions, raw)
 	}
-	if got.Data.Permissions.Channels[0].Delete != "deny" {
-		t.Fatalf("channel delete = %q", got.Data.Permissions.Channels[0].Delete)
+	if strings.Contains(raw, `"channels"`) || strings.Contains(raw, `"categories"`) || strings.Contains(raw, `"wordpress"`) {
+		t.Fatalf("response contains legacy resource grants: %s", raw)
 	}
 
-	// A second PUT omitting a channel removes that assignment: no stale rows.
-	replaced := fmt.Sprintf(`{"global_permissions":[],"channel_permissions":[],"category_permissions":[{"category_id":%d,"permissions":{"view":"allow"}}]}`, cat.ID)
-	resp = env.send(t, admin.token, http.MethodPut, fmt.Sprintf("%s/%d/permissions", usersPath, target.user.ID), replaced)
+	resp = env.send(t, admin.token, http.MethodPut, fmt.Sprintf("%s/%d/permissions", usersPath, target.user.ID), `{"global_permissions":[]}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("replace = %d", resp.StatusCode)
 	}
@@ -395,17 +414,8 @@ func TestPermissionsEndpointReadsAndReplacesTheWholeSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(set.Global) != 0 || len(set.Channels) != 0 || len(set.Categories) != 1 {
+	if len(set.Global) != 0 || len(set.Channels) != 0 || len(set.Categories) != 0 || len(set.Wordsites) != 0 {
 		t.Fatalf("set = %+v", set)
-	}
-	// Exactly one row for the target: the replaced set left none behind (the
-	// stored set above already proves it; this pins the row count itself).
-	again, err := env.store.PermissionsOf(ctx, target.user.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(again.Categories) != 1 || len(again.Categories[0].Permissions) != 1 {
-		t.Fatalf("stored set = %+v", again)
 	}
 
 	// Reading it back gives the same set.
@@ -501,6 +511,41 @@ func TestAManagePermissionRequiresItsViewPermission(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestManageAllCategoriesPermissionRequiresCategoryView(t *testing.T) {
+	env := newAccountEnv(t, registry{"official": readyWorker()})
+	admin := env.account(t, "category-supervisor", channelstore.PermissionUsersManage, channelstore.PermissionUsersView)
+	target := env.account(t, "category-manager")
+	path := fmt.Sprintf("%s/%d/permissions", usersPath, target.user.ID)
+
+	resp := env.send(t, admin.token, http.MethodPut, path,
+		`{"global_permissions":["categories.manage_all"]}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("manage-all without view = %d, want 400: %s", resp.StatusCode, bodyOf(resp))
+	}
+	if !strings.Contains(bodyOf(resp), "categories.view") {
+		t.Fatalf("missing category view dependency in response: %s", bodyOf(resp))
+	}
+
+	resp = env.send(t, admin.token, http.MethodPut, path,
+		`{"global_permissions":["categories.view","categories.manage_all"]}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("view plus manage-all = %d, want 200: %s", resp.StatusCode, bodyOf(resp))
+	}
+	stored, err := env.store.PermissionsOf(t.Context(), target.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manageAll := false
+	for _, permission := range stored.Global {
+		if permission == channelstore.GlobalPermission("categories.manage_all") {
+			manageAll = true
+		}
+	}
+	if !manageAll {
+		t.Fatalf("stored globals = %v, want categories.manage_all", stored.Global)
 	}
 }
 

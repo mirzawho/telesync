@@ -193,6 +193,15 @@ func (s *Service) resolvePublishDestination(ctx context.Context, a Actor, key, a
 	// being able to post to it, and a client-supplied boolean is worth nothing.
 	channel, err := worker.Channel(ctx, rpc.ChannelRef{ChannelID: destID})
 	if err != nil {
+		if errors.Is(err, rpc.ErrNeedsAuth) {
+			return nil, &Error{http.StatusConflict, rpc.CodeNeedsAuth,
+				"The Telegram account requires authorization before it can publish."}
+		}
+		if errors.Is(err, rpc.ErrNotConnected) || errors.Is(err, rpc.ErrUnavailable) ||
+			errors.Is(err, rpc.ErrTimeout) {
+			return nil, &Error{http.StatusServiceUnavailable, CodeWorkerUnavail,
+				"The Telegram connection is not ready to publish."}
+		}
 		return nil, &Error{http.StatusNotFound, CodePublishDestMissing,
 			"The destination channel is not available to this connection."}
 	}
@@ -216,7 +225,7 @@ func (s *Service) credentialFor(ctx context.Context, a Actor, siteID int64) (cha
 		return channelstore.WordPressSite{}, "", &Error{http.StatusForbidden, CodePublishDestDenied,
 			"The WordPress site may not be used by this account."}
 	}
-	return s.siteCredential(ctx, siteID)
+	return s.siteCredentialForOwner(ctx, siteID, a.Auth.UserID())
 }
 
 // siteCredential resolves one registered site and its decrypted password
@@ -226,6 +235,10 @@ func (s *Service) credentialFor(ctx context.Context, a Actor, siteID int64) (cha
 // configured term id still belongs to a site — where the caller's right to name
 // the site has already been decided. Every publish goes through credentialFor.
 func (s *Service) siteCredential(ctx context.Context, siteID int64) (channelstore.WordPressSite, string, error) {
+	return s.siteCredentialForOwner(ctx, siteID, 0)
+}
+
+func (s *Service) siteCredentialForOwner(ctx context.Context, siteID, ownerUserID int64) (channelstore.WordPressSite, string, error) {
 	if s.Sites == nil || s.Secrets == nil {
 		return channelstore.WordPressSite{}, "", &Error{http.StatusServiceUnavailable, CodePublishDestMissing,
 			"WordPress site storage is not configured."}
@@ -235,6 +248,10 @@ func (s *Service) siteCredential(ctx context.Context, siteID int64) (channelstor
 		return channelstore.WordPressSite{}, "", &Error{http.StatusInternalServerError, CodeStoreError, err.Error()}
 	}
 	if !ok {
+		return channelstore.WordPressSite{}, "", &Error{http.StatusNotFound, CodePublishDestMissing,
+			"No registered WordPress site has that id."}
+	}
+	if ownerUserID > 0 && site.OwnerUserID != ownerUserID {
 		return channelstore.WordPressSite{}, "", &Error{http.StatusNotFound, CodePublishDestMissing,
 			"No registered WordPress site has that id."}
 	}

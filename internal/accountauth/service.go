@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/mirza/telesync/internal/phone"
 )
 
 // idPrefix marks a login attempt id. The suffix is 26 base32 characters drawn
@@ -33,6 +35,7 @@ func newAttemptID() (string, error) {
 // The attempt is persisted before anything is sent, so a crash mid-login leaves
 // a record to expire rather than an orphaned session.
 func (s *Service) Start(ctx context.Context, owner int64, req StartRequest) (LoginAttempt, error) {
+	req.Phone = phone.ASCIIDigits(req.Phone)
 	if owner <= 0 {
 		return LoginAttempt{}, ErrNotAuthorized
 	}

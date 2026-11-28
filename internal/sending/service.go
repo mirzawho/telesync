@@ -113,7 +113,7 @@ type Service struct {
 	// HistoryRetention is how long a finished operation is kept. Zero keeps
 	// them until the next sweep says otherwise.
 	HistoryRetention time.Duration
-	// Logf receives one line per failure worth recording. Nil discards.
+	// Logf receives safe execution correlation events. Nil discards them.
 	Logf func(format string, args ...any)
 }
 
@@ -380,7 +380,7 @@ func (s *Service) Execute(ctx context.Context, job automation.Job) error {
 		return nil
 	}
 	if !job.Owner.Bound() || job.Owner.OwnerUserID != op.UserID || job.Owner.AccountID != op.AccountID {
-		return s.failPermanently(ctx, op, StageSendingMessage,
+		return s.failPermanently(ctx, op, job.Attempt, StageSendingMessage,
 			&publishing.Error{Status: 409, Code: publishing.CodeInvalidInput,
 				Message: "The queued send does not match its recorded owner."})
 	}
@@ -399,18 +399,24 @@ func (s *Service) Execute(ctx context.Context, job automation.Job) error {
 		}
 		return &automation.JobError{Code: publishing.CodeStoreError, Message: err.Error(), Retryable: true}
 	}
+	s.logf("sending: operation=%s account=%s attempt=%d outcome=started",
+		op.PublicID, op.AccountID, job.Attempt)
 
 	// A send runs under an account, and the account's permissions are read
 	// again now rather than believed from when the request arrived. A grant that
 	// has been withdrawn stops this send; so does an account that is gone.
 	actor, err := s.Sender.ActorFor(ctx, op.UserID)
 	if err != nil {
-		return s.failPermanently(ctx, op, stage, err)
+		return s.failPermanently(ctx, op, job.Attempt, stage, err)
 	}
+	// ActorFor resolves the user's current permissions; the durable operation
+	// is the source of truth for which of that user's accounts this job runs on.
+	// SendDirect's resolver also verifies the account belongs to this actor.
+	actor.AccountID = op.AccountID
 
 	send, err := s.prepare(ctx, op)
 	if err != nil {
-		return s.failPermanently(ctx, op, stage, err)
+		return s.failPermanently(ctx, op, job.Attempt, stage, err)
 	}
 
 	result, sendErr := s.Sender.SendDirect(ctx, actor, op.ClientKey, channelIDOf(op.DestinationChannelID), send)
@@ -425,6 +431,8 @@ func (s *Service) Execute(ctx context.Context, job automation.Job) error {
 	if err := s.Operations.FinishSendOperation(ctx, op.ID, channelstore.SendSent, messageID, StageSendingMessage, "", ""); err != nil {
 		return &automation.JobError{Code: publishing.CodeStoreError, Message: err.Error(), Retryable: true}
 	}
+	s.logf("sending: operation=%s account=%s attempt=%d outcome=sent",
+		op.PublicID, op.AccountID, job.Attempt)
 	s.discard(op.MediaStagingName)
 	if result.UnsendableEntities > 0 {
 		s.logf("sending: %s sent with %d formatting span(s) the destination could not take",
@@ -504,6 +512,8 @@ func (s *Service) recordFailure(ctx context.Context, op channelstore.SendOperati
 	if result.Outcome == channelstore.PublishUnknown {
 		_ = s.Operations.FinishSendOperation(ctx, op.ID, channelstore.SendUnknown, 0, stage,
 			publishing.CodePublishUnknown, "The destination never confirmed whether the message was posted.")
+		s.logf("sending: operation=%s account=%s attempt=%d outcome=unknown code=%s",
+			op.PublicID, op.AccountID, job.Attempt, publishing.CodePublishUnknown)
 		// Not retryable, and deliberately not a success either: the queue
 		// records the job as finished with this reason, and nobody runs it again.
 		return &automation.JobError{Code: publishing.CodePublishUnknown,
@@ -511,7 +521,10 @@ func (s *Service) recordFailure(ctx context.Context, op channelstore.SendOperati
 	}
 
 	if permanentSend(code) {
-		return s.failPermanently(ctx, op, stage, sendErr)
+		return s.failPermanently(ctx, op, job.Attempt, stage, sendErr)
+	}
+	if job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts {
+		return s.failPermanently(ctx, op, job.Attempt, stage, sendErr)
 	}
 
 	// Only a delay the destination itself named is written down here. Any other
@@ -520,18 +533,23 @@ func (s *Service) recordFailure(ctx context.Context, op channelstore.SendOperati
 	if err := s.Operations.RetrySendOperation(ctx, op.ID, job.Attempt, retryTimeOf(result.RetryAfter), stage, code, message); err != nil {
 		s.logf("sending: record retry for %s: %v", op.PublicID, err)
 	}
+	s.logf("sending: operation=%s account=%s attempt=%d outcome=retrying code=%s",
+		op.PublicID, op.AccountID, job.Attempt, code)
 	return &automation.JobError{Code: code, Message: message, Retryable: true, RetryAfter: result.RetryAfter}
 }
 
 // failPermanently records a send that will not be attempted again.
 func (s *Service) failPermanently(ctx context.Context, op channelstore.SendOperation,
-	stage string, sendErr error) error {
+	attempt int, stage string, sendErr error) error {
 
 	code := publishing.CodeOf(sendErr)
 	message := messageOf(sendErr)
 	if err := s.Operations.FinishSendOperation(ctx, op.ID, channelstore.SendFailed, 0, stage, code, message); err != nil {
-		s.logf("sending: record failure for %s: %v", op.PublicID, err)
+		s.logf("sending: operation=%s account=%s attempt=%d outcome=record_failed code=%s error=%v",
+			op.PublicID, op.AccountID, attempt, code, err)
 	}
+	s.logf("sending: operation=%s account=%s attempt=%d outcome=failed code=%s",
+		op.PublicID, op.AccountID, attempt, code)
 	// The attachment is kept: an operator looking at a failure should still be
 	// able to see what was sent, and the retention sweep removes it later.
 	return &automation.JobError{Code: code, Message: message, Retryable: false}
@@ -554,6 +572,7 @@ func permanentSend(code string) bool {
 		publishing.CodeInvalidInput,
 		publishing.CodePublishConflict,
 		CodeSendAttachmentMissing,
+		rpc.CodeNeedsAuth,
 		rpc.CodeMessageTooLong,
 		rpc.CodeSendUnsupported:
 		return true

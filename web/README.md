@@ -2,8 +2,8 @@
 
 A React Router single-page app served by the telesync binary at `/admin`. The
 Go gateway serves its page and assets from the tree embedded in the binary
-(`internal/panel/files`) and answers its API under the same mount
-(`/admin/api/v1/...`), so the panel needs no server of its own.
+(`internal/panel/files`); its JSON API is independently mounted at
+`/api/v1/...`.
 
 ## Building
 
@@ -22,10 +22,9 @@ cd web/apps/web && npm run dev
 ```
 
 The dev server serves the panel at the same path the binary does,
-http://localhost:5173/admin. It calls the API from the browser, which then
-calls the daemon's own origin — so either run the daemon behind the same
-origin, or set `TELESYNC_DEV_API` to an API root on another port (for example
-`http://127.0.0.1:8080/admin`) and vite proxies `/admin/api` there.
+http://localhost:5173/admin. It calls the origin-root API at `/api/v1`; set
+`TELESYNC_DEV_API` to an API origin on another port (for example
+`http://127.0.0.1:8080`) and Vite proxies `/api/v1` there.
 
 ## Adding components
 

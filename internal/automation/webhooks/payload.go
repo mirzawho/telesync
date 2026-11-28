@@ -54,6 +54,7 @@ type Data struct {
 // what a receiver must match on, because a title can be renamed and a username
 // can be taken away.
 type Source struct {
+	AccountID         string `json:"account_id"`
 	ManagedChannelID  int64  `json:"managed_channel_id"`
 	ClientKey         string `json:"client_key"`
 	TelegramChannelID int64  `json:"telegram_channel_id"`
@@ -90,7 +91,7 @@ type Media struct {
 	Size     int64  `json:"size,omitempty"`
 	URL      string `json:"url,omitempty"`
 	// Path is where the media endpoint lives on this installation, from its
-	// root: "/admin/api/v1/telegram/…/media". It is always present whenever the
+	// root: "/api/v1/telegram/…/media". It is always present whenever the
 	// bytes are fetchable at all, so a receiver can build its own address by
 	// prefixing the origin it already knows. URL is only present when the
 	// deployment named one in api.public_base_url — an address is never
@@ -100,23 +101,19 @@ type Media struct {
 
 // Builder turns one stored message event into the envelope a webhook receives.
 //
-// It holds the deployment's own public address and mount, so a media URL is
-// built from configuration this installation actually serves. When no public
+// It holds the deployment's own public address, so a media URL is built from
+// configuration this installation actually serves. When no public
 // address is configured the builder refuses to build one rather than inventing
 // an address a receiver would then fail to open.
 type Builder struct {
 	publicBaseURL string
-	basePath      string
 }
 
 // NewBuilder prepares a payload builder. It does not check the public base URL:
 // a deployment may run webhooks that are still disabled and only learn the
 // setting later. Build is what refuses.
-func NewBuilder(publicBaseURL, basePath string) *Builder {
-	return &Builder{
-		publicBaseURL: strings.TrimSpace(publicBaseURL),
-		basePath:      strings.TrimSpace(basePath),
-	}
+func NewBuilder(publicBaseURL string) *Builder {
+	return &Builder{publicBaseURL: strings.TrimSpace(publicBaseURL)}
 }
 
 // Build renders one message event as a delivery envelope.
@@ -134,6 +131,7 @@ func (b *Builder) Build(event automation.MessageEvent, channel Channel) (Envelop
 		DataContentType: "application/json",
 		Data: Data{
 			Source: Source{
+				AccountID:         event.AccountID,
 				ManagedChannelID:  event.ManagedChannelID,
 				ClientKey:         event.SourceClientKey,
 				TelegramChannelID: event.TelegramChannelID,
@@ -186,7 +184,7 @@ func (b *Builder) mediaOf(event automation.MessageEvent) (*Media, error) {
 	if !mediaHasBytes(src.Type) || strings.TrimSpace(event.Payload.MediaURLPath) == "" {
 		return out, nil
 	}
-	out.Path = automation.APIMount(b.basePath) + event.Payload.MediaURLPath
+	out.Path = "/api/v1" + event.Payload.MediaURLPath
 
 	// With no origin named there is no honest absolute address to send, so none
 	// is invented: the receiver gets the path and prefixes whatever origin it
@@ -195,7 +193,7 @@ func (b *Builder) mediaOf(event automation.MessageEvent) (*Media, error) {
 	if strings.TrimSpace(b.publicBaseURL) == "" {
 		return out, nil
 	}
-	absolute, err := MediaURL(b.publicBaseURL, b.basePath, event.Payload.MediaURLPath)
+	absolute, err := MediaURL(b.publicBaseURL, event.Payload.MediaURLPath)
 	if err != nil {
 		return nil, err
 	}
@@ -206,21 +204,17 @@ func (b *Builder) mediaOf(event automation.MessageEvent) (*Media, error) {
 // MediaURL builds the absolute address a receiver fetches a message's media
 // from.
 //
-// publicBaseURL is api.public_base_url, basePath is the gateway's mount
-// (gateway.Config.BasePath, for example "/admin") and mediaURLPath is the
-// relative path the channel messages API emits, which automation.MediaURLPath
-// states once for both of them.
+// publicBaseURL is api.public_base_url and mediaURLPath is the relative path
+// the channel messages API emits, which automation.MediaURLPath states once for
+// both of them. The API is mounted at the application origin's root.
 //
-// There is one join in this codebase and it is automation.AbsoluteMediaURL over
-// automation.APIMount: the media path lives in the /api/v1 namespace, so it must
-// be resolved against the mount with that namespace and not the bare BasePath.
-// Nothing here re-implements that, so a payload URL cannot drift from the one
-// the channel messages API serves.
+// There is one join in this codebase, automation.AbsoluteMediaURL, so a payload
+// URL cannot drift from the one the channel messages API serves.
 //
 // Without a public origin there is nothing to join: the error names
 // api.public_base_url rather than inventing an address a receiver would fail to
 // open.
-func MediaURL(publicBaseURL, basePath, mediaURLPath string) (string, error) {
+func MediaURL(publicBaseURL, mediaURLPath string) (string, error) {
 	origin := strings.TrimSpace(publicBaseURL)
 	if origin == "" {
 		return "", fmt.Errorf("%w: set api.public_base_url so receivers can open the media links this payload carries",
@@ -248,7 +242,7 @@ func MediaURL(publicBaseURL, basePath, mediaURLPath string) (string, error) {
 		return "", fmt.Errorf("%w: the media path %q must be rooted at the API", automation.ErrInvalid, mediaURLPath)
 	}
 
-	absolute, ok := automation.AbsoluteMediaURL(origin, automation.APIMount(basePath), rel)
+	absolute, ok := automation.AbsoluteMediaURL(origin, rel)
 	if !ok {
 		return "", fmt.Errorf("%w: there is no address to name", automation.ErrBaseURL)
 	}

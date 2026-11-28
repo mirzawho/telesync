@@ -50,10 +50,11 @@ import {
 } from "@/lib/automation"
 import { isAuthLost, isForbidden, loginRedirect } from "@/lib/automation-access"
 import { apiRequest, errorMessage } from "@/lib/api"
+import { ensureAppResource, invalidateAppResource } from "@/lib/app-resources"
 import { PageError, pageMeta, section } from "@/lib/page"
 import { PageHeader } from "@/components/page-header"
 import { getToken, requireSession } from "@/lib/session"
-import type { TelegramAccount, TelegramServer, WordPressSite } from "@/lib/types"
+import type { TelegramAccount, WordPressSite } from "@/lib/types"
 
 import type { Route } from "./+types/automation-workflow-form"
 
@@ -84,7 +85,6 @@ type LoaderData =
       // the source list above is scoped to exactly this set.
       accounts: TelegramAccount[]
       taken: Record<number, TakenWorkflow>
-      servers: TelegramServer[]
       sites: NamedOption[]
       canManage: boolean
     }
@@ -134,16 +134,13 @@ export async function clientLoader({
     // not a page failure: the form still opens and the account field says the
     // listing is unavailable rather than pretending there are none.
     const { accounts } = await listMyAccounts(token)
-    const [channels, workflows, servers, sites] = await Promise.all([
+    const [channels, workflows, sites] = await Promise.all([
       listOwnedSourceChannels(token, accounts),
-      apiRequest<unknown>("GET", automationApi.workflows, {
-        token,
-        query: { page: 1, per_page: 100 },
+      ensureAppResource<unknown>(token, automationApi.workflows, {
+        page: 1,
+        per_page: 100,
       }),
-      apiRequest<{ servers?: TelegramServer[] }>("GET", "/telegram", { token }),
-      apiRequest<{ sites?: WordPressSite[] }>("GET", "/local/wordpress", {
-        token,
-      }),
+      ensureAppResource<{ sites?: WordPressSite[] }>(token, "/local/wordpress"),
     ])
 
     const rows = workflowRows(workflows.data)
@@ -190,7 +187,6 @@ export async function clientLoader({
       sourceChannels: channels,
       accounts,
       taken,
-      servers: servers.data?.servers ?? [],
       sites: (sites.data?.sites ?? []).map((site) => ({
         id: site.id,
         label: site.title,
@@ -224,7 +220,7 @@ interface ActionData {
   // A refusal that names one part of the configuration is shown beside it as
   // well as in the page's error slot.
   fieldErrors?: Partial<
-    Record<"source" | "destinations" | "ai" | "status", string>
+    Record<"name" | "source" | "destinations" | "ai" | "status", string>
   >
   values?: { managed_channel_id?: string }
   // The workflow that already holds this channel, when a write was refused as a
@@ -243,6 +239,7 @@ function fieldErrorsOf(error: unknown): ActionData["fieldErrors"] {
   const message = explainAutomationError(error)
   const code = errorCodeOf(error)
   if (code === "automation_source_forbidden") return { source: message }
+  if (/name is required/i.test(message)) return { name: message }
   if (code === "automation_destination_forbidden")
     return { destinations: message }
   if (isEnableRefusal(error)) return { status: message }
@@ -273,6 +270,8 @@ export async function clientAction({
       Number.isInteger(managedChannelID) && managedChannelID > 0
         ? managedChannelID
         : null,
+    name: String(form.get("name") ?? ""),
+    description: String(form.get("description") ?? ""),
     // The account the workflow runs as. It is chosen explicitly and is never
     // inferred from a destination or from a server filter.
     accountID: String(form.get("account_id") ?? "").trim() || null,
@@ -289,6 +288,14 @@ export async function clientAction({
       error: "کانال مبدأ را انتخاب کنید.",
       intent,
       fieldErrors: { source: "کانال مبدأ را انتخاب کنید." },
+      values: { managed_channel_id: rawChannel },
+    }
+  }
+  if (draft.name.trim() === "") {
+    return {
+      error: "نام ورک‌فلو الزامی است.",
+      intent,
+      fieldErrors: { name: "نام ورک‌فلو الزامی است." },
       values: { managed_channel_id: rawChannel },
     }
   }
@@ -322,6 +329,7 @@ export async function clientAction({
         body,
       })
     }
+    invalidateAppResource(token, automationApi.workflows)
     // Nothing here claims a result for a write that did not happen: the caller
     // only leaves the page when this comes back without an error.
     return { intent, saved: true }
@@ -425,18 +433,37 @@ export async function eligibleChannels(
   accountID: string,
   signal?: AbortSignal
 ): Promise<NamedOption[]> {
-  const res = await apiRequest<{
-    channels?: {
-      id: number | string
-      title: string
-      username?: string
-      permissions?: { new?: boolean }
-    }[]
-  }>("GET", `/telegram/accounts/${encodeURIComponent(accountID)}/channels`, {
-    token,
-    query: { page: 1, per_page: 100, capability: "send" },
-    signal,
-  })
+  const query = { page: 1, per_page: 100, capability: "send" }
+  const res =
+    token && !signal
+      ? await ensureAppResource<{
+          channels?: {
+            id: number | string
+            title: string
+            username?: string
+            permissions?: { new?: boolean }
+          }[]
+        }>(
+          token,
+          `/telegram/accounts/${encodeURIComponent(accountID)}/channels`,
+          query
+        )
+      : await apiRequest<{
+          channels?: {
+            id: number | string
+            title: string
+            username?: string
+            permissions?: { new?: boolean }
+          }[]
+        }>(
+          "GET",
+          `/telegram/accounts/${encodeURIComponent(accountID)}/channels`,
+          {
+            token,
+            query,
+            signal,
+          }
+        )
   return (res.data?.channels ?? []).flatMap((channel) => {
     // The channel object's `id` is Telegram's own channel id, answered as a
     // decimal string so no client truncates it. This area stores it as the
@@ -502,7 +529,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   return (
     <>
       <PageHeader title="ورک‌فلو" />
-      <PageError error={error} />
+      <PageError error={error} title="ورک‌فلو" />
     </>
   )
 }
@@ -835,9 +862,8 @@ export default function AutomationWorkflowForm({
           accounts={loaderData.accounts}
           taken={taken}
           conflict={conflict}
-          servers={loaderData.servers}
           sites={loaderData.sites}
-      channelsByAccount={channelsByAccount}
+          channelsByAccount={channelsByAccount}
           siteTerms={siteTerms}
           error={actionData?.error}
           fieldErrors={actionData?.fieldErrors}
@@ -857,6 +883,8 @@ export default function AutomationWorkflowForm({
               {
                 intent: creating ? "create" : "update",
                 managed_channel_id: String(next.managedChannelID),
+                name: next.name,
+                description: next.description,
                 // The account the workflow runs as, written with every save so
                 // a workflow is never left bound to an identity nobody chose.
                 account_id: next.accountID ?? "",

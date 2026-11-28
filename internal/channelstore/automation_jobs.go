@@ -162,7 +162,8 @@ type EnqueueJobRequest struct {
 // door rather than becoming permanent background noise.
 func knownJobKind(kind automation.JobKind) bool {
 	switch kind {
-	case automation.JobWebhookDelivery, automation.JobWorkflowRun, automation.JobTelegramMessageSend, automation.JobTelegramMessageEdit:
+	case automation.JobWebhookDelivery, automation.JobWorkflowRun, automation.JobTelegramMessageSend,
+		automation.JobTelegramMessageEdit, automation.JobTelegramChannelCopy:
 		return true
 	}
 	return false

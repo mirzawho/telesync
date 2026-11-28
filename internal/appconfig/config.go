@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mirza/telesync/internal/phone"
 	"github.com/mirza/telesync/internal/secrets"
 )
 
@@ -31,15 +32,21 @@ const (
 
 // Defaults for optional settings.
 const (
-	DefaultListenAddr      = "127.0.0.1:8080"
-	DefaultRequestTimeout  = 30 * time.Second
-	DefaultRestartInitial  = time.Second
-	DefaultRestartMax      = 30 * time.Second
-	DefaultStartupTimeout  = 60 * time.Second
-	DefaultShutdownTimeout = 15 * time.Second
-	DefaultMaxRestarts     = 10
-	DefaultCustomPort      = 443
-	DefaultCustomDC        = 2
+	DefaultListenAddr              = "127.0.0.1:8080"
+	DefaultRequestTimeout          = 30 * time.Second
+	DefaultRestartInitial          = time.Second
+	DefaultRestartMax              = 30 * time.Second
+	DefaultStartupTimeout          = 60 * time.Second
+	DefaultShutdownTimeout         = 15 * time.Second
+	DefaultMaxRestarts             = 10
+	DefaultHardwareSampleInterval  = 60 * time.Second
+	DefaultHardwareRetention       = 30 * 24 * time.Hour
+	DefaultWordPressSampleInterval = time.Minute
+	DefaultWordPressAuthInterval   = 5 * time.Minute
+	DefaultWordPressRetention      = 30 * 24 * time.Hour
+	DefaultWordPressConcurrency    = 4
+	DefaultCustomPort              = 443
+	DefaultCustomDC                = 2
 	// DefaultReconnectSeconds is the retry interval when the configuration does
 	// not set runtime.reconnect.
 	DefaultReconnectSeconds = 10
@@ -80,15 +87,13 @@ type JWTConfig struct {
 	TTL time.Duration
 }
 
-// EmbeddedDocs is the DocsDir that means "the documentation built into the
-// binary": the copy of docs/api the generator embedded. It is never a path,
-// so no file can be named this.
-const EmbeddedDocs = "(embedded)"
-
 // APIConfig is the public HTTP gateway configuration.
 type APIConfig struct {
 	ListenAddr     string
 	RequestTimeout time.Duration
+	// AllowLocalhostPort permits an unauthenticated, non-loopback listener only
+	// for an empty-client bootstrap whose Compose port is bound to host loopback.
+	AllowLocalhostPort bool
 	// AuthTokenEnv and AuthToken are the optional fixed operator token. It is
 	// accepted only on a loopback listener.
 	AuthTokenEnv string
@@ -104,10 +109,6 @@ type APIConfig struct {
 	JWT JWTConfig
 	// WordPress is the WordPress site management configuration.
 	WordPress WordPressConfig
-	// DocsDir is the directory GET /docs renders. It is EmbeddedDocs unless
-	// the configuration names another tree or one sits in the directory or a
-	// parent (findDocsUpwards). A named directory must exist.
-	DocsDir string
 }
 
 // WordPressConfig is how registered WordPress sites keep their credentials.
@@ -227,7 +228,13 @@ type RuntimeConfig struct {
 	// Reconnect is how many seconds a client waits before retrying a connection
 	// that is down. It is a plain number in the file, because that is what the
 	// operator thinks in ("1" = every second).
-	Reconnect time.Duration
+	Reconnect               time.Duration
+	HardwareSampleInterval  time.Duration
+	HardwareRetention       time.Duration
+	WordPressSampleInterval time.Duration
+	WordPressAuthInterval   time.Duration
+	WordPressRetention      time.Duration
+	WordPressConcurrency    int
 }
 
 // Server is the custom backend's connection configuration.
@@ -247,6 +254,7 @@ func (s Server) Endpoint() string { return net.JoinHostPort(s.Host, strconv.Itoa
 // Client is one configured Telegram instance.
 type Client struct {
 	Key           string
+	Name          string
 	Type          Type
 	Enabled       bool
 	AppID         int
@@ -316,11 +324,6 @@ func (c Config) Describe() []string {
 	out := []string{
 		fmt.Sprintf("api.listen_addr=%s", c.API.ListenAddr),
 		fmt.Sprintf("api.request_timeout=%s", c.API.RequestTimeout),
-	}
-	if c.API.DocsDir == EmbeddedDocs {
-		out = append(out, "api.docs_dir=(embedded)")
-	} else {
-		out = append(out, fmt.Sprintf("api.docs_dir=%s", c.API.DocsDir))
 	}
 	if c.API.JWT.SecretInFile {
 		out = append(out, fmt.Sprintf("api.jwt=%s from api.jwt.secret in the configuration file ttl=%s",
@@ -402,13 +405,13 @@ type rawAccounts struct {
 }
 
 type rawAPI struct {
-	ListenAddr     string          `json:"listen_addr"`
-	RequestTimeout string          `json:"request_timeout"`
-	AuthTokenEnv   string          `json:"auth_token_env"`
-	PublicBaseURL  string          `json:"public_base_url"`
-	JWT            rawJWTAPI       `json:"jwt"`
-	WordPress      rawWordPressAPI `json:"wordpress"`
-	DocsDir        string          `json:"docs_dir"`
+	ListenAddr         string          `json:"listen_addr"`
+	RequestTimeout     string          `json:"request_timeout"`
+	AllowLocalhostPort bool            `json:"allow_localhost_port"`
+	AuthTokenEnv       string          `json:"auth_token_env"`
+	PublicBaseURL      string          `json:"public_base_url"`
+	JWT                rawJWTAPI       `json:"jwt"`
+	WordPress          rawWordPressAPI `json:"wordpress"`
 }
 
 type rawWordPressAPI struct {
@@ -427,22 +430,29 @@ type rawJWTAPI struct {
 }
 
 type rawRuntime struct {
-	RunDir              string `json:"run_dir"`
-	SessionDir          string `json:"session_dir"`
-	DataDir             string `json:"data_dir"`
-	CacheDir            string `json:"cache_dir"`
-	AvatarTTL           string `json:"avatar_ttl"`
-	PeerDir             string `json:"peer_dir"`
-	Reconnect           *int   `json:"reconnect"`
-	RestartInitialDelay string `json:"restart_initial_delay"`
-	RestartMaxDelay     string `json:"restart_max_delay"`
-	StartupTimeout      string `json:"startup_timeout"`
-	ShutdownTimeout     string `json:"shutdown_timeout"`
-	MaxRestartAttempts  *int   `json:"max_restart_attempts"`
+	RunDir                  string `json:"run_dir"`
+	SessionDir              string `json:"session_dir"`
+	DataDir                 string `json:"data_dir"`
+	CacheDir                string `json:"cache_dir"`
+	AvatarTTL               string `json:"avatar_ttl"`
+	PeerDir                 string `json:"peer_dir"`
+	Reconnect               *int   `json:"reconnect"`
+	RestartInitialDelay     string `json:"restart_initial_delay"`
+	RestartMaxDelay         string `json:"restart_max_delay"`
+	StartupTimeout          string `json:"startup_timeout"`
+	ShutdownTimeout         string `json:"shutdown_timeout"`
+	MaxRestartAttempts      *int   `json:"max_restart_attempts"`
+	HardwareSampleInterval  string `json:"hardware_sample_interval"`
+	HardwareRetention       string `json:"hardware_retention"`
+	WordPressSampleInterval string `json:"wordpress_sample_interval"`
+	WordPressAuthInterval   string `json:"wordpress_auth_interval"`
+	WordPressRetention      string `json:"wordpress_retention"`
+	WordPressConcurrency    *int   `json:"wordpress_concurrency"`
 }
 
 type rawClient struct {
 	Key           string     `json:"key"`
+	Name          string     `json:"name"`
 	Type          string     `json:"type"`
 	Enabled       *bool      `json:"enabled"`
 	AppID         int        `json:"app_id"`
@@ -506,6 +516,10 @@ func build(raw rawConfig, baseDir string, lookup func(string) string) (Config, e
 
 	// --- API ---
 	cfg.API.ListenAddr = strings.TrimSpace(raw.API.ListenAddr)
+	cfg.API.AllowLocalhostPort = raw.API.AllowLocalhostPort
+	if override := strings.TrimSpace(lookup("TELESYNC_API_LISTEN_ADDR")); override != "" {
+		cfg.API.ListenAddr = override
+	}
 	if cfg.API.ListenAddr == "" {
 		cfg.API.ListenAddr = DefaultListenAddr
 	}
@@ -535,21 +549,6 @@ func build(raw rawConfig, baseDir string, lookup func(string) string) (Config, e
 			fail("api.auth_token_env names %s, which is not set", cfg.API.AuthTokenEnv)
 		}
 		cfg.API.AuthToken = token
-	}
-
-	// The rendered documentation is built in: GET /docs serves the copy of
-	// docs/api the generator embedded (internal/docsite), so nothing has to be
-	// configured or found on disk. A directory is named only to override it,
-	// and then it must exist, so a typo is reported here rather than as an
-	// empty site at runtime.
-	cfg.API.DocsDir = EmbeddedDocs
-	if v := strings.TrimSpace(raw.API.DocsDir); v != "" {
-		cfg.API.DocsDir = resolvePath(baseDir, v, v)
-		if _, err := os.Stat(cfg.API.DocsDir); err != nil {
-			fail("api.docs_dir %q does not exist; point it at a documentation tree, for example docs/api in the repository: %v", cfg.API.DocsDir, err)
-		}
-	} else if dir := findDocsUpwards(baseDir); dir != "" {
-		cfg.API.DocsDir = dir
 	}
 
 	// --- API: user login (JWT) ---
@@ -697,7 +696,7 @@ func build(raw rawConfig, baseDir string, lookup func(string) string) (Config, e
 	}
 
 	if !isLoopback(listenHost) {
-		if cfg.API.JWT.Secret == "" {
+		if cfg.API.JWT.Secret == "" && !(cfg.API.AllowLocalhostPort && len(raw.Clients) == 0) {
 			fail("api.listen_addr %q is not loopback; set api.jwt.secret_env (or api.jwt.secret) so logins work and the API requires a token", cfg.API.ListenAddr)
 		}
 		if cfg.API.AuthToken != "" {
@@ -709,11 +708,68 @@ func build(raw rawConfig, baseDir string, lookup func(string) string) (Config, e
 	}
 
 	// --- Runtime ---
-	cfg.Runtime.RunDir = resolvePath(baseDir, raw.Runtime.RunDir, "run")
+	runDir := strings.TrimSpace(lookup("TELESYNC_RUNTIME_RUN_DIR"))
+	if runDir == "" {
+		runDir = raw.Runtime.RunDir
+	}
+	cfg.Runtime.RunDir = resolvePath(baseDir, runDir, "run")
 	cfg.Runtime.SessionDir = resolvePath(baseDir, raw.Runtime.SessionDir, filepath.Join("data", "sessions"))
 	cfg.Runtime.DataDir = resolvePath(baseDir, raw.Runtime.DataDir, filepath.Join("data", "db"))
 	cfg.Runtime.CacheDir = resolvePath(baseDir, raw.Runtime.CacheDir, filepath.Join("data", "cache", "avatars"))
 	cfg.Runtime.PeerDir = resolvePath(baseDir, raw.Runtime.PeerDir, filepath.Join("data", "peers"))
+	cfg.Runtime.HardwareSampleInterval = DefaultHardwareSampleInterval
+	if value := strings.TrimSpace(raw.Runtime.HardwareSampleInterval); value != "" {
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration <= 0 {
+			fail("runtime.hardware_sample_interval %q must be a positive duration such as 60s", value)
+		} else {
+			cfg.Runtime.HardwareSampleInterval = duration
+		}
+	}
+	cfg.Runtime.HardwareRetention = DefaultHardwareRetention
+	if value := strings.TrimSpace(raw.Runtime.HardwareRetention); value != "" {
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration <= 0 {
+			fail("runtime.hardware_retention %q must be a positive duration such as 720h", value)
+		} else {
+			cfg.Runtime.HardwareRetention = duration
+		}
+	}
+	cfg.Runtime.WordPressSampleInterval = DefaultWordPressSampleInterval
+	if value := strings.TrimSpace(raw.Runtime.WordPressSampleInterval); value != "" {
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration <= 0 {
+			fail("runtime.wordpress_sample_interval %q must be a positive duration such as 60s", value)
+		} else {
+			cfg.Runtime.WordPressSampleInterval = duration
+		}
+	}
+	cfg.Runtime.WordPressAuthInterval = DefaultWordPressAuthInterval
+	if value := strings.TrimSpace(raw.Runtime.WordPressAuthInterval); value != "" {
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration <= 0 {
+			fail("runtime.wordpress_auth_interval %q must be a positive duration such as 5m", value)
+		} else {
+			cfg.Runtime.WordPressAuthInterval = duration
+		}
+	}
+	cfg.Runtime.WordPressRetention = DefaultWordPressRetention
+	if value := strings.TrimSpace(raw.Runtime.WordPressRetention); value != "" {
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration <= 0 {
+			fail("runtime.wordpress_retention %q must be a positive duration such as 720h", value)
+		} else {
+			cfg.Runtime.WordPressRetention = duration
+		}
+	}
+	cfg.Runtime.WordPressConcurrency = DefaultWordPressConcurrency
+	if raw.Runtime.WordPressConcurrency != nil {
+		if *raw.Runtime.WordPressConcurrency < 1 || *raw.Runtime.WordPressConcurrency > 64 {
+			fail("runtime.wordpress_concurrency %d must be between 1 and 64", *raw.Runtime.WordPressConcurrency)
+		} else {
+			cfg.Runtime.WordPressConcurrency = *raw.Runtime.WordPressConcurrency
+		}
+	}
 
 	cfg.Runtime.Reconnect = time.Duration(DefaultReconnectSeconds) * time.Second
 	if raw.Runtime.Reconnect != nil {
@@ -747,7 +803,6 @@ func build(raw rawConfig, baseDir string, lookup func(string) string) (Config, e
 		{"runtime.data_dir", cfg.Runtime.DataDir},
 		{"runtime.cache_dir", cfg.Runtime.CacheDir},
 		{"runtime.session_dir", cfg.Runtime.SessionDir},
-		{"api.docs_dir", cfg.API.DocsDir},
 	}
 	for i, a := range dirs {
 		if a.dir == "" {
@@ -815,9 +870,6 @@ func build(raw rawConfig, baseDir string, lookup func(string) string) (Config, e
 	}
 
 	// --- Clients ---
-	if len(raw.Clients) == 0 {
-		fail("at least one client must be configured")
-	}
 	seen := map[string]bool{}
 	sessionPaths := map[string]string{}
 	socketPaths := map[string]string{}
@@ -841,10 +893,14 @@ func build(raw rawConfig, baseDir string, lookup func(string) string) (Config, e
 
 		cl := Client{
 			Key:        key,
+			Name:       strings.TrimSpace(rc.Name),
 			Enabled:    rc.Enabled == nil || *rc.Enabled,
 			AppID:      rc.AppID,
 			AppHashEnv: strings.TrimSpace(rc.AppHashEnv),
 			PhoneEnv:   strings.TrimSpace(rc.PhoneEnv),
+		}
+		if cl.Name == "" {
+			cl.Name = key
 		}
 
 		switch Type(strings.TrimSpace(rc.Type)) {
@@ -1054,25 +1110,7 @@ func validateKey(key string) error {
 }
 
 // resolvePath resolves p against baseDir, applying def when p is empty.
-// findDocsUpwards is the repository's docs/api when dir, or a parent of it,
-// holds one: a configuration kept anywhere inside a checkout serves the tree
-// the source is being edited in, which is what someone running from a checkout
-// expects. The closest tree wins. With none, the binary serves its embedded
-// copy (see EmbeddedDocs).
-func findDocsUpwards(dir string) string {
-	for d := filepath.Clean(dir); ; {
-		candidate := filepath.Join(d, "docs", "api")
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-			return candidate
-		}
-		parent := filepath.Dir(d)
-		if parent == d {
-			return ""
-		}
-		d = parent
-	}
-}
-
+// resolvePath resolves p against baseDir, applying def when p is empty.
 func resolvePath(baseDir, p, def string) string {
 	if strings.TrimSpace(p) == "" {
 		p = def
@@ -1135,5 +1173,6 @@ func MaskPhone(phone string) string {
 // NormalizePhone strips formatting characters users copy from address books:
 // spaces, dashes, parentheses, dots.
 func NormalizePhone(v string) string {
+	v = phone.ASCIIDigits(v)
 	return strings.NewReplacer(" ", "", "-", "", "(", "", ")", "", ".", "").Replace(v)
 }

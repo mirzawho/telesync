@@ -1,15 +1,35 @@
 // The panel's one client for the telesync API.
 //
-// The panel is served by the telesync binary itself, so the API is on the same
-// origin, under the mount the panel was built for: /admin/api/v1/... The
-// browser holds the access token; every call sends it as a bearer credential,
-// and a 401 ends the session.
+// The panel and API share an origin but not a path prefix. API_BASE is always
+// root-relative, regardless of the panel's Vite/router base.
 
-// API_BASE is where the panel is served plus the API's own prefix:
-// /admin/api/v1 in the built panel and on the dev server alike. BASE_URL ends
-// in a slash, so the join needs none. Every path a caller passes is relative
-// to it: "/local/users", not "/api/v1/local/users".
-export const API_BASE = `${import.meta.env.BASE_URL}api/v1`
+// Every path a caller passes is relative to this API prefix, for example
+// "/local/users".
+export const API_BASE = "/api/v1"
+
+// apiURL is shared by the JSON client and browser fetches that need to send
+// their own headers (for example media and login). The configured endpoint is
+// a host/base URL; route paths remain rooted under the API prefix.
+export function apiURL(
+  path: string,
+  fallbackOrigin = typeof window === "undefined"
+    ? "http://localhost"
+    : window.location.origin
+): URL {
+  const configuredEndpoint =
+    typeof window === "undefined"
+      ? ""
+      : (window.localStorage?.getItem("endpoint") ?? "").trim()
+  let origin = fallbackOrigin
+  if (configuredEndpoint) {
+    const endpoint = new URL(configuredEndpoint)
+    if (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") {
+      throw new TypeError("localStorage.endpoint must use HTTP or HTTPS")
+    }
+    origin = endpoint.origin
+  }
+  return new URL(API_BASE + path, origin)
+}
 
 export class ApiError extends Error {
   constructor(
@@ -30,6 +50,52 @@ export class ApiError extends Error {
   get isForbidden() {
     return this.status === 403
   }
+}
+
+export type ApiConnectionFailureHandler = (
+  message: string,
+  code: string
+) => void
+
+let apiConnectionFailureHandler: ApiConnectionFailureHandler | undefined
+const recentConnectionFailureMessages = new Map<string, number>()
+
+export function setApiConnectionFailureHandler(
+  handler: ApiConnectionFailureHandler | undefined
+) {
+  apiConnectionFailureHandler = handler
+}
+
+export function isConnectionError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 0 ||
+      error.status === 408 ||
+      error.status === 504 ||
+      error.status >= 500 ||
+      error.code === "invalid_response")
+  )
+}
+
+export function isConnectionFailureMessage(message: string): boolean {
+  const now = Date.now()
+  for (const [value, expiresAt] of recentConnectionFailureMessages) {
+    if (expiresAt <= now) recentConnectionFailureMessages.delete(value)
+    else if (message.includes(value)) return true
+  }
+  return false
+}
+
+function connectionFailureNotice(error: ApiError) {
+  if (error.code === "invalid_response") return "پاسخ سرویس معتبر نبود."
+  if (error.status === 0) return "ارتباط با سرویس برقرار نشد."
+  return "سرویس موقتاً در دسترس نیست."
+}
+
+function notifyConnectionFailure(error: ApiError) {
+  if (!isConnectionError(error) || error.code === "aborted") return
+  recentConnectionFailureMessages.set(error.message, Date.now() + 15_000)
+  apiConnectionFailureHandler?.(connectionFailureNotice(error), error.code)
 }
 
 export interface PageMeta {
@@ -57,6 +123,16 @@ export interface ApiRequestOptions {
 
 const timeoutMs = 15_000
 
+type AuthLostHandler = (token: string | null | undefined) => void
+
+let authLostHandler: AuthLostHandler | undefined
+
+// The session module installs the browser's session invalidator. Keeping the
+// callback here avoids importing session state back into this API client.
+export function setAuthLostHandler(handler: AuthLostHandler | undefined) {
+  authLostHandler = handler
+}
+
 // apiRequest throws ApiError on every failure (a network failure included as
 // status 0), so callers tell "the API said no" from "the API is unreachable".
 export async function apiRequest<T>(
@@ -64,9 +140,7 @@ export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<{ data: T; meta: PageMeta }> {
-  // Absolute: the panel may be served under a path (/admin), and a relative
-  // URL has no base to resolve against.
-  const url = new URL(API_BASE + path, window.location.origin)
+  const url = apiURL(path)
   for (const [key, value] of Object.entries(options.query ?? {})) {
     if (value !== undefined && value !== "") {
       url.searchParams.set(key, String(value))
@@ -107,7 +181,13 @@ export async function apiRequest<T>(
     if (options.signal?.aborted) {
       throw new ApiError(0, "aborted", "درخواست لغو شد.")
     }
-    throw new ApiError(0, "network_error", "ارتباط با سرویس برقرار نشد.")
+    const apiError = new ApiError(
+      0,
+      "network_error",
+      "ارتباط با سرویس برقرار نشد."
+    )
+    notifyConnectionFailure(apiError)
+    throw apiError
   }
 
   const text = await response.text()
@@ -116,26 +196,33 @@ export async function apiRequest<T>(
     try {
       payload = JSON.parse(text)
     } catch {
-      throw new ApiError(
+      const apiError = new ApiError(
         response.status,
         "invalid_response",
         "پاسخ سرویس خوانا نبود."
       )
+      notifyConnectionFailure(apiError)
+      throw apiError
     }
   }
 
   if (!response.ok) {
+    if (response.status === 401) {
+      authLostHandler?.(options.token)
+    }
     const error = (
       payload as {
         error?: { code?: string; message?: string; request_id?: string }
       }
     )?.error
-    throw new ApiError(
+    const apiError = new ApiError(
       response.status,
       error?.code ?? "unknown",
       error?.message ?? `سرویس با کد ${response.status} پاسخ داد.`,
       error?.request_id
     )
+    notifyConnectionFailure(apiError)
+    throw apiError
   }
 
   const envelope = payload as { data?: unknown; meta?: PageMeta } | null

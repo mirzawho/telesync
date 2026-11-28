@@ -4,6 +4,10 @@ import { useNavigate } from "react-router"
 import { CreateChannelForm, type CreateChannelDraft, type UsernameAvailability } from "@/components/channel-explorer/create-channel-form"
 import type { TelegramAccount } from "@/lib/types"
 import { ApiError, apiRequest } from "@/lib/api"
+import {
+  invalidateAppResource,
+  invalidateAppResourcePrefix,
+} from "@/lib/app-resources"
 import { Button } from "@workspace/ui/components/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@workspace/ui/components/dialog"
 import { useToast } from "@workspace/ui/components/toast"
@@ -71,8 +75,10 @@ export function CreateChannelDialog({
     if (draft.image) body.append("media", draft.image, draft.image.name)
     try {
        const { data } = await apiRequest<ChannelCreationResponse>("POST", `/telegram/accounts/${encodeURIComponent(draft.accountID)}/channels`, {
-        token, headers: { "Idempotency-Key": idempotencyKey }, body,
-      })
+         token, headers: { "Idempotency-Key": idempotencyKey }, body,
+       })
+       invalidateAppResourcePrefix(token, `/telegram/accounts/${encodeURIComponent(draft.accountID)}/channels`)
+       invalidateAppResource(token, "/local/channels")
       setResult(data)
        setResultKey(accounts.find((account) => account.id === draft.accountID)?.server_key ?? "")
       if (data.status.toLowerCase().includes("partial") || !data.locally_registered) {

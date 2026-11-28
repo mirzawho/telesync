@@ -66,8 +66,8 @@ func TestMigrationTwentyTwoIsRecordedOnAFreshDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 23 {
-		t.Fatalf("schema version = %d, want 23", version)
+	if version != len(migrations) {
+		t.Fatalf("schema version = %d, want %d", version, len(migrations))
 	}
 	for _, table := range []string{"telegram_accounts", "login_attempts", "legacy_session_adoptions"} {
 		var name string
@@ -151,8 +151,8 @@ func TestMigrationTwentyTwoScopesWorkflowDestinationsAndPreservesPublicationHist
 		t.Fatalf("upgrade 21 to 22: %v", err)
 	}
 	defer store.Close()
-	if version, err := store.SchemaVersion(ctx); err != nil || version != 23 {
-		t.Fatalf("schema version = %d, err=%v; want 23", version, err)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("schema version = %d, err=%v; want %d", version, err, len(migrations))
 	}
 
 	for _, tc := range []struct {
@@ -267,8 +267,8 @@ func TestMigrationsTwentyOneAndTwentyTwoPreserveExistingRowsAndRelationships(t *
 		t.Fatalf("upgrade to latest schema (23): %v", err)
 	}
 	defer store.Close()
-	if version, _ := store.SchemaVersion(ctx); version != 23 {
-		t.Fatalf("schema version = %d, want 23", version)
+	if version, _ := store.SchemaVersion(ctx); version != len(migrations) {
+		t.Fatalf("schema version = %d, want %d", version, len(migrations))
 	}
 
 	// Every id survives the rebuild of managed_channels, so the foreign keys

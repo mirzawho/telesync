@@ -16,7 +16,6 @@ import { renderToStaticMarkup } from "react-dom/server"
 
 import {
   AutomationAddButton,
-  AutomationContent,
   AutomationPagination,
   AutomationToolbar,
   AutomationView,
@@ -29,6 +28,7 @@ import {
   type Listing,
 } from "./automation"
 import type { WebhookItem, WorkflowItem } from "@/lib/automation"
+import { setToken } from "@/lib/session"
 
 // --- harness ----------------------------------------------------------------
 
@@ -54,6 +54,7 @@ function stubApi(
       removeItem: (key: string) => void stored.delete(key),
     },
   }
+  setToken("tok")
   ;(globalThis as Record<string, unknown>).fetch = async (
     input: unknown,
     init: RequestInit = {}
@@ -137,9 +138,9 @@ const storedWorkflow = {
   config_revision: 1,
   destinations: [
     {
-    id: 1,
-    type: "telegram",
-    accountID: "acc_destination",
+      id: 1,
+      type: "telegram",
+      accountID: "acc_destination",
       client_key: "official",
       channel_id: 200,
       site_id: 0,
@@ -158,7 +159,9 @@ const storedWorkflow = {
 function answerAll(call: Call) {
   if (call.path === "/api/v1/auth/me") return ok(me)
   if (call.path === "/api/v1/local/channels") {
-    return ok({ channels: [{ id: 3, title: "کانال خبری", client_key: "official" }] })
+    return ok({
+      channels: [{ id: 3, title: "کانال خبری", client_key: "official" }],
+    })
   }
   if (call.path === "/api/v1/local/automation/status") {
     return ok({
@@ -172,10 +175,16 @@ function answerAll(call: Call) {
     })
   }
   if (call.path === "/api/v1/local/automation/webhooks") {
-    return ok({ webhooks: [storedWebhook] }, { total: 7, total_pages: 4, has_more: true })
+    return ok(
+      { webhooks: [storedWebhook] },
+      { total: 7, total_pages: 4, has_more: true }
+    )
   }
   if (call.path === "/api/v1/local/automation/workflows") {
-    return ok({ workflows: [storedWorkflow] }, { total: 2, total_pages: 1, has_more: false })
+    return ok(
+      { workflows: [storedWorkflow] },
+      { total: 2, total_pages: 1, has_more: false }
+    )
   }
   return refuse(404, "not_found", "no such route " + call.path)
 }
@@ -228,6 +237,8 @@ const webhookItem = (id: number, name: string): WebhookItem => ({
 const workflowItem = (id: number, title: string): WorkflowItem => ({
   id,
   managedChannelID: id,
+  name: `Workflow ${id}`,
+  description: "",
   accountID: "acc_fixture000000000000000",
   channel: {
     id,
@@ -297,7 +308,8 @@ const workflowsPage = (over: Partial<Listing> = {}): Listing =>
 // the URL says is open, and the search box's contents.
 const page = (
   listing: Listing | null,
-  tab: typeof TAB_WEBHOOKS | typeof TAB_WORKFLOWS = listing?.tab ?? TAB_WEBHOOKS,
+  tab: typeof TAB_WEBHOOKS | typeof TAB_WORKFLOWS = listing?.tab ??
+    TAB_WEBHOOKS,
   search = ""
 ) =>
   html(
@@ -308,7 +320,7 @@ const page = (
       search={search}
       onTabChange={() => {}}
       onSearchChange={() => {}}
-      hrefForPage={(n) => `?page=${n}`}
+      onPageChange={() => {}}
       onEdit={() => {}}
       onToggle={() => {}}
       onDelete={() => {}}
@@ -346,6 +358,60 @@ test("the page reads the open collection only, with its own query", async () => 
   assert.ok(
     !calls.some((call) => call.path === "/api/v1/local/automation/status"),
     "the queue is not read: this page has no queue section left"
+  )
+})
+
+test("the page uses a bounded URL page size and keeps it when navigating views", async () => {
+  const calls = stubApi(answerAll)
+  const data = await clientLoader({
+    request: request("/automation?tab=workflows&q=خبر&per_page=50"),
+  } as never)
+  assert.equal(data.status, "ok")
+  const listing = (data as { listing: Listing }).listing
+  assert.equal(listing.pageSize, 50)
+
+  const list = calls.find(
+    (call) => call.path === "/api/v1/local/automation/workflows"
+  )!
+  assert.match(list.query, /per_page=50/)
+  assert.equal(
+    viewParams(TAB_WORKFLOWS, "خبر", 3, listing.pageSize).get("per_page"),
+    "50"
+  )
+  assert.equal(
+    searchView(TAB_WORKFLOWS, " تازه ", listing.pageSize).get("per_page"),
+    "50"
+  )
+})
+
+test("deleting from a stale final page redirects back to the last page", async () => {
+  const calls = stubApi((call) => {
+    if (call.path === "/api/v1/auth/me") return ok(me)
+    if (call.path === "/api/v1/local/channels") return ok({ channels: [] })
+    if (call.path === "/api/v1/local/automation/workflows") {
+      return ok(
+        { workflows: [] },
+        { total: 23, total_pages: 2, has_more: false }
+      )
+    }
+    return refuse(404, "not_found", "no such route " + call.path)
+  })
+
+  const result = await clientLoader({
+    request: request("/automation?tab=workflows&q=خبر&page=3"),
+  } as never)
+
+  assert.ok(result instanceof Response)
+  assert.equal(
+    result.headers.get("Location"),
+    "/automation?tab=workflows&q=%D8%AE%D8%A8%D8%B1&page=2"
+  )
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.path === "/api/v1/local/automation/workflows" &&
+        call.query.includes("page=3")
+    )
   )
 })
 
@@ -395,7 +461,9 @@ test("a refused list is reported as the service reported it", async () => {
   )
   const data = await clientLoader({ request: request("/automation") } as never)
   assert.equal(data.status, "error")
-  assert.ok((data as { message: string }).message.includes("the store is unavailable"))
+  assert.ok(
+    (data as { message: string }).message.includes("the store is unavailable")
+  )
 })
 
 // --- 2. the address bar, the tab and the search -------------------------------
@@ -404,7 +472,11 @@ test("a new search starts at the first page and keeps its own tab", () => {
   const params = searchView(TAB_WORKFLOWS, "خبر")
   assert.equal(params.get("tab"), TAB_WORKFLOWS)
   assert.equal(params.get("q"), "خبر")
-  assert.equal(params.get("page"), null, "a search is a new look at the collection")
+  assert.equal(
+    params.get("page"),
+    null,
+    "a search is a new look at the collection"
+  )
 })
 
 test("changing tabs keeps each collection's own query and page", () => {
@@ -435,7 +507,12 @@ test("the page keeps its title and its one-line description", () => {
     !/وضعیت صف/.test(out) && !/شکست‌های اخیر/.test(out),
     "no queue dashboard and no failures summary"
   )
-  for (const gone of ["در صف", "در حال پردازش", "در انتظار تلاش دوباره", "پردازشگرها"]) {
+  for (const gone of [
+    "در صف",
+    "در حال پردازش",
+    "در انتظار تلاش دوباره",
+    "پردازشگرها",
+  ]) {
     assert.ok(!out.includes(gone), `${gone} is gone with the queue section`)
   }
 })
@@ -448,7 +525,10 @@ test("there is exactly one Add button, and it names the open tab", () => {
     "one primary Add button, not one per section"
   )
   assert.ok(hooks.includes("افزودن وب‌هوک"))
-  assert.ok(!hooks.includes("افزودن ورک‌فلو"), "the closed tab has no button here")
+  assert.ok(
+    !hooks.includes("افزودن ورک‌فلو"),
+    "the closed tab has no button here"
+  )
 
   const flows = text(page(workflowsPage(), TAB_WORKFLOWS))
   assert.ok(flows.includes("افزودن ورک‌فلو"))
@@ -508,7 +588,9 @@ test("the toolbar is two tabs, webhooks first, and opens on webhooks", () => {
   const tabs = tabTags(markup)
   assert.equal(tabs.length, 2, "exactly the two collections, nothing more")
   assert.deepEqual(
-    tabs.map((tag) => markup.slice(markup.indexOf(tag) + tag.length).split("<")[0]),
+    tabs.map(
+      (tag) => markup.slice(markup.indexOf(tag) + tag.length).split("<")[0]
+    ),
     ["وب‌هوک‌ها", "ورک‌فلوها"]
   )
   assert.match(tabs[0], /aria-selected="true"/)
@@ -552,12 +634,15 @@ test("the search box is beside the tabs, in one toolbar row", () => {
   const markup = page(webhooksPage())
   assert.match(
     markup,
-    /<div class="flex items-center gap-2 sm:gap-3">/,
+    /data-slot="data-toolbar" class="[^"]*gap-2[^"]*sm:gap-3/,
     "one row at any width: the tabs never wrap their labels and the field shrinks"
   )
-  // The field flexes to the row without pushing the tab list across the page:
-  // `min-w-0` is what lets it shrink instead of overflowing on a narrow screen.
-  assert.match(markup, /<div class="w-full min-w-0 sm:max-w-sm">/)
+  assert.ok(
+    markup.indexOf('data-slot="data-toolbar-filters"') <
+      markup.indexOf('placeholder="جستجو در وب‌هوک‌ها..."'),
+    "the shared toolbar keeps the tabs beside and before the search"
+  )
+  assert.match(markup, /<div class="w-full min-w-0 flex-1 sm:max-w-sm">/)
 })
 
 // --- 5. the table --------------------------------------------------------------
@@ -613,70 +698,54 @@ test("a search with no matches says so instead of an empty table", () => {
 test("an empty collection says so and still offers the way in", () => {
   const out = text(page(webhooksPage({ rows: [], total: 0, totalPages: 0 })))
   assert.ok(out.includes("هنوز وب‌هوکی وجود ندارد"))
-  assert.ok(out.includes("افزودن وب‌هوک"), "the header's Add button is still there")
+  assert.ok(
+    out.includes("افزودن وب‌هوک"),
+    "the header's Add button is still there"
+  )
 })
 
 // --- 6. pagination -------------------------------------------------------------
 
-test("the page reports where it is in the collection and what follows", () => {
-  const out = text(page(webhooksPage()))
-  assert.ok(out.includes("صفحه"), "the current page")
-  assert.ok(out.includes("۷ رکورد"), "the backend's own total")
-  assert.ok(out.includes("صفحه قبل"))
-  assert.ok(out.includes("صفحه بعد"))
+test("the page reports honest totals and exposes labeled shared controls", () => {
+  const out = page(webhooksPage())
+  assert.match(out, /صفحه\s*۱\s*از\s*۴/)
+  assert.match(out, /موارد\s*۱–۲\s*از\s*۷/)
+  assert.match(out, /aria-label="صفحه قبل"/)
+  assert.match(out, /aria-label="صفحه بعد"/)
 })
 
 test("the first page has no way back and the last has no way on", () => {
-  // A step that exists is a link to that page; a step that does not is a
-  // button that cannot be pressed. The class list is dropped first: the shared
-  // Button always carries `disabled:` variants, which say nothing about state.
-  const controls = (markup: string) =>
-    (markup.match(/<(?:button|a)\b[^>]*>/g) ?? []).map((tag) =>
-      tag.replace(/ class="[^"]*"/, "")
-    )
+  const control = (markup: string, label: string) => {
+    const tag = [...markup.matchAll(/<button\b[^>]*>/g)]
+      .map(([value]) => value)
+      .find((value) => value.includes(`aria-label="${label}"`))
+    assert.ok(tag, `missing ${label}`)
+    return tag
+  }
 
   const first = html(
+    <AutomationPagination listing={webhooksPage()} onPageChange={() => {}} />
+  )
+  assert.match(control(first, "صفحه اول"), / disabled/)
+  assert.match(control(first, "صفحه قبل"), / disabled/)
+  assert.doesNotMatch(control(first, "صفحه بعد"), /\sdisabled(?:=""|(?=\s|>))/)
+  assert.doesNotMatch(control(first, "صفحه آخر"), /\sdisabled(?:=""|(?=\s|>))/)
+
+  const end = html(
     <AutomationPagination
-      listing={webhooksPage()}
-      hrefForPage={(n) => `?page=${n}`}
+      listing={workflowsPage({ page: 1, hasMore: false })}
+      onPageChange={() => {}}
     />
   )
-  const start = controls(first)
-  assert.equal(start.length, 2, first)
-  assert.match(start[0], /^<button/, "the way back is not a link on page one")
-  assert.match(start[0], / disabled/, "and it cannot be pressed")
-  assert.match(start[1], /^<a/, "the way on is a link")
-  assert.ok(!/ disabled/.test(start[1]), start[1])
-
-  const end = controls(
-    html(
-      <AutomationPagination
-        listing={workflowsPage({ page: 1, hasMore: false })}
-        hrefForPage={(n) => `?page=${n}`}
-      />
-    )
-  )
-  assert.match(end[1], /^<button/, "the way on is not a link at the end")
-  assert.match(end[1], / disabled/, "and it cannot be pressed")
+  for (const label of ["صفحه اول", "صفحه قبل", "صفحه بعد", "صفحه آخر"]) {
+    assert.match(control(end, label), / disabled/)
+  }
 })
 
-test("the next page keeps the query the table is showing", () => {
-  const out = text(
-    html(
-      <AutomationContent
-        listing={webhooksPage({ q: "خبر", page: 2 })}
-        channels={channels}
-        hrefForPage={(n) =>
-          n === 3 ? "?q=%D8%AE%D8%A8%D8%B1&page=3" : "?q=%D8%AE%D8%A8%D8%B1"
-        }
-        onEdit={() => {}}
-        onToggle={() => {}}
-        onDelete={() => {}}
-        onTest={() => {}}
-      />
-    )
-  )
-  assert.match(out, /href="[^"]*\?q=%D8%AE%D8%A8%D8%B1&page=3"/)
+test("the page target keeps the query the table is showing", () => {
+  const params = viewParams(TAB_WEBHOOKS, "خبر", 3)
+  assert.equal(params.get("q"), "خبر")
+  assert.equal(params.get("page"), "3")
 })
 
 // --- 7. the responsive table shape --------------------------------------------
@@ -687,7 +756,7 @@ test("the table is one scroller with the actions pinned to the physical left", (
   const out = page(webhooksPage())
   assert.match(
     out,
-    /data-slot="table-container" class="[^"]*overflow-x-auto/,
+    /data-slot="table-container"[^>]*class="[^"]*overflow-x-auto/,
     "the table scrolls sideways on a narrow screen and the page does not"
   )
   for (const tag of out.match(/<(?:th|td)\b[^>]*>/g) ?? []) {
@@ -698,7 +767,10 @@ test("the table is one scroller with the actions pinned to the physical left", (
   for (const tag of pinned) {
     assert.ok(tag.includes("left-0"), tag)
     assert.ok(!tag.includes("right-0"), "never the physical right")
-    assert.ok(tag.includes("bg-background"), "an opaque pin, not text over text")
+    assert.ok(
+      tag.includes("bg-background"),
+      "an opaque pin, not text over text"
+    )
   }
 })
 
@@ -709,5 +781,8 @@ test("while one tab's rows arrive, the other's are not shown under its heading",
   // is open: the rows behind the open tab are still on their way.
   const out = text(page(workflowsPage(), TAB_WEBHOOKS))
   assert.ok(out.includes("در حال بارگذاری وب‌هوک‌ها"))
-  assert.ok(!out.includes("کانال خبری"), "no workflow row under the webhooks heading")
+  assert.ok(
+    !out.includes("کانال خبری"),
+    "no workflow row under the webhooks heading"
+  )
 })

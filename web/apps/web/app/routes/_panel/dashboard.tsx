@@ -18,25 +18,16 @@ import { PageError, PageShell, pageMeta, section } from "@/lib/page"
 import { faDigits } from "@/components/persian-digits"
 import { EmptyState, ErrorState, LoadingState } from "@/components/states"
 import { Button } from "@workspace/ui/components/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@workspace/ui/components/card"
+import { Card, CardContent } from "@workspace/ui/components/card"
 
 import { ApiError, apiRequest } from "@/lib/api"
+import { ensureAppResource } from "@/lib/app-resources"
 import { listMyAccounts } from "@/lib/account-api"
 import { accountErrorText } from "@/lib/account-errors"
-import { accountTitle, serverLabel } from "@/lib/telegram-account"
 import { requireSession } from "@/lib/session"
 import type { DashboardStats, TelegramAccount } from "@/lib/types"
-import {
-  AccountAvatar,
-  AccountStatusBadge,
-} from "@/components/accounts/account-list"
+import { TelegramAccountIdentity } from "@/components/accounts/account-option"
+import { StatMetricCard } from "@/components/stat-metric-card"
 
 import type { Route } from "./+types/dashboard"
 
@@ -157,9 +148,10 @@ export async function clientLoader({ request }: Route.LoaderArgs) {
   // account list is the only source of account connectivity: global server
   // health describes configured backends, not this user's sessions.
   const [statsResult, accountsResult] = await Promise.allSettled([
-    apiRequest<{ stats: DashboardStats }>("GET", "/local/stats/dashboard", {
+    ensureAppResource<{ stats: DashboardStats }>(
       token,
-    }),
+      "/local/stats/dashboard"
+    ),
     listMyAccounts(token),
   ] as const)
 
@@ -167,9 +159,9 @@ export async function clientLoader({ request }: Route.LoaderArgs) {
     statsResult.status === "fulfilled"
       ? { ok: true, stats: statsResult.value.data.stats }
       : {
-          ok: false,
-          message: failure(statsResult.reason, "بارگذاری آمار ناموفق بود."),
-        }
+        ok: false,
+        message: failure(statsResult.reason, "بارگذاری آمار ناموفق بود."),
+      }
 
   const personalAccounts: PersonalAccountsResult =
     accountsResult.status === "fulfilled"
@@ -204,11 +196,7 @@ function useMe() {
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
-  return (
-    <PageShell title="وضعیت حساب‌های من">
-      <PageError error={error} />
-    </PageShell>
-  )
+  return <PageError error={error} title="وضعیت حساب‌های من" />
 }
 
 export function DashboardContent({
@@ -232,23 +220,18 @@ export function DashboardContent({
   const cards: StatCardData[] = stats.ok
     ? statCards(stats.stats, access)
     : [
-        {
-          key: "stats",
-          icon: LayoutDashboardIcon,
-          title: "آمار کلی",
-          resource: { ok: false, message: stats.message },
-        },
-      ]
+      {
+        key: "stats",
+        icon: LayoutDashboardIcon,
+        title: "آمار کلی",
+        resource: { ok: false, message: stats.message },
+      },
+    ]
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <PageHeader
-        title="وضعیت حساب‌های من"
-        description={
-          me.fullname
-            ? `${me.fullname}، وضعیت اتصال حساب‌های تلگرامی خود و آمار مجموعه‌های در دسترس را ببینید.`
-            : "وضعیت اتصال حساب‌های تلگرامی خود و آمار مجموعه‌های در دسترس را ببینید."
-        }
+        title={`سلام ${me.fullname ?? "کاربر"} 👋`}
       />
 
       {cards.length > 0 && <StatCardRow cards={cards} link={link} />}
@@ -281,7 +264,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
   )
 }
 
-// This card is intentionally driven by GET /me/telegram-accounts. Its states
+// This card is intentionally driven by GET /telegram/accounts. Its states
 // describe the current user's actual account records, never configured server
 // health or another user's session.
 export function PersonalAccountsSection({
@@ -298,10 +281,7 @@ export function PersonalAccountsSection({
   const linkFor = link ?? ((to: string) => <Link to={to} />)
 
   return (
-    <section
-      aria-labelledby="personal-accounts-heading"
-      className="min-w-0 rounded-xl border bg-card p-4 sm:p-5"
-    >
+    <section aria-labelledby="personal-accounts-heading">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <h2
@@ -310,20 +290,7 @@ export function PersonalAccountsSection({
           >
             حساب‌های تلگرامی من
           </h2>
-          <p className="text-sm text-muted-foreground">
-            وضعیت واقعی حساب‌هایی که خودتان به پنل متصل کرده‌اید.
-          </p>
         </div>
-        {result.ok && result.rows.length > 0 && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="ms-auto shrink-0"
-            render={linkFor("/accounts")}
-          >
-            مدیریت حساب‌ها
-          </Button>
-        )}
       </div>
 
       {loading ? (
@@ -342,7 +309,6 @@ export function PersonalAccountsSection({
           action={
             <Button render={linkFor("/accounts")}>
               افزودن حساب
-              <ArrowLeftIcon data-icon="inline-end" />
             </Button>
           }
         />
@@ -351,23 +317,16 @@ export function PersonalAccountsSection({
           {result.rows.map((account) => {
             return (
               <li key={account.id} className="min-w-0">
-                <Card className="h-full py-4">
-                  <CardContent className="flex min-w-0 items-center gap-3 px-4">
-                    <AccountAvatar account={account} className="size-9" />
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-sm font-medium">
-                        {accountTitle(account)}
-                      </span>
-                      <span className="truncate text-xs text-muted-foreground">
-                        {serverLabel(account.server_key, account.network_type)}
-                      </span>
-                    </div>
-                    <AccountStatusBadge
-                      account={account}
-                      className="shrink-0"
-                    />
-                  </CardContent>
-                </Card>
+                <a href={linkFor(`/admin/accounts?id=${account.id}`)?.props?.to}>
+                  <Card className="h-full py-4 hover:bg-accent">
+                    <CardContent className="px-4">
+                      <TelegramAccountIdentity
+                        account={account}
+                        arrow={true}
+                      />
+                    </CardContent>
+                  </Card>
+                </a>
               </li>
             )
           })}
@@ -424,41 +383,32 @@ function StatCard({
   link: (to: string) => React.ReactElement
 }) {
   return (
-    <Card className="h-full w-full">
-      <CardHeader>
-        <CardDescription className="flex items-center gap-2">
-          <span className="flex size-7 items-center justify-center rounded-lg bg-muted text-foreground">
-            <Icon className="size-4" aria-hidden="true" />
-          </span>
-          {title}
-        </CardDescription>
-        {resource.ok ? (
-          <CardTitle className="text-2xl tabular-nums">
-            {faDigits(resource.total)}
-          </CardTitle>
-        ) : (
-          <CardTitle className="text-sm font-normal text-destructive">
-            در دسترس نیست
-          </CardTitle>
-        )}
-      </CardHeader>
-      <CardContent>
-        {!resource.ok && (
+    <StatMetricCard
+      label={title}
+      icon={Icon}
+      className="w-full"
+      labelClassName="text-foreground"
+      valueClassName={
+        resource.ok
+          ? "text-2xl tabular-nums"
+          : "text-sm font-normal text-destructive"
+      }
+      value={resource.ok ? faDigits(resource.total) : "در دسترس نیست"}
+      description={
+        !resource.ok ? (
           <p role="status" className="text-xs text-muted-foreground">
             {resource.message}
           </p>
-        )}
-      </CardContent>
-      {to && (
-        // Pinned to the bottom so a card that failed (its message takes room)
-        // still lines its link up with the others in the row.
-        <CardFooter className="mt-auto justify-end pt-1">
+        ) : undefined
+      }
+      footer={
+        to ? (
           <Button variant="ghost" size="sm" render={link(to)}>
             مشاهده
             <ArrowLeftIcon data-icon="inline-end" />
           </Button>
-        </CardFooter>
-      )}
-    </Card>
+        ) : undefined
+      }
+    />
   )
 }

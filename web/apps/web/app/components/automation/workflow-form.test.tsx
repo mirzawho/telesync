@@ -51,6 +51,8 @@ import {
   type WorkflowDraft,
 } from "@/lib/automation"
 import type { TelegramAccount } from "@/lib/types"
+import { setToken } from "@/lib/session"
+import { resetAuthenticatedAppState } from "@/lib/app-resources"
 
 // --- harness ----------------------------------------------------------------
 
@@ -62,8 +64,20 @@ const html = (node: React.ReactNode) =>
   )
 
 const sourceChannels: SourceChannel[] = [
-  { id: 5, label: "کانال خبری", clientKey: "official", detail: "official" },
-  { id: 8, label: "کانال ورزشی", clientKey: "official", detail: "official" },
+  {
+    id: 5,
+    label: "کانال خبری",
+    clientKey: "official",
+    accountId: "acc_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    detail: "official",
+  },
+  {
+    id: 8,
+    label: "کانال ورزشی",
+    clientKey: "official",
+    accountId: "acc_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    detail: "official",
+  },
 ]
 const sites: NamedOption[] = [
   { id: 4, label: "خبرگزاری", detail: "news.example.com" },
@@ -133,7 +147,11 @@ const render = (
       taken={new Map<number, TakenWorkflow>()}
       servers={servers}
       sites={sites}
-      accounts={[WORKFLOW_ACCOUNT, DESTINATION_ACCOUNT, OTHER_DESTINATION_ACCOUNT]}
+      accounts={[
+        WORKFLOW_ACCOUNT,
+        DESTINATION_ACCOUNT,
+        OTHER_DESTINATION_ACCOUNT,
+      ]}
       channelsByAccount={channelOptions(
         [DESTINATION_ACCOUNT.id, {}],
         [OTHER_DESTINATION_ACCOUNT.id, {}]
@@ -174,8 +192,8 @@ const count = (out: string, needle: string) => out.split(needle).length - 1
 // A switch's state is the one word it paints; the row's own label sits beside
 // it, so the word is read from the span SwitchState writes rather than counted
 // anywhere in the page.
-const on = (out: string) => count(out, '<span class="text-sm">روشن</span>')
-const off = (out: string) => count(out, '<span class="text-sm">خاموش</span>')
+const on = (out: string) => count(out, 'aria-checked="true"')
+const off = (out: string) => count(out, 'aria-checked="false"')
 
 // The page's buttons, as their opening tags. `disabled` is read as an
 // attribute, never as the `disabled:` utility that every button carries.
@@ -247,6 +265,72 @@ test("the source is one managed channel, named and required", () => {
   assert.equal(count(out, 'aria-label="کانال مبدأ"'), 1)
 })
 
+test("a workflow source cannot be saved until its Telegram account is explicit", () => {
+  const unbound = render({ ...emptyWorkflowDraft(), managedChannelID: 5 })
+  assert.ok(
+    isDisabled(submitButtons(unbound)[0]),
+    "a local channel and its server do not silently choose an account"
+  )
+
+  const scoped = render({
+    ...emptyWorkflowDraft(),
+    accountID: WORKFLOW_ACCOUNT.id,
+    managedChannelID: 5,
+  })
+  assert.ok(
+    !isDisabled(submitButtons(scoped)[0]),
+    "the explicitly selected account owns the selected source"
+  )
+})
+
+test("a workflow source follows its account without a separate server choice", () => {
+  const out = render(
+    {
+      ...emptyWorkflowDraft(),
+      accountID: WORKFLOW_ACCOUNT.id,
+    },
+    {
+      sourceChannels: sourceChannels.map((channel) => ({
+        ...channel,
+        accountId: WORKFLOW_ACCOUNT.id,
+      })),
+    }
+  )
+
+  assert.ok(out.includes('id="workflow-account"'))
+  assert.ok(!out.includes('id="workflow-source-server"'))
+  assert.ok(!out.includes("سرور تلگرام"))
+  assert.ok(
+    out.includes("کانال مبدأ را انتخاب کنید"),
+    "choosing the account makes its source channels available"
+  )
+})
+
+test("choosing a workflow account enables its source-channel picker", () => {
+  const out = render(
+    {
+      ...emptyWorkflowDraft(),
+      accountID: WORKFLOW_ACCOUNT.id,
+    },
+    {
+      sourceChannels: sourceChannels.map((channel) => ({
+        ...channel,
+        accountId: WORKFLOW_ACCOUNT.id,
+      })),
+    }
+  )
+  const sourceInput =
+    out.match(
+      /<input\b[^>]*role="combobox"[^>]*aria-label="کانال مبدأ"[^>]*>/
+    )?.[0] ?? ""
+
+  assert.ok(sourceInput, "the source-channel picker is present")
+  assert.ok(
+    !/\sdisabled(?:="[^"]*")?/.test(sourceInput.replace(/ class="[^"]*"/, "")),
+    "the selected account is enough to enable it"
+  )
+})
+
 test("the source picker offers the managed channels the loader read", async () => {
   fakeGateway()
   const data = (await workflowFormLoader({
@@ -270,6 +354,22 @@ test("the source picker offers the managed channels the loader read", async () =
   ])
 })
 
+test("loading a workflow form does not request a separate server list", async () => {
+  resetAuthenticatedAppState()
+  const { calls } = fakeGateway()
+
+  const data = (await workflowFormLoader({
+    params: {},
+    request: request("/automation/workflows/new"),
+  } as never)) as { status: string }
+
+  assert.equal(data.status, "ok")
+  assert.ok(
+    !calls.some((call) => call.path === "/api/v1/telegram"),
+    "the selected account already identifies its Telegram server"
+  )
+})
+
 test("a duplicate source is refused and links to the workflow that holds it", () => {
   const draft = { ...emptyWorkflowDraft(), managedChannelID: 5 }
   const out = render(draft, {
@@ -288,7 +388,11 @@ test("a duplicate source is refused and links to the workflow that holds it", ()
 })
 
 test("a channel with no workflow is offered for a new one", () => {
-  const out = render({ ...emptyWorkflowDraft(), managedChannelID: 8 })
+  const out = render({
+    ...emptyWorkflowDraft(),
+    accountID: WORKFLOW_ACCOUNT.id,
+    managedChannelID: 8,
+  })
   assert.ok(!out.includes("ورک‌فلوی دیگری ثبت شده است"))
   assert.ok(!isDisabled(submitButtons(out)[0]))
 })
@@ -298,7 +402,7 @@ test("a channel with no workflow is offered for a new one", () => {
 test("a destination block names its platform and can be removed", () => {
   const out = render(withDestinations(telegramRow(77)))
   assert.ok(out.includes("تلگرام"))
-  assert.ok(out.includes("اتصال تلگرام"))
+  assert.ok(out.includes("حساب تلگرام مقصد"))
   assert.ok(out.includes("کانال‌های مقصد"))
   assert.equal(count(out, "حذف این مقصد"), 1, "one remove control per block")
   assert.ok(out.includes("افزودن مقصد"), "the platform picker to add one")
@@ -338,7 +442,10 @@ test("a Telegram block names its account and shows only its channels", () => {
   // read from the chip it draws for the chosen channel.
   assert.ok(out.includes("کانال مقصد"))
   assert.ok(out.includes("کانال‌های مقصد"))
-  assert.ok(out.includes(DESTINATION_ACCOUNT.id), "the selected account is named")
+  assert.ok(
+    out.includes(DESTINATION_ACCOUNT.id),
+    "the selected account is named"
+  )
   assert.ok(!out.includes("برای افزودن مقصد تلگرامی"))
 })
 
@@ -432,11 +539,15 @@ test("a WordPress destination writes the publisher's own vocabulary", () => {
 
 test("changing the destination account clears old channels and scopes eligibility", () => {
   const draft = withDestinations(telegramRow(77), telegramRow(78))
-  const moved = updateBlock(draft.destinations, `tg:${DESTINATION_ACCOUNT.id}`, {
-    accountID: OTHER_DESTINATION_ACCOUNT.id,
-    clientKey: "custom",
-    channelIDs: [],
-  })
+  const moved = updateBlock(
+    draft.destinations,
+    `tg:${DESTINATION_ACCOUNT.id}`,
+    {
+      accountID: OTHER_DESTINATION_ACCOUNT.id,
+      clientKey: "custom",
+      channelIDs: [],
+    }
+  )
   assert.equal(moved.length, 1)
   assert.equal(moved[0].accountID, OTHER_DESTINATION_ACCOUNT.id)
   const selected = updateBlock(moved, `tg:${OTHER_DESTINATION_ACCOUNT.id}`, {
@@ -453,7 +564,10 @@ test("changing the destination account clears old channels and scopes eligibilit
 
 test("destination channels are fetched through the exact account route", async () => {
   const calls = stubApi((call) => {
-    if (call.path === `/api/v1/telegram/accounts/${OTHER_DESTINATION_ACCOUNT.id}/channels`) {
+    if (
+      call.path ===
+      `/api/v1/telegram/accounts/${OTHER_DESTINATION_ACCOUNT.id}/channels`
+    ) {
       return ok({
         channels: [
           { id: "78", title: "کانال دوم", username: "two" },
@@ -546,8 +660,8 @@ test("AI is off by default and its settings are not on the page", () => {
   assert.ok(!out.includes("پرامپت اختصاصی"), "no prompt while the stage is off")
   assert.ok(!out.includes("ارسال تصاویر به هوش مصنوعی"))
   assert.ok(!out.includes("انتشار پیام در صورت خطای هوش مصنوعی"))
-  assert.equal(on(out), 0)
-  assert.equal(off(out), 1, "and the main switch reads off")
+  assert.equal(on(out), 1, "the workflow itself starts enabled")
+  assert.equal(off(out), 1, "the AI stage reads off")
 })
 
 test("the AI stage carries exactly the specified labels and helpers", () => {
@@ -572,23 +686,22 @@ test("the AI stage carries exactly the specified labels and helpers", () => {
 test("the prompt is optional", () => {
   const out = render({ ...emptyWorkflowDraft(), aiEnabled: true, aiPrompt: "" })
   assert.ok(out.includes("اختیاری"))
-  // An empty prompt is a choice, not a failure: nothing marks the field.
-  assert.ok(!out.includes("required"))
+  assert.ok(!/id="workflow-ai-prompt"[^>]*required/.test(out))
 })
 
 test("images to AI and publish-on-error are off until they are turned on", () => {
   assert.equal(emptyWorkflowDraft().aiSendImages, false)
   assert.equal(emptyWorkflowDraft().aiPublishOnFailure, false)
   const bothOff = render({ ...emptyWorkflowDraft(), aiEnabled: true })
-  assert.equal(on(bothOff), 1, "only the AI stage itself is on")
-  assert.equal(off(bothOff), 2, "both of its flags read off")
+  assert.equal(on(bothOff), 2, "the workflow and AI stage are on")
+  assert.equal(off(bothOff), 2, "both AI flags read off")
   const bothOn = render({
     ...emptyWorkflowDraft(),
     aiEnabled: true,
     aiSendImages: true,
     aiPublishOnFailure: true,
   })
-  assert.equal(on(bothOn), 3)
+  assert.equal(on(bothOn), 4)
   assert.equal(off(bothOn), 0)
 })
 
@@ -642,8 +755,8 @@ test("turning AI off and back on drops neither the prompt nor the destinations",
   const shown = render({ ...draft, aiEnabled: true })
   assert.ok(shown.includes("لحن رسمی"), "the typed prompt is still held")
   assert.ok(shown.includes("کانال‌های مقصد"))
-  assert.equal(on(shown), 2, "the stage and the flag that was turned on")
-  assert.equal(off(shown), 1)
+  assert.equal(on(shown), 5, "workflow, AI, flags and destinations stay on")
+  assert.equal(off(shown), 1, "the untouched publish-on-failure flag stays off")
 })
 
 // --- status -----------------------------------------------------------------
@@ -661,7 +774,9 @@ test("the status row is one row: label on the right, switch on the left", () => 
 
 test("a workflow that publishes nowhere is not offered as enabled", () => {
   const out = render(emptyWorkflowDraft())
-  assert.match(out, /برای فعال‌سازی دست‌کم یک مقصد فعال لازم است/)
+  assert.equal(emptyWorkflowDraft().enabled, true)
+  assert.ok(!out.includes("برای فعال‌سازی دست‌کم یک مقصد فعال لازم است"))
+  assert.match(buttonTag(out, "submit"), /disabled/)
 })
 
 test("an edit keeps the stored enabled value", () => {
@@ -677,11 +792,10 @@ test("an edit keeps the stored enabled value", () => {
   )
   const draft = workflowDraftOf(stored)
   assert.equal(draft.enabled, true, "opening the page must not switch it off")
-  // The workflow's own row is the only switch in this draft whose state word is
-  // its own: no destination blocks, so nothing else says فعال.
+  // The workflow's own activation state is preserved on edit.
   const out = render({ ...draft, destinations: [] })
-  assert.equal(count(out, '<span class="text-sm">فعال</span>'), 1)
-  assert.equal(count(out, '<span class="text-sm">غیرفعال</span>'), 0)
+  assert.equal(count(out, 'aria-checked="true"'), 1)
+  assert.equal(count(out, 'aria-checked="false"'), 1)
 })
 
 // --- the real conversation: save, reload ------------------------------------
@@ -706,6 +820,7 @@ function stubApi(
       removeItem: (key: string) => void stored.delete(key),
     },
   }
+  setToken("tok")
   ;(globalThis as Record<string, unknown>).fetch = async (
     input: unknown,
     init: RequestInit = {}
@@ -757,6 +872,7 @@ const request = (url: string) => new Request(`http://panel.test${url}`)
 const submitTo = (path: string, fields: Record<string, string>) => {
   const form = new FormData()
   for (const [key, value] of Object.entries(fields)) form.set(key, value)
+  if (!form.has("name")) form.set("name", "Test workflow")
   return {
     url: `http://panel.test${path}`,
     formData: async () => form,
@@ -770,6 +886,8 @@ function viewOf(body: Record<string, unknown>, id = 12) {
   return {
     id,
     managed_channel_id: body.managed_channel_id,
+    name: body.name ?? "Test workflow",
+    description: body.description ?? "",
     account_id: body.account_id ?? "",
     channel: {
       id: body.managed_channel_id,
@@ -834,7 +952,7 @@ function fakeGateway() {
   stubApi((call) => {
     calls.push(call)
     if (call.path === "/api/v1/auth/me") return ok(me)
-    if (call.path === "/api/v1/me/telegram-accounts") {
+    if (call.path === "/api/v1/telegram/accounts") {
       return ok({ accounts: [WORKFLOW_ACCOUNT] })
     }
     if (call.path === "/api/v1/local/channels") {
@@ -1189,31 +1307,33 @@ test("a save and a cancel both go back to the Workflows listing", () => {
 // A button tag with its class list taken off: the shared Button always carries
 // `disabled:` variants, which say nothing about the button's own state.
 const buttonTag = (out: string, type: string) =>
-  ((out.match(/<button\b[^>]*>/g) ?? []).find((tag) =>
-    tag.includes(`type="${type}"`)
-  ) ?? "").replace(/ class="[^"]*"/, "")
+  (
+    (out.match(/<button\b[^>]*>/g) ?? []).find((tag) =>
+      tag.includes(`type="${type}"`)
+    ) ?? ""
+  ).replace(/ class="[^"]*"/, "")
 
-test("the connection is chosen before the channel that follows from it", () => {
+test("the selected account scopes the source-channel picker", () => {
   const out = render(emptyWorkflowDraft())
-  assert.ok(out.includes("سرور تلگرام"), "the connection is asked for")
-  assert.ok(
-    out.indexOf('id="workflow-source-server"') <
-      out.indexOf('id="workflow-channel"'),
-    "and it is above the channel picker"
-  )
-  assert.ok(out.includes("نخست سرور تلگرام را انتخاب کنید"))
+  assert.ok(!out.includes('id="workflow-source-server"'))
+  assert.ok(out.includes("نخست حساب تلگرام را انتخاب کنید"))
 })
 
 test("a workflow with no source cannot be saved at all", () => {
-  const blank = render(emptyWorkflowDraft())
+  const scoped = { ...emptyWorkflowDraft(), accountID: WORKFLOW_ACCOUNT.id }
+  const blank = render(scoped)
   assert.ok(
     / disabled[ =>/]/.test(buttonTag(blank, "submit")),
     "no connection and no channel: nothing to save"
   )
-  const sourced = render({ ...emptyWorkflowDraft(), managedChannelID: 5 })
+  assert.ok(
+    !/ disabled(?:="[^"]*")?/.test(buttonTag(blank, "button")),
+    "Cancel remains available while required fields are incomplete"
+  )
+  const sourced = render({ ...scoped, managedChannelID: 5 })
   assert.ok(
     !/ disabled[ =>/]/.test(buttonTag(sourced, "submit")),
-    "one channel on the chosen connection is exactly the source this needs"
+    "one channel on the chosen account is exactly the source this needs"
   )
 })
 

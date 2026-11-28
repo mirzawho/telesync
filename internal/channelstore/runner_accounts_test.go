@@ -42,6 +42,14 @@ func TestListRunnerAccountsRequiresActiveOwnerAuthorizationAndPersistedSession(t
 	if err := store.SetStatus(ctx, active.ID, authRequired.ID, channelstore.AccountStatusAuthenticationRequired, "session_revoked"); err != nil {
 		t.Fatalf("mark reauthentication required: %v", err)
 	}
+	if err := store.UpdateProfile(ctx, connected.ID, channelstore.AccountProfile{
+		RemoteUserID: connected.RemoteUserID,
+		FirstName:    "Runner",
+		LastName:     "Profile",
+		Username:     "runner_profile",
+	}); err != nil {
+		t.Fatalf("UpdateProfile before runner listing: %v", err)
+	}
 
 	got, err := store.ListRunnerAccounts(ctx)
 	if err != nil {
@@ -56,6 +64,12 @@ func TestListRunnerAccountsRequiresActiveOwnerAuthorizationAndPersistedSession(t
 		if account.Session.Version != secrets.Version1 || len(account.Session.Ciphertext) == 0 {
 			t.Errorf("runner account %s has no persisted encrypted session", account.ID)
 		}
+		if account.ID == connected.ID &&
+			(account.RemoteFirstName != "Runner" || account.RemoteLastName != "Profile" ||
+				account.RemoteUsername != "runner_profile" || account.RemoteDisplayName != "Runner Profile" ||
+				account.ProfileUpdatedAt.IsZero()) {
+			t.Errorf("runner account profile = %+v", account)
+		}
 	}
 	sort.Strings(ids)
 	want := []string{connected.ID, disconnected.ID}
@@ -63,6 +77,46 @@ func TestListRunnerAccountsRequiresActiveOwnerAuthorizationAndPersistedSession(t
 	if !reflect.DeepEqual(ids, want) {
 		t.Fatalf("runner accounts = %v, want only authorized, active, session-backed accounts %v (no-session id %s)",
 			ids, want, noSession.ID)
+	}
+}
+
+func TestListOperationalAccountsIncludesNonRunnerStatesAndOmitsRemovedAccounts(t *testing.T) {
+	ctx := context.Background()
+	store := open(t)
+	owner := mustUser(t, store, "operational-inventory", true)
+	connected := mustAccount(t, store, newAccount(owner.ID, accountID("operational-a"), "official", 301))
+	authRequired := mustAccount(t, store, newAccount(owner.ID, accountID("operational-b"), "official", 302))
+	disabled := newAccount(owner.ID, accountID("operational-c"), "official", 303)
+	disabled.Status = channelstore.AccountStatusDisabled
+	disabled = mustAccount(t, store, disabled)
+	removed := mustAccount(t, store, newAccount(owner.ID, accountID("operational-d"), "official", 304))
+	if err := store.SetStatus(ctx, owner.ID, authRequired.ID,
+		channelstore.AccountStatusAuthenticationRequired, "session_revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, owner.ID, removed.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.ListOperationalAccounts(ctx)
+	if err != nil {
+		t.Fatalf("ListOperationalAccounts: %v", err)
+	}
+	ids := make([]string, 0, len(got))
+	statuses := make(map[string]string, len(got))
+	for _, account := range got {
+		ids = append(ids, account.ID)
+		statuses[account.ID] = account.Status
+	}
+	sort.Strings(ids)
+	want := []string{connected.ID, authRequired.ID, disabled.ID, defaultOwner.AccountID}
+	sort.Strings(want)
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("operational inventory = %v, want %v", ids, want)
+	}
+	if statuses[authRequired.ID] != channelstore.AccountStatusAuthenticationRequired ||
+		statuses[disabled.ID] != channelstore.AccountStatusDisabled {
+		t.Fatalf("operational inventory lost non-runner states: %v", statuses)
 	}
 }
 

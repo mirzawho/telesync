@@ -7,6 +7,8 @@ import {
   LoaderCircleIcon,
   QrCodeIcon,
   RefreshCwIcon,
+  SendIcon,
+  ServerIcon,
   SmartphoneIcon,
   XIcon,
 } from "lucide-react"
@@ -17,6 +19,7 @@ import { SubmitButton } from "@/components/submit-button"
 import { accountErrorText, accountErrorTitle } from "@/lib/account-errors"
 import {
   cancelLogin,
+  getMyAccount,
   loginStatus,
   startLogin,
   submitLoginCode,
@@ -38,7 +41,6 @@ import {
   type LoginEvent,
 } from "@/lib/login-flow"
 import { accountTitle, loginMethodsOf } from "@/lib/telegram-account"
-import { listMyAccounts } from "@/lib/account-api"
 import { ApiError } from "@/lib/api"
 import type { LoginAttempt, LoginMethod, TelegramAccount } from "@/lib/types"
 import { Button } from "@workspace/ui/components/button"
@@ -63,12 +65,14 @@ import { cn } from "@workspace/ui/lib/utils"
 
 export interface WizardServer {
   key: string
+  name?: string
   type?: string
   network_type?: TelegramAccount["network_type"]
   login_methods?: LoginMethod[]
 }
 
 function wizardServerLabel(server: WizardServer): string {
+  if (server.name?.trim()) return server.name.trim()
   const networkType = server.network_type ?? server.type
   if (networkType === "telegram") return "تلگرام رسمی"
   if (networkType === "custom") return "سرور اختصاصی"
@@ -148,14 +152,14 @@ export function AddAccountWizard({
               : "ورود به حساب"
   const dialogDescription =
     view.step === "server"
-      ? "سرور حساب تلگرام خود را انتخاب کنید."
+      ? "سرور موردنظر خود را انتخاب کنید."
       : view.step === "authenticate" &&
           !draft.attempt &&
           draft.method === "phone"
         ? "شماره تلفن حساب خود را وارد کنید تا کد ورود برایتان ارسال شود."
         : view.step === "done"
-          ? "وضعیت ورود حساب شما"
-          : selectedServerName
+          ? "شما باموفقیت وارد حساب شدید و می‌توانید از آن استفاده کنید."
+          : "کد ارسالی به شمارهٔ شما را وارد کنید تا ورود انجام شود."
 
   const fail = React.useCallback(
     (error: unknown) => {
@@ -184,9 +188,8 @@ export function AddAccountWizard({
     [dispatch]
   )
 
-  // Code/password submission returns the attempt first; the owner-scoped list
-  // supplies the safe account model (including live Runner status). QR status
-  // polling reaches the same lookup without guessing identity from a server key.
+  // Completion identifies its persistent resource by the server-issued
+  // attempt.account_id. Resolve only that account; never infer it from a list.
   React.useEffect(() => {
     const attempt = draft.attempt
     if (
@@ -197,14 +200,14 @@ export function AddAccountWizard({
     ) {
       return
     }
+    const accountID = attempt.account_id
     let active = true
     let inFlight = false
     const resolveAccount = async () => {
       if (inFlight) return
       inFlight = true
       try {
-        const { accounts } = await listMyAccounts(token)
-        const account = accounts.find((item) => item.id === attempt.account_id)
+        const account = await getMyAccount(token, accountID)
         if (active && account) setCompletedAccount(account)
       } catch {
         // Keep the authorization in its honest finalizing state. Never surface
@@ -288,8 +291,8 @@ export function AddAccountWizard({
     setErrorCode(null)
     dispatch({ type: "submit_code" })
     try {
-      const result = await submitLoginCode(token, attemptID, code)
-      applyAttempt(result.attempt, result.account)
+      const attempt = await submitLoginCode(token, attemptID, code)
+      applyAttempt(attempt)
     } catch (error) {
       fail(error)
     }
@@ -305,8 +308,8 @@ export function AddAccountWizard({
     setErrorCode(null)
     dispatch({ type: "submit_password" })
     try {
-      const result = await submitLoginPassword(token, attemptID, password)
-      applyAttempt(result.attempt, result.account)
+      const attempt = await submitLoginPassword(token, attemptID, password)
+      applyAttempt(attempt)
     } catch (error) {
       fail(error)
     }
@@ -387,23 +390,6 @@ export function AddAccountWizard({
             <DialogDescription>{dialogDescription}</DialogDescription>
           ) : null}
         </DialogHeader>
-
-        {errorCode &&
-        !view.terminal &&
-        ![
-          "login_phone_invalid",
-          "phone_invalid",
-          "login_code_invalid",
-          "login_code_expired",
-          "login_password_invalid",
-        ].includes(errorCode) ? (
-          <p
-            role="alert"
-            className="min-w-0 rounded-lg bg-destructive/10 px-3 py-2 text-sm break-words text-destructive"
-          >
-            {accountErrorText(errorCode)}
-          </p>
-        ) : null}
 
         {view.step === "server" && (
           <ServerStep
@@ -508,14 +494,24 @@ export function ServerStep({
                     active ? "border-primary bg-primary/5" : "border-border"
                   )}
                 >
-                  <SmartphoneIcon
-                    className={cn(
-                      "size-4 shrink-0",
-                      active ? "text-primary" : "text-muted-foreground"
-                    )}
-                  />
+                  {server.type === "custom" ||
+                  server.network_type === "custom" ? (
+                    <ServerIcon
+                      className={cn(
+                        "size-4 shrink-0",
+                        active ? "text-primary" : "text-muted-foreground"
+                      )}
+                    />
+                  ) : (
+                    <SendIcon
+                      className={cn(
+                        "size-4 shrink-0",
+                        active ? "text-primary" : "text-muted-foreground"
+                      )}
+                    />
+                  )}
                   <span className="min-w-0 flex-1 truncate text-sm font-medium whitespace-nowrap">
-                    {wizardServerLabel(server)}
+                    سرور {wizardServerLabel(server)}
                   </span>
                   <ArrowLeftIcon className="size-4 shrink-0 text-muted-foreground" />
                 </button>
@@ -588,9 +584,6 @@ export function AuthenticateStep({
           />
         ) : (
           <div className="flex flex-col gap-3">
-            <p role="alert" className="text-sm text-destructive">
-              {accountErrorText("unsupported_login_method")}
-            </p>
             <Button
               type="button"
               variant="ghost"
@@ -690,10 +683,7 @@ export function AuthenticateStep({
 
 function ServerContext({ serverName }: { serverName: string }) {
   return (
-    <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
-      <SmartphoneIcon className="size-4 shrink-0" />
-      <span className="min-w-0 truncate">{serverName}</span>
-    </div>
+    <></>
   )
 }
 
@@ -1019,19 +1009,6 @@ export function CodePanel({
         onSubmit(draft.code.trim())
       }}
     >
-      <p className="min-w-0 text-sm break-words">
-        {view.delivery ?? deliveryLabel(draft.attempt?.code_delivery)}
-      </p>
-      {view.deliveryHint && (
-        <p className="min-w-0 text-xs break-words text-muted-foreground">
-          <bdi dir="auto">{view.deliveryHint}</bdi>
-        </p>
-      )}
-      {draft.attempt?.phone_number_masked && (
-        <p className="text-xs text-muted-foreground">
-          کد برای {draft.attempt.phone_number_masked} ارسال شد.
-        </p>
-      )}
 
       {needsCode ? (
         <Field data-invalid={invalid || Boolean(codeError) ? "" : undefined}>
@@ -1264,42 +1241,13 @@ export function DoneStep({
       ) : (
         <XIcon className="size-10 text-destructive" />
       )}
-      <p className="text-sm font-medium">
+      <p className="text-sm font-medium mb-4">
         {ok
           ? phase === "already_connected"
             ? "این حساب از قبل متصل بود."
             : "ورود حساب تأیید شد."
           : accountErrorTitle(errorCode ?? "unknown")}
       </p>
-      {ok && account ? (
-        <div
-          data-slot="account-login-success"
-          className="flex w-full min-w-0 flex-col gap-2 rounded-xl bg-muted/50 p-4 text-start"
-        >
-          <p className="min-w-0 font-medium break-words">
-            <bdi dir="auto">
-              {account.remote_display_name || accountTitle(account)}
-            </bdi>
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {wizardServerLabel({
-              key: account.server_key,
-              network_type: account.network_type,
-            })}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {runnerConnected
-              ? "حساب شما با موفقیت آماده استفاده است."
-              : runnerConnecting
-                ? "ورود تأیید شد؛ حساب در حال آماده‌سازی است."
-                : "ورود تأیید شد."}
-          </p>
-        </div>
-      ) : (
-        <p className="max-w-sm text-sm text-muted-foreground">
-          {accountErrorText(errorCode ?? "unknown")}
-        </p>
-      )}
       <Button className="h-11 w-full" onClick={ok ? onConnected : onRestart}>
         {ok ? "بستن" : "تلاش دوباره"}
       </Button>

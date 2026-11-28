@@ -13,6 +13,7 @@ const category = (id: number, description: string): Category => ({
   id,
   name: `دسته ${id}`,
   description,
+  can_manage: id === 1,
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 })
@@ -23,7 +24,6 @@ const html = renderToStaticMarkup(
       category(1, "توضیح کوتاه"),
       category(2, "توضیح بلند ".repeat(40)),
     ]}
-    canManage
     onEdit={() => {}}
     onDelete={() => {}}
   />
@@ -69,6 +69,14 @@ test("actions column is pinned to the physical left over an opaque background", 
 test("one scroll container, owned by the table", () => {
   assert.equal(html.split("overflow-x-auto").length - 1, 1)
   assert.match(html, /data-slot="table-container"[^>]*overflow-x-auto/)
+})
+
+test("category rows use the shared typed DataTable composition", () => {
+  assert.match(html, /data-component="data-table"/)
+})
+
+test("only categories with can_manage expose row actions", () => {
+  assert.equal((html.match(/aria-label="عملیات دسته‌بندی/g) ?? []).length, 1)
 })
 
 test("headers and values render", () => {

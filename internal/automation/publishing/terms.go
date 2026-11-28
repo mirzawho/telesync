@@ -48,14 +48,14 @@ func TermIDsOf(options map[string]any) (categories, tags []int, err error) {
 // that was never the site's to begin with.
 //
 // taxonomy is "categories" or "tags".
-func (s *Service) VerifyTerms(ctx context.Context, siteID int64, taxonomy string, termIDs []int) error {
+func (s *Service) VerifyTerms(ctx context.Context, ownerUserID, siteID int64, taxonomy string, termIDs []int) error {
 	if len(termIDs) == 0 {
 		return nil
 	}
 	if taxonomy != TaxonomyCategories && taxonomy != TaxonomyTags {
 		return fmt.Errorf("%w: %q is not a WordPress taxonomy", automation.ErrInvalid, taxonomy)
 	}
-	site, password, err := s.siteCredential(ctx, siteID)
+	site, password, err := s.siteCredentialForOwner(ctx, siteID, ownerUserID)
 	if err != nil {
 		return err
 	}

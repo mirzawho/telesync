@@ -155,6 +155,71 @@ func TestAccountCreateStoresTheWholeAccount(t *testing.T) {
 	}
 }
 
+func TestAccountProfileRefreshPersistsOnTheSameSessionAndRejectsIdentityChanges(t *testing.T) {
+	ctx := context.Background()
+	store := open(t)
+	owner := mustUser(t, store, "profile-owner", true)
+	id := accountID("z")
+	created := mustAccount(t, store, newAccount(owner.ID, id, "official", 424242))
+
+	if err := store.UpdateProfile(ctx, id, channelstore.AccountProfile{
+		RemoteUserID:      created.RemoteUserID,
+		FirstName:         "محمد",
+		LastName:          "احمدی",
+		Username:          "updated_handle",
+		PhoneNumberMasked: "+98••••۱۲۳۴",
+		AvatarPhotoID:     991,
+	}); err != nil {
+		t.Fatalf("UpdateProfile: %v", err)
+	}
+	got, err := store.ByID(ctx, owner.ID, id)
+	if err != nil {
+		t.Fatalf("ByID after profile refresh: %v", err)
+	}
+	if got.RemoteUserID != created.RemoteUserID ||
+		got.RemoteFirstName != "محمد" || got.RemoteLastName != "احمدی" ||
+		got.RemoteDisplayName != "محمد احمدی" || got.RemoteUsername != "updated_handle" ||
+		got.PhoneNumberMasked != "+98••••۱۲۳۴" || got.AvatarPhotoID != 991 ||
+		got.ProfileUpdatedAt.IsZero() {
+		t.Fatalf("refreshed profile = %+v", got)
+	}
+
+	if err := store.UpdateProfile(ctx, id, channelstore.AccountProfile{
+		RemoteUserID: created.RemoteUserID,
+	}); err != nil {
+		t.Fatalf("UpdateProfile with omitted optional fields: %v", err)
+	}
+	got, err = store.ByID(ctx, owner.ID, id)
+	if err != nil {
+		t.Fatalf("ByID after partial profile refresh: %v", err)
+	}
+	if got.RemoteDisplayName != "محمد احمدی" || got.RemoteUsername != "updated_handle" ||
+		got.PhoneNumberMasked != "+98••••۱۲۳۴" || got.AvatarPhotoID != 991 {
+		t.Fatalf("partial refresh cleared last-known identity: %+v", got)
+	}
+
+	before := got
+	err = store.UpdateProfile(ctx, id, channelstore.AccountProfile{
+		RemoteUserID: 999999,
+		FirstName:    "Wrong",
+		Username:     "wrong_user",
+	})
+	if !errors.Is(err, channelstore.ErrAccountIdentityMismatch) {
+		t.Fatalf("UpdateProfile for changed Telegram user = %v, want identity mismatch", err)
+	}
+	got, err = store.ByID(ctx, owner.ID, id)
+	if err != nil {
+		t.Fatalf("ByID after rejected refresh: %v", err)
+	}
+	if got.RemoteUserID != before.RemoteUserID ||
+		got.RemoteDisplayName != before.RemoteDisplayName ||
+		got.RemoteUsername != before.RemoteUsername ||
+		got.AvatarPhotoID != before.AvatarPhotoID ||
+		!got.ProfileUpdatedAt.Equal(before.ProfileUpdatedAt) {
+		t.Fatalf("mismatched refresh changed stored profile: before=%+v after=%+v", before, got)
+	}
+}
+
 func TestAccountByIDIsScopedToItsOwner(t *testing.T) {
 	// Ownership is an authorization boundary, not a convenience filter: an id
 	// must never confirm that another user's account exists.

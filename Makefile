@@ -1,18 +1,16 @@
 # Common tasks. `make` with no target builds ./bin/telesync.
 #
-#   make            build the admin panel, regenerate docs/api, then build
+#   make            build the admin panel, then build
 #                   ./bin/telesync (the binary carries both: GET /admin and
 #                   GET /docs)
 #   make run        build, then start the daemon in the foreground
 #   make admin      build, then create or reset an administrator (asks for it)
 #   make check      gofmt + vet + Go and panel-version tests + panel typecheck
-#                   and content tests + documentation current + build, what
+#                   and content tests + build, what
 #                   AGENTS.md requires (starts no service, network or container)
 #   make verify     everything CI runs, in CI's order: the checks above plus the
 #                   race tests and a Docker image build (built, never run or
 #                   pushed; needs a running Docker engine)
-#   make docs       regenerate docs/api from the source (go run ./cmd/docsgen)
-#   make docs-check fail if the committed docs/api is out of date
 #   make panel      build the panel only and fold it into internal/panel/files
 #                   (needs node and the web/ workspace's node_modules)
 #   make web-install
@@ -39,16 +37,13 @@ PKG     := ./cmd/telesync
 GOFLAGS :=
 GO      ?= go
 
-.PHONY: all build release run admin check verify fmt vet test test-race cover docs docs-check panel version test-panel web-install web-typecheck web-test docker clean help
+.PHONY: all build release run admin check verify fmt vet test test-race cover panel version test-panel web-install web-typecheck web-test docker clean help
 
 all: build
 
-# Every prerequisite is PHONY, so the build runs in this order on every
-# `make build`: the panel that imports the version, then the documentation,
-# then the binary. The binary has no file prerequisites of its own: `go build`
-# already tracks the source, and the panel's file names change with every
-# build.
-build: panel docs
+# Every prerequisite is PHONY, so the panel that imports the version is built
+# before the binary. OpenAPI is embedded directly from docs/openapi.yaml.
+build: panel
 	@mkdir -p $(dir $(BINARY))
 	$(GO) build $(GOFLAGS) -o $(BINARY) $(PKG)
 	@echo "built $(BINARY)"
@@ -73,7 +68,7 @@ panel:
 		exit 1; \
 	fi
 
-release: panel docs
+release: panel
 	@mkdir -p $(dir $(BINARY))
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BINARY) $(PKG)
 	@echo "built $(BINARY)"
@@ -84,7 +79,7 @@ run: build
 admin: build
 	./$(BINARY) admin
 
-check: fmt vet test test-panel web-typecheck web-test docs-check build
+check: fmt vet test test-panel web-typecheck web-test build
 
 fmt:
 	@out=$$(gofmt -l . | grep -v '^bin/'); \
@@ -119,7 +114,7 @@ docker:
 
 # verify runs every check the CI workflow runs, in CI's order: the Go checks
 # include the race tests, and the image is built but not run or pushed.
-verify: fmt vet test test-race test-panel web-typecheck web-test docs-check docker
+verify: fmt vet test test-race test-panel web-typecheck web-test docker
 
 test-race:
 	$(GO) test -race ./internal/auth ./internal/channelstore ./internal/runtime -count=1
@@ -127,12 +122,6 @@ test-race:
 cover:
 	$(GO) test ./... -coverprofile=coverage.out -count=1
 	$(GO) tool cover -func=coverage.out | tail -1
-
-docs:
-	$(GO) run ./cmd/docsgen
-
-docs-check:
-	$(GO) run ./cmd/docsgen --check
 
 clean:
 	rm -rf bin coverage.out web/apps/web/build

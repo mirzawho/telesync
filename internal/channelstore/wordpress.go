@@ -24,14 +24,15 @@ var (
 // Credential is the sealed application password; it is never written or read
 // in the clear here.
 type WordPressSite struct {
-	ID         int64
-	URL        string
-	Title      string
-	IconURL    *string
-	Username   string
-	Credential secrets.Box
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	ID          int64
+	OwnerUserID int64
+	URL         string
+	Title       string
+	IconURL     *string
+	Username    string
+	Credential  secrets.Box
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // CreateWordPressSite stores a new site.
@@ -45,11 +46,11 @@ func (s *Store) CreateWordPressSite(ctx context.Context, rec WordPressSite) (Wor
 	rec.UpdatedAt = now
 
 	res, err := s.db.ExecContext(ctx, `
-INSERT INTO wordpress_sites (url, title, site_icon_url, username,
+INSERT INTO wordpress_sites (owner_user_id, url, title, site_icon_url, username,
 	credential_version, credential_nonce, credential_ciphertext, credential_sealed_at,
 	created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.URL, rec.Title, nullableString(rec.IconURL), rec.Username,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nullableOwner(rec.OwnerUserID), rec.URL, rec.Title, nullableString(rec.IconURL), rec.Username,
 		rec.Credential.Version, rec.Credential.Nonce, rec.Credential.Ciphertext,
 		nullableTime(rec.Credential.SealedAt),
 		formatTime(rec.CreatedAt), formatTime(rec.UpdatedAt))
@@ -101,6 +102,47 @@ func (s *Store) ListWordPressSites(ctx context.Context) ([]WordPressSite, error)
 	return out, nil
 }
 
+// GetWordPressSiteForOwner returns a site only when it belongs to ownerUserID.
+// Owner 0 is reserved for the operator and includes unowned legacy rows.
+func (s *Store) GetWordPressSiteForOwner(ctx context.Context, ownerUserID, id int64) (WordPressSite, bool, error) {
+	query := selectSiteColumns + ` WHERE id = ?`
+	args := []any{id}
+	if ownerUserID > 0 {
+		query += ` AND owner_user_id = ?`
+		args = append(args, ownerUserID)
+	}
+	rec, err := scanSite(s.db.QueryRowContext(ctx, query, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return WordPressSite{}, false, nil
+	}
+	return rec, err == nil, err
+}
+
+// ListWordPressSitesForOwner scopes ordinary users to their own registered sites.
+// Owner 0 is the service operator and includes unowned legacy rows.
+func (s *Store) ListWordPressSitesForOwner(ctx context.Context, ownerUserID int64) ([]WordPressSite, error) {
+	query := selectSiteColumns
+	var args []any
+	if ownerUserID > 0 {
+		query += ` WHERE owner_user_id = ?`
+		args = append(args, ownerUserID)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY created_at DESC, id DESC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("channelstore: list wordpress sites: %w", err)
+	}
+	defer rows.Close()
+	out := []WordPressSite{}
+	for rows.Next() {
+		rec, err := scanSite(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
 // UpdateWordPressSite replaces every stored field of one site.
 func (s *Store) UpdateWordPressSite(ctx context.Context, rec WordPressSite) (WordPressSite, error) {
 	if rec.ID <= 0 {
@@ -113,11 +155,11 @@ func (s *Store) UpdateWordPressSite(ctx context.Context, rec WordPressSite) (Wor
 	// created_at is never rewritten here: it records when the site was first
 	// registered.
 	res, err := s.db.ExecContext(ctx, `
-UPDATE wordpress_sites SET url = ?, title = ?, site_icon_url = ?, username = ?,
+UPDATE wordpress_sites SET owner_user_id = ?, url = ?, title = ?, site_icon_url = ?, username = ?,
 	credential_version = ?, credential_nonce = ?, credential_ciphertext = ?,
 	credential_sealed_at = ?, updated_at = ?
 WHERE id = ?`,
-		rec.URL, rec.Title, nullableString(rec.IconURL), rec.Username,
+		nullableOwner(rec.OwnerUserID), rec.URL, rec.Title, nullableString(rec.IconURL), rec.Username,
 		rec.Credential.Version, rec.Credential.Nonce, rec.Credential.Ciphertext,
 		nullableTime(rec.Credential.SealedAt), formatTime(s.now()),
 		rec.ID)
@@ -148,6 +190,29 @@ func (s *Store) DeleteWordPressSite(ctx context.Context, id int64) error {
 	if removed, err := res.RowsAffected(); err != nil {
 		return fmt.Errorf("channelstore: delete wordpress site %d: %w", id, err)
 	} else if removed == 0 {
+		return ErrSiteNotFound
+	}
+	return nil
+}
+
+// DeleteWordPressSiteForOwner refuses to remove a site outside the owner scope.
+// Owner 0 is reserved for the service operator.
+func (s *Store) DeleteWordPressSiteForOwner(ctx context.Context, ownerUserID, id int64) error {
+	query := `DELETE FROM wordpress_sites WHERE id = ?`
+	args := []any{id}
+	if ownerUserID > 0 {
+		query += ` AND owner_user_id = ?`
+		args = append(args, ownerUserID)
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("channelstore: delete wordpress site %d: %w", id, err)
+	}
+	removed, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if removed == 0 {
 		return ErrSiteNotFound
 	}
 	return nil
@@ -186,7 +251,7 @@ func validSite(rec WordPressSite) (WordPressSite, error) {
 
 const selectSiteColumns = `SELECT id, url, title, site_icon_url, username,
 	credential_version, credential_nonce, credential_ciphertext, credential_sealed_at,
-	created_at, updated_at FROM wordpress_sites`
+	created_at, updated_at, COALESCE(owner_user_id, 0) FROM wordpress_sites`
 
 func scanSite(row scanner) (WordPressSite, error) {
 	var (
@@ -196,7 +261,7 @@ func scanSite(row scanner) (WordPressSite, error) {
 	)
 	if err := row.Scan(&rec.ID, &rec.URL, &rec.Title, &icon, &rec.Username,
 		&rec.Credential.Version, &rec.Credential.Nonce, &rec.Credential.Ciphertext,
-		&sealedAt, &created, &updated); err != nil {
+		&sealedAt, &created, &updated, &rec.OwnerUserID); err != nil {
 		return WordPressSite{}, err
 	}
 	if icon.Valid {
@@ -207,6 +272,13 @@ func scanSite(row scanner) (WordPressSite, error) {
 	rec.CreatedAt = parseTime(created.String)
 	rec.UpdatedAt = parseTime(updated.String)
 	return rec, nil
+}
+
+func nullableOwner(id int64) any {
+	if id <= 0 {
+		return nil
+	}
+	return id
 }
 
 func nullableString(p *string) any {

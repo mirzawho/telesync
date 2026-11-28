@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mirza/telesync/internal/accountauth"
 	"github.com/mirza/telesync/internal/channelstore"
+	"github.com/mirza/telesync/internal/phone"
 )
 
 // This file serves the account-scoped routes (v0.0.5 contract §6.1).
@@ -20,7 +22,8 @@ import (
 
 // The account routes, as one prefix and the paths below it.
 const (
-	accountsPrefix = "/api/v1/me/telegram-accounts"
+	accountsPrefix      = "/api/v1/telegram/accounts"
+	loginAttemptsPrefix = "/api/v1/telegram/login-attempts"
 	// accountsResources is the account-scoped resource family, where a request
 	// names the account it acts as.
 	accountsResources = "/api/v1/telegram/accounts/"
@@ -54,11 +57,38 @@ type accountLoginService interface {
 	Cancel(ctx context.Context, owner int64, attemptID string) error
 }
 
-// accounts serves the /api/v1/me/telegram-accounts family.
+type accountListData struct {
+	Accounts []accountView `json:"accounts"`
+}
+
+type accountData struct {
+	Account accountView `json:"account"`
+}
+
+type accountDeleteData struct {
+	Deleted bool   `json:"deleted"`
+	ID      string `json:"id"`
+}
+
+type accountActionData struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+type loginAttemptData struct {
+	Attempt loginAttemptView `json:"attempt"`
+}
+
+type loginAttemptCancelData struct {
+	Canceled bool   `json:"canceled"`
+	ID       string `json:"id"`
+}
+
+// accounts serves persistent Telegram account resources.
 //
-// Everything under it is the caller's own. A credential with no account behind
-// it — the operator token — reaches none of it: it holds application
-// permissions, and application permissions are not a Telegram session.
+// Ownership is derived from the authenticated actor. Account-scoped channel
+// operations share the /telegram/accounts hierarchy and are delegated to the
+// existing channel router.
 func (s *Server) accounts(w http.ResponseWriter, r *http.Request, requestID string) {
 	if s.cfg.Accounts == nil {
 		s.fail(w, http.StatusServiceUnavailable, CodeWorkerUnavail,
@@ -79,12 +109,18 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, requestID stri
 	}
 	segments := strings.Split(rest, "/")
 
-	if segments[0] == "login" {
-		s.serveLogin(w, r, owner, segments[1:], requestID)
+	// Account-scoped operations are part of this same resource hierarchy, but
+	// remain served by the established Telegram channel/message handlers.
+	if len(segments) >= 2 && (segments[1] == "channels" || segments[1] == "messages") {
+		s.accountsResource(w, r, requestID)
 		return
 	}
 	if len(segments) == 1 {
 		s.accountResource(w, r, owner, segments[0], requestID)
+		return
+	}
+	if len(segments) == 2 && segments[1] == "stats" {
+		s.accountStatistics(w, r, owner, segments[0], requestID)
 		return
 	}
 	if len(segments) == 2 {
@@ -94,7 +130,92 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, requestID stri
 	s.notFound(w, requestID)
 }
 
-// listAccounts serves GET /api/v1/me/telegram-accounts.
+type accountStatisticsReader interface {
+	AccountStatistics(context.Context, string, time.Time, time.Time) (channelstore.AccountStatistics, error)
+}
+
+type accountStatisticsData struct {
+	Range      string          `json:"range"`
+	From       time.Time       `json:"from"`
+	To         time.Time       `json:"to"`
+	Sends      sendStats       `json:"sends"`
+	Connection connectionStats `json:"connection"`
+}
+
+type sendStats struct {
+	Sent    int64 `json:"sent"`
+	Failed  int64 `json:"failed"`
+	Unknown int64 `json:"unknown"`
+	Pending int64 `json:"pending"`
+}
+
+type connectionStats struct {
+	Samples          int64      `json:"samples"`
+	ConnectedSamples int64      `json:"connected_samples"`
+	CollectionFrom   *time.Time `json:"collection_from"`
+}
+
+func (s *Server) accountStatistics(w http.ResponseWriter, r *http.Request, owner int64, id, requestID string) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "Only GET is supported.", requestID)
+		return
+	}
+	account, err := s.cfg.Accounts.ByID(r.Context(), owner, id)
+	if err != nil {
+		if errors.Is(err, channelstore.ErrAccountNotFound) {
+			s.fail(w, http.StatusNotFound, CodeNotFound, "No account of yours has that id.", requestID)
+			return
+		}
+		s.storeError(w, "account_statistics_lookup", err, requestID)
+		return
+	}
+	for name := range r.URL.Query() {
+		if name != "range" {
+			s.fail(w, http.StatusBadRequest, CodeInvalidInput, "Unknown query parameter.", requestID)
+			return
+		}
+	}
+	rangeName := r.URL.Query().Get("range")
+	if rangeName == "" {
+		rangeName = "7d"
+	}
+	durations := map[string]time.Duration{
+		"24h": 24 * time.Hour,
+		"7d":  7 * 24 * time.Hour,
+		"30d": 30 * 24 * time.Hour,
+	}
+	duration, ok := durations[rangeName]
+	if !ok {
+		s.fail(w, http.StatusBadRequest, CodeInvalidInput, "Unsupported statistics range.", requestID)
+		return
+	}
+	reader, ok := s.cfg.Accounts.(accountStatisticsReader)
+	if !ok {
+		s.fail(w, http.StatusServiceUnavailable, CodeWorkerUnavail, "Account statistics are unavailable.", requestID)
+		return
+	}
+	to := s.cfg.Now().UTC()
+	from := to.Add(-duration)
+	stats, err := reader.AccountStatistics(r.Context(), account.ID, from, to)
+	if err != nil {
+		s.storeError(w, "account_statistics", err, requestID)
+		return
+	}
+	writeJSON(w, http.StatusOK, envelope{
+		Data: accountStatisticsData{
+			Range: rangeName, From: from, To: to,
+			Sends: sendStats{Sent: stats.SendSent, Failed: stats.SendFailed, Unknown: stats.SendUnknown, Pending: stats.SendPending},
+			Connection: connectionStats{
+				Samples: stats.ConnectionSamples, ConnectedSamples: stats.ConnectedSamples,
+				CollectionFrom: stats.ConnectionCollectionFrom,
+			},
+		},
+		Meta: metaFor(requestID, to),
+	})
+}
+
+// listAccounts serves GET /api/v1/telegram/accounts.
 //
 // The listing is the caller's own accounts and nothing else. It carries no
 // session bytes, no phone number in the clear and no credential of any kind.
@@ -119,7 +240,7 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request, owner int6
 		views = append(views, s.accountViewOf(r.Context(), a, s.accountChannelCount(r.Context(), a.ID)))
 	}
 	writeJSON(w, http.StatusOK, envelope{
-		Data: map[string]any{"accounts": views},
+		Data: accountListData{Accounts: views},
 		Meta: metaFor(requestID, s.cfg.Now()),
 	})
 }
@@ -146,7 +267,7 @@ func (s *Server) accountChannels() AccountChannels {
 	return store
 }
 
-// accountResource serves GET and DELETE /api/v1/me/telegram-accounts/{account_id}.
+// accountResource serves GET and DELETE /api/v1/telegram/accounts/{account_id}.
 func (s *Server) accountResource(w http.ResponseWriter, r *http.Request, owner int64, id, requestID string) {
 	rec, err := s.cfg.Accounts.ByID(r.Context(), owner, id)
 	if err != nil {
@@ -160,25 +281,11 @@ func (s *Server) accountResource(w http.ResponseWriter, r *http.Request, owner i
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, envelope{
-			Data: map[string]any{"account": s.accountViewOf(r.Context(), rec, s.accountChannelCount(r.Context(), rec.ID))},
+			Data: accountData{Account: s.accountViewOf(r.Context(), rec, s.accountChannelCount(r.Context(), rec.ID))},
 			Meta: metaFor(requestID, s.cfg.Now()),
 		})
 	case http.MethodDelete:
-		if !s.stopAccountRunner(w, r.Context(), owner, rec.ID, requestID) {
-			return
-		}
-		if err := s.cfg.Accounts.Delete(r.Context(), owner, id); err != nil {
-			s.storeError(w, "delete_account", err, requestID)
-			return
-		}
-		rec.Status = channelstore.AccountStatusRemoved
-		if !s.clearAccountSession(w, r.Context(), owner, rec, requestID) {
-			return
-		}
-		writeJSON(w, http.StatusOK, envelope{
-			Data: map[string]any{"deleted": true, "id": rec.ID},
-			Meta: metaFor(requestID, s.cfg.Now()),
-		})
+		s.retireAccount(w, r, owner, rec, requestID)
 	default:
 		w.Header().Set("Allow", "GET, DELETE")
 		s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed,
@@ -211,7 +318,8 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request, owner int
 	case "disconnect":
 		status = channelstore.AccountStatusDisconnected
 	case "logout":
-		status = channelstore.AccountStatusAuthenticationRequired
+		s.retireAccount(w, r, owner, rec, requestID)
+		return
 	default:
 		s.notFound(w, requestID)
 		return
@@ -228,7 +336,28 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request, owner int
 		return
 	}
 	writeJSON(w, http.StatusOK, envelope{
-		Data: map[string]any{"id": rec.ID, "status": status},
+		Data: accountActionData{ID: rec.ID, Status: status},
+		Meta: metaFor(requestID, s.cfg.Now()),
+	})
+}
+
+func (s *Server) retireAccount(w http.ResponseWriter, r *http.Request, owner int64, rec channelstore.Account, requestID string) {
+	if !s.stopAccountRunner(w, r.Context(), owner, rec.ID, requestID) {
+		return
+	}
+	// Clear the account's local session before soft-removal. If either local
+	// cleanup or the database retirement fails, the account remains addressable
+	// for a safe retry; cleanup is account-specific and idempotent.
+	rec.Status = channelstore.AccountStatusRemoved
+	if !s.clearAccountSession(w, r.Context(), owner, rec, requestID) {
+		return
+	}
+	if err := s.cfg.Accounts.Delete(r.Context(), owner, rec.ID); err != nil {
+		s.storeError(w, "retire_account", err, requestID)
+		return
+	}
+	writeJSON(w, http.StatusOK, envelope{
+		Data: accountDeleteData{Deleted: true, ID: rec.ID},
 		Meta: metaFor(requestID, s.cfg.Now()),
 	})
 }
@@ -273,18 +402,16 @@ func (s *Server) clearAccountSession(
 	return true
 }
 
-// serveLogin serves the login attempt family under the account routes.
+// loginAttempts serves the temporary login-attempt resource family.
 //
 // Telesync web authentication and MTProto authentication stay two separate
 // systems: this is the second, and it never issues an application token.
-func (s *Server) serveLogin(w http.ResponseWriter, r *http.Request, owner int64, rest []string, requestID string) {
-	// "start" is a route, not an attempt id. Handle it before the generic
-	// attempt-id branch so POST /login/start starts an attempt.
-	if len(rest) == 1 && rest[0] == "start" {
+func (s *Server) loginAttempts(w http.ResponseWriter, r *http.Request, owner int64, rest []string, requestID string) {
+	if len(rest) == 0 {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed,
-				"Starting a login must be sent as POST.", requestID)
+				"Creating a login attempt must be sent as POST.", requestID)
 			return
 		}
 		if s.cfg.Logins == nil {
@@ -295,59 +422,46 @@ func (s *Server) serveLogin(w http.ResponseWriter, r *http.Request, owner int64,
 		s.startLogin(w, r, owner, requestID)
 		return
 	}
-
-	// An attempt is named by its id, and ids are not guessable: a request for
-	// one this deployment does not hold answers 404 whether or not a login
-	// service is configured at all. Anything else would let a guessed id tell a
-	// caller whether login exists here.
-	if len(rest) > 0 {
+	if len(rest) == 1 {
 		attemptID := rest[0]
-		if len(rest) == 1 {
-			if r.Method != http.MethodGet {
-				w.Header().Set("Allow", http.MethodGet)
-				s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed,
-					"Reading a login attempt is only GET.", requestID)
-				return
-			}
+		switch r.Method {
+		case http.MethodGet:
 			if s.cfg.Logins == nil {
 				s.fail(w, http.StatusNotFound, CodeLoginAttemptInvalid,
 					"No login attempt of yours has that id.", requestID)
 				return
 			}
 			s.loginStatus(w, r, owner, attemptID, requestID)
-			return
-		}
-		if len(rest) == 2 {
-			if r.Method != http.MethodPost {
-				w.Header().Set("Allow", http.MethodPost)
-				s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed,
-					"This login step changes state and must be sent as POST.", requestID)
-				return
-			}
+		case http.MethodDelete:
 			if s.cfg.Logins == nil {
 				s.fail(w, http.StatusNotFound, CodeLoginAttemptInvalid,
 					"No login attempt of yours has that id.", requestID)
 				return
 			}
-			s.loginStep(w, r, owner, attemptID, rest[1], requestID)
+			s.cancelLogin(w, r, owner, attemptID, requestID)
+		default:
+			w.Header().Set("Allow", "GET, DELETE")
+			s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed,
+				"A login attempt supports GET and DELETE.", requestID)
+		}
+		return
+	}
+	if len(rest) == 2 {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed,
+				"Submitting a login step must be sent as POST.", requestID)
 			return
 		}
-		s.notFound(w, requestID)
+		if s.cfg.Logins == nil {
+			s.fail(w, http.StatusNotFound, CodeLoginAttemptInvalid,
+				"No login attempt of yours has that id.", requestID)
+			return
+		}
+		s.loginStep(w, r, owner, rest[0], rest[1], requestID)
 		return
 	}
-
-	if s.cfg.Logins == nil {
-		s.fail(w, http.StatusServiceUnavailable, CodeLoginNotConfigured,
-			"Telegram login is not configured in this deployment.", requestID)
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed,
-			"Starting a login must be sent as POST.", requestID)
-		return
-	}
-	s.startLogin(w, r, owner, requestID)
+	s.notFound(w, requestID)
 }
 
 // loginStartRequest begins one login.
@@ -359,6 +473,14 @@ type loginStartRequest struct {
 	NetworkType string `json:"network_type,omitempty"`
 	Method      string `json:"method"`
 	Phone       string `json:"phone_number"`
+}
+
+type submitLoginCodeRequest struct {
+	Code string `json:"code"`
+}
+
+type submitLoginPasswordRequest struct {
+	Password string `json:"password"`
 }
 
 // loginNetworkType resolves a configured, enabled server key into the
@@ -382,7 +504,7 @@ func (s *Server) loginNetworkType(serverKey string) (string, bool) {
 	return "", false
 }
 
-// startLogin serves POST /api/v1/me/telegram-accounts/login/start.
+// startLogin creates POST /api/v1/telegram/login-attempts.
 func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, owner int64, requestID string) {
 	var req loginStartRequest
 	if err := decodeJSONBody(w, r, &req); err != nil {
@@ -410,6 +532,7 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, owner int64,
 	if method == "" {
 		method = accountauth.MethodPhone
 	}
+	req.Phone = phone.ASCIIDigits(req.Phone)
 	if method == accountauth.MethodPhone && strings.TrimSpace(req.Phone) == "" {
 		s.fail(w, http.StatusBadRequest, CodeInvalidInput,
 			"phone_number is required for phone login.", requestID)
@@ -426,12 +549,12 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, owner int64,
 		return
 	}
 	writeJSON(w, http.StatusCreated, envelope{
-		Data: map[string]any{"attempt": loginAttemptViewOf(attempt)},
+		Data: loginAttemptData{Attempt: loginAttemptViewOf(attempt)},
 		Meta: metaFor(requestID, s.cfg.Now()),
 	})
 }
 
-// loginStatus serves GET /api/v1/me/telegram-accounts/login/{attempt_id}.
+// loginStatus serves GET /api/v1/telegram/login-attempts/{attempt_id}.
 func (s *Server) loginStatus(w http.ResponseWriter, r *http.Request, owner int64, attemptID, requestID string) {
 	attempt, err := s.cfg.Logins.Status(r.Context(), owner, attemptID)
 	if err != nil {
@@ -439,18 +562,16 @@ func (s *Server) loginStatus(w http.ResponseWriter, r *http.Request, owner int64
 		return
 	}
 	writeJSON(w, http.StatusOK, envelope{
-		Data: map[string]any{"attempt": loginAttemptViewOf(attempt)},
+		Data: loginAttemptData{Attempt: loginAttemptViewOf(attempt)},
 		Meta: metaFor(requestID, s.cfg.Now()),
 	})
 }
 
-// loginStep serves the three steps a login attempt accepts.
+// loginStep serves code and password submissions for a login attempt.
 func (s *Server) loginStep(w http.ResponseWriter, r *http.Request, owner int64, attemptID, step, requestID string) {
 	switch step {
 	case "code":
-		var req struct {
-			Code string `json:"code"`
-		}
+		var req submitLoginCodeRequest
 		if err := decodeJSONBody(w, r, &req); err != nil {
 			s.fail(w, statusOfBodyError(err), CodeInvalidInput, err.Error(), requestID)
 			return
@@ -462,13 +583,11 @@ func (s *Server) loginStep(w http.ResponseWriter, r *http.Request, owner int64, 
 		}
 		s.accountAuthorized(r.Context(), owner, attempt)
 		writeJSON(w, http.StatusOK, envelope{
-			Data: map[string]any{"attempt": loginAttemptViewOf(attempt)},
+			Data: loginAttemptData{Attempt: loginAttemptViewOf(attempt)},
 			Meta: metaFor(requestID, s.cfg.Now()),
 		})
 	case "password":
-		var req struct {
-			Password string `json:"password"`
-		}
+		var req submitLoginPasswordRequest
 		if err := decodeJSONBody(w, r, &req); err != nil {
 			s.fail(w, statusOfBodyError(err), CodeInvalidInput, err.Error(), requestID)
 			return
@@ -480,16 +599,7 @@ func (s *Server) loginStep(w http.ResponseWriter, r *http.Request, owner int64, 
 		}
 		s.accountAuthorized(r.Context(), owner, attempt)
 		writeJSON(w, http.StatusOK, envelope{
-			Data: map[string]any{"attempt": loginAttemptViewOf(attempt)},
-			Meta: metaFor(requestID, s.cfg.Now()),
-		})
-	case "cancel":
-		if err := s.cfg.Logins.Cancel(r.Context(), owner, attemptID); err != nil {
-			s.loginError(w, err, requestID)
-			return
-		}
-		writeJSON(w, http.StatusOK, envelope{
-			Data: map[string]any{"canceled": true, "id": attemptID},
+			Data: loginAttemptData{Attempt: loginAttemptViewOf(attempt)},
 			Meta: metaFor(requestID, s.cfg.Now()),
 		})
 	default:
@@ -497,32 +607,65 @@ func (s *Server) loginStep(w http.ResponseWriter, r *http.Request, owner int64, 
 	}
 }
 
+func (s *Server) cancelLogin(w http.ResponseWriter, r *http.Request, owner int64, attemptID, requestID string) {
+	if err := s.cfg.Logins.Cancel(r.Context(), owner, attemptID); err != nil {
+		s.loginError(w, err, requestID)
+		return
+	}
+	writeJSON(w, http.StatusOK, envelope{
+		Data: loginAttemptCancelData{Canceled: true, ID: attemptID},
+		Meta: metaFor(requestID, s.cfg.Now()),
+	})
+}
+
 // loginAttemptViewOf is the public shape of one login attempt.
 //
 // It carries what the user needs to see what to do next, and nothing else: no
 // code, no password, no QR token, and no submission counter a brute force could
 // read.
-func loginAttemptViewOf(a accountauth.LoginAttempt) map[string]any {
-	return map[string]any{
-		"id":            a.ID,
-		"server_key":    a.ServerKey,
-		"network_type":  a.NetworkType,
-		"method":        a.Method,
-		"state":         a.State,
-		"next_step":     a.NextStep,
-		"account_id":    a.AccountID,
-		"phone_masked":  a.PhoneMasked,
-		"delivery":      a.Delivery,
-		"code_length":   a.CodeLength,
-		"error_code":    a.ErrorCode,
-		"expires_at":    RFC3339String(a.ExpiresAt),
-		"resend_after":  formatTime(a.ResendAfter),
-		"created_at":    RFC3339String(a.CreatedAt),
-		"updated_at":    RFC3339String(a.UpdatedAt),
-		"authorized_at": formatTime(a.AuthorizedAt),
-		"has_qr":        a.QRToken != "",
-		"qr_expires_at": formatTime(a.QRExpiresAt),
-		"delivery_hint": sanitizeHint(a.DeliveryHint),
+type loginAttemptView struct {
+	ID           string `json:"id"`
+	ServerKey    string `json:"server_key"`
+	NetworkType  string `json:"network_type"`
+	Method       string `json:"method"`
+	State        string `json:"state"`
+	NextStep     string `json:"next_step"`
+	AccountID    string `json:"account_id,omitempty"`
+	PhoneMasked  string `json:"phone_masked,omitempty"`
+	Delivery     string `json:"delivery,omitempty"`
+	CodeLength   int    `json:"code_length,omitempty"`
+	ErrorCode    string `json:"error_code,omitempty"`
+	ExpiresAt    string `json:"expires_at"`
+	ResendAfter  any    `json:"resend_after"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+	AuthorizedAt any    `json:"authorized_at"`
+	HasQR        bool   `json:"has_qr"`
+	QRExpiresAt  any    `json:"qr_expires_at"`
+	DeliveryHint string `json:"delivery_hint,omitempty"`
+}
+
+func loginAttemptViewOf(a accountauth.LoginAttempt) loginAttemptView {
+	return loginAttemptView{
+		ID:           a.ID,
+		ServerKey:    a.ServerKey,
+		NetworkType:  a.NetworkType,
+		Method:       a.Method,
+		State:        a.State,
+		NextStep:     a.NextStep,
+		AccountID:    a.AccountID,
+		PhoneMasked:  a.PhoneMasked,
+		Delivery:     a.Delivery,
+		CodeLength:   a.CodeLength,
+		ErrorCode:    a.ErrorCode,
+		ExpiresAt:    RFC3339String(a.ExpiresAt),
+		ResendAfter:  formatTime(a.ResendAfter),
+		CreatedAt:    RFC3339String(a.CreatedAt),
+		UpdatedAt:    RFC3339String(a.UpdatedAt),
+		AuthorizedAt: formatTime(a.AuthorizedAt),
+		HasQR:        a.QRToken != "",
+		QRExpiresAt:  formatTime(a.QRExpiresAt),
+		DeliveryHint: sanitizeHint(a.DeliveryHint),
 	}
 }
 
@@ -647,6 +790,10 @@ func (s *Server) accountsResource(w http.ResponseWriter, r *http.Request, reques
 		s.notFound(w, requestID)
 		return
 	}
+	if isChannelCopyRoute(segments) {
+		s.channelCopyRoute(ctx, w, r, accountID, segments, requestID)
+		return
+	}
 	// A numeric Telegram id is usable through this account only when that
 	// account has its own local registration. Global application visibility
 	// cannot substitute for account ownership. Joining is the one exception:
@@ -671,7 +818,7 @@ func (s *Server) accountsResource(w http.ResponseWriter, r *http.Request, reques
 	// the account id where the key was, so it reuses the whole router.
 	inner := "/api/v1/telegram/" + accountID + "/" + strings.Join(segments[1:], "/")
 	rewritten := r.Clone(ctx)
-	rewritten.URL.Path = s.cfg.BasePath + inner
+	rewritten.URL.Path = inner
 	rewritten = withRouteSelector(rewritten, "accounts/"+accountID)
 	routeSegments := append([]string{accountID}, segments[1:]...)
 	s.routeTelegram(ctx, w, rewritten, req.accountID, req.serverKey, worker, resource, routeSegments, requestID)

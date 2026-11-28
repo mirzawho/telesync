@@ -55,7 +55,7 @@ export CAT_RSA_KEY='<absolute path to its RSA public key PEM>'
 make build
 ```
 
-This builds the panel, regenerates `docs/api`, and produces `bin/telesync`
+This builds the panel and produces `bin/telesync`
 carrying both. `./bin/telesync` with no arguments writes a starter config to
 `~/.telesync/config.json` if there is none.
 
@@ -172,7 +172,7 @@ make admin
 Then log in and keep the token:
 
 ```bash
-export API=http://127.0.0.1:8080/admin/api/v1
+export API=http://127.0.0.1:8080/api/v1
 TOKEN=$(curl -s -X POST "$API/auth/login" \
   -H 'Content-Type: application/json' \
   -d '{"username":"<admin username>","password":"<admin password>"}' | jq -r .access_token)

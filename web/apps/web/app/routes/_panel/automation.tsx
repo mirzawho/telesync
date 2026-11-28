@@ -5,15 +5,21 @@ import {
   useLocation,
   useNavigate,
   useNavigation,
+  useRevalidator,
   useSearchParams,
   useSubmit,
 } from "react-router"
 import { PlusIcon, WebhookIcon, WorkflowIcon } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
-import { faDigits } from "@/components/persian-digits"
-import { SearchInput } from "@/components/search-input"
-import { EmptyState, ErrorState, LoadingState } from "@/components/states"
+import { DataPagination } from "@/components/data-pagination"
+import { DataToolbar } from "@/components/data-toolbar"
+import {
+  EmptyState,
+  EmptyStateSurface,
+  ErrorState,
+  LoadingState,
+} from "@/components/states"
 import {
   testOutcomeOf,
   WebhooksTable,
@@ -42,8 +48,15 @@ import {
   loginRedirect,
 } from "@/lib/automation-access"
 import { canManageWebhooks } from "@/components/automation/webhook-access"
-import { apiRequest, errorMessage } from "@/lib/api"
+import { apiRequest, errorMessage, isConnectionError } from "@/lib/api"
 import { PageShell, PageError, pageMeta, section } from "@/lib/page"
+import { pageCorrectionHref } from "@/lib/pagination"
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
+  pageParams,
+  readPageSize,
+} from "@/lib/pagination"
 import { requireSession } from "@/lib/session"
 import { requestURL, strip } from "@/path"
 import { Button } from "@workspace/ui/components/button"
@@ -64,7 +77,7 @@ export const handle = section("اتوماسیون")
 // One page of the open collection. The backend pages both lists itself and
 // answers `total`, `total_pages` and `has_more`, so this is the size of a
 // request, never the size of what the page pretends to hold.
-const PAGE_SIZE = 20
+const PAGE_SIZE = DEFAULT_PAGE_SIZE
 
 // How long a typed search sits still before it is sent. Short enough to feel
 // like typing, long enough that a fast typist makes one request, not one per
@@ -83,6 +96,7 @@ export type Tab = typeof TAB_WEBHOOKS | typeof TAB_WORKFLOWS
 export type ListingFrame = {
   q: string
   page: number
+  pageSize?: number
   total: number | null
   totalPages: number | null
   hasMore: boolean
@@ -113,28 +127,35 @@ export function readTab(raw: string | null): Tab {
 // the page of the result are three separate facts, so leaving one out is what
 // means "the default of that one" — which is what makes a search start back at
 // the first page and a plain tab change keep its own page and query.
-export function viewParams(tab: Tab, q: string, page: number): URLSearchParams {
+export function viewParams(
+  tab: Tab,
+  q: string,
+  page: number,
+  requestedPageSize?: number
+): URLSearchParams {
+  const pageSize = requestedPageSize ?? PAGE_SIZE
   const next = new URLSearchParams()
   if (tab !== TAB_WEBHOOKS) next.set("tab", tab)
   const query = q.trim()
   if (query) next.set("q", query)
   if (page > 1) next.set("page", String(page))
+  if (pageSize !== PAGE_SIZE) next.set("per_page", String(pageSize))
   return next
 }
 
 // A search is a new look at a collection, so it starts at its first page.
-export function searchView(tab: Tab, q: string): URLSearchParams {
-  return viewParams(tab, q, 1)
-}
-
-const hrefOf = (params: URLSearchParams) => {
-  const query = params.toString()
-  return query ? `?${query}` : "?"
+export function searchView(
+  tab: Tab,
+  q: string,
+  requestedPageSize?: number
+): URLSearchParams {
+  const pageSize = requestedPageSize ?? PAGE_SIZE
+  return viewParams(tab, q, 1, pageSize)
 }
 
 export async function clientLoader({
   request,
-}: Route.LoaderArgs): Promise<LoaderData> {
+}: Route.LoaderArgs): Promise<LoaderData | Response> {
   const { token, me } = await requireSession(request)
   // A restricted administrator is told so from the session itself: this page
   // must never fall back to a silently empty view because the calls returned
@@ -146,6 +167,7 @@ export async function clientLoader({
   const tab = readTab(url.searchParams.get("tab"))
   const q = (url.searchParams.get("q") ?? "").trim()
   const page = positiveInt(url.searchParams.get("page"))
+  const pageSize = readPageSize(url.searchParams.get("per_page"))
 
   try {
     // Only the open collection is read, and only its own query is sent with it.
@@ -155,15 +177,14 @@ export async function clientLoader({
       apiRequest<unknown>(
         "GET",
         tab === TAB_WEBHOOKS ? automationApi.webhooks : automationApi.workflows,
-        { token, query: { page, per_page: PAGE_SIZE, q: q || undefined } }
+        { token, query: { page, per_page: pageSize, q: q || undefined } }
       ),
       apiRequest<{
         channels?: { id: number; title: string; client_key?: string }[]
-      }>(
-        "GET",
-        "/local/channels",
-        { token, query: { page: 1, per_page: 100 } }
-      ),
+      }>("GET", "/local/channels", {
+        token,
+        query: { page: 1, per_page: 100 },
+      }),
     ])
     // A row names its source channel by title, and the id is a local
     // managed_channels.id, so the labels come from the stored channel rows.
@@ -174,11 +195,22 @@ export async function clientLoader({
         clientKey: channel.client_key ?? "",
       })
     )
+    const total = list.meta.total ?? null
+    const totalPages = list.meta.total_pages ?? null
+    const correction = pageCorrectionHref(
+      url,
+      page,
+      pageSize,
+      total,
+      totalPages
+    )
+    if (correction) return redirect(strip(correction))
     const frame: ListingFrame = {
       q,
       page,
-      total: list.meta.total ?? null,
-      totalPages: list.meta.total_pages ?? null,
+      pageSize,
+      total,
+      totalPages,
       hasMore: list.meta.has_more ?? false,
       canManage:
         tab === TAB_WEBHOOKS
@@ -218,6 +250,7 @@ const rowIntents = new Set([
 
 interface ActionData {
   error?: string
+  connectionError?: boolean
   intent?: string
   testResult?: TestOutcome
 }
@@ -238,22 +271,33 @@ export async function clientAction({
   // Every answer that changed something comes back to the view the row was on,
   // so the table is re-read from the server rather than flipped in place.
   const back = () =>
-    redirect(strip(`${requestURL(request).pathname}${requestURL(request).search}`))
+    redirect(
+      strip(`${requestURL(request).pathname}${requestURL(request).search}`)
+    )
 
   try {
     if (intent === "webhook-test") {
       // A test is not a delivery and the service records nothing for it, so the
       // outcome comes back from this one response. Reporting it as history
       // would claim a record the store never wrote.
-      const sent = await apiRequest<unknown>("POST", automationApi.testWebhook(id), {
-        token,
-      })
-      return { intent, testResult: testOutcomeOf(readDeliveryRecord(sent.data)) }
+      const sent = await apiRequest<unknown>(
+        "POST",
+        automationApi.testWebhook(id),
+        {
+          token,
+        }
+      )
+      return {
+        intent,
+        testResult: testOutcomeOf(readDeliveryRecord(sent.data)),
+      }
     }
     if (intent === "webhook-delete" || intent === "workflow-delete") {
       await apiRequest(
         "DELETE",
-        intent === "webhook-delete" ? automationApi.webhook(id) : automationApi.workflow(id),
+        intent === "webhook-delete"
+          ? automationApi.webhook(id)
+          : automationApi.workflow(id),
         { token }
       )
       return back()
@@ -262,12 +306,15 @@ export async function clientAction({
     // one-click switch safe to offer in a row.
     await apiRequest(
       "PATCH",
-      intent === "webhook-toggle" ? automationApi.webhook(id) : automationApi.workflow(id),
+      intent === "webhook-toggle"
+        ? automationApi.webhook(id)
+        : automationApi.workflow(id),
       { token, body: { enabled: form.get("enabled") === "true" } }
     )
     return back()
   } catch (error) {
     if (isAuthLost(error)) throw loginRedirect(request)
+    if (isConnectionError(error)) return { intent, connectionError: true }
     if (isForbidden(error)) {
       return { error: "شما مجوز این عمل را ندارید.", intent }
     }
@@ -286,11 +333,7 @@ export async function clientAction({
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
-  return (
-    <PageShell title="اتوماسیون">
-      <PageError error={error} />
-    </PageShell>
-  )
+  return <PageError error={error} title="اتوماسیون" />
 }
 
 export default function AutomationPage({
@@ -298,6 +341,7 @@ export default function AutomationPage({
   actionData,
 }: Route.ComponentProps) {
   const navigation = useNavigation()
+  const revalidator = useRevalidator()
   const { toast } = useToast()
   const submit = useSubmit()
   const navigate = useNavigate()
@@ -324,14 +368,24 @@ export default function AutomationPage({
   // Each tab keeps its own query and page. Switching back to a tab is going
   // back to where it was left, and a query typed for one collection is never
   // carried over to the other.
-  const views = React.useRef<Record<Tab, { q: string; page: number }>>({
+  const views = React.useRef<
+    Record<Tab, { q: string; page: number; pageSize: number }>
+  >({
     [TAB_WEBHOOKS]: {
       q: listing?.tab === TAB_WEBHOOKS ? listing.q : "",
       page: listing?.tab === TAB_WEBHOOKS ? listing.page : 1,
+      pageSize:
+        listing?.tab === TAB_WEBHOOKS
+          ? (listing.pageSize ?? PAGE_SIZE)
+          : PAGE_SIZE,
     },
     [TAB_WORKFLOWS]: {
       q: listing?.tab === TAB_WORKFLOWS ? listing.q : "",
       page: listing?.tab === TAB_WORKFLOWS ? listing.page : 1,
+      pageSize:
+        listing?.tab === TAB_WORKFLOWS
+          ? (listing.pageSize ?? PAGE_SIZE)
+          : PAGE_SIZE,
     },
   })
   // The tab the page last asked for, and the query the address bar already
@@ -342,7 +396,11 @@ export default function AutomationPage({
 
   React.useEffect(() => {
     if (!listing) return
-    views.current[listing.tab] = { q: listing.q, page: listing.page }
+    views.current[listing.tab] = {
+      q: listing.q,
+      page: listing.page,
+      pageSize: listing.pageSize ?? PAGE_SIZE,
+    }
     if (listing.tab !== askedTab.current) {
       askedTab.current = listing.tab
       askedQuery.current = listing.q
@@ -358,24 +416,32 @@ export default function AutomationPage({
     const handle = setTimeout(() => {
       askedQuery.current = search
       askedTab.current = tab
-      views.current[tab] = { q: search, page: 1 }
-      setSearchParams(searchView(tab, search), { preventScrollReset: true })
+      const pageSize = readPageSize(searchParams.get("per_page"))
+      views.current[tab] = { q: search, page: 1, pageSize }
+      setSearchParams(searchView(tab, search, pageSize), {
+        preventScrollReset: true,
+      })
     }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(handle)
-  }, [search, tab, setSearchParams])
+  }, [search, tab, searchParams, setSearchParams])
 
   const onTabChange = (next: Tab) => {
     if (next === tab) return
     views.current[tab] = {
       q: search,
-      page: listing && listing.tab === tab ? listing.page : views.current[tab].page,
+      page:
+        listing && listing.tab === tab ? listing.page : views.current[tab].page,
+      pageSize:
+        listing && listing.tab === tab
+          ? (listing.pageSize ?? PAGE_SIZE)
+          : views.current[tab].pageSize,
     }
     const back = views.current[next]
     askedTab.current = next
     askedQuery.current = back.q
     setTab(next)
     setSearch(back.q)
-    setSearchParams(viewParams(next, back.q, back.page), {
+    setSearchParams(viewParams(next, back.q, back.page, back.pageSize), {
       preventScrollReset: true,
     })
   }
@@ -411,10 +477,12 @@ export default function AutomationPage({
       return
     }
     wasSubmitting.current = false
-    setDeleting(null)
     const pending = pendingIntent.current
     const intent = pending?.intent
     pendingIntent.current = null
+
+    if (actionData?.connectionError) return
+    setDeleting(null)
 
     // A refusal comes back as data, carrying the server's own sentence, and is
     // never reported as a success. A switch the backend refused is shown on its
@@ -490,7 +558,10 @@ export default function AutomationPage({
     )
   }
   const onTest = (webhook: WebhookItem) =>
-    submit({ intent: "webhook-test", id: String(webhook.id) }, { method: "post" })
+    submit(
+      { intent: "webhook-test", id: String(webhook.id) },
+      { method: "post" }
+    )
 
   if (loaderData.status !== "ok") {
     return (
@@ -498,13 +569,15 @@ export default function AutomationPage({
         title="اتوماسیون"
         description="رویدادهای کانال‌ها را به وب‌هوک و ورک‌فلو بسپارید؛ اجراها در پس‌زمینه انجام و ثبت می‌شوند."
       >
-        <ErrorState
-          title={
-            loaderData.status === "forbidden" ? "دسترسی مجاز نیست" : undefined
-          }
-          message={loaderData.message}
-          onRetry={() => window.location.reload()}
-        />
+        {loaderData.status === "forbidden" ? (
+          <ErrorState title="دسترسی مجاز نیست" message={loaderData.message} />
+        ) : (
+          <ErrorState
+            title="بارگذاری اتوماسیون ناموفق بود"
+            message={loaderData.message}
+            onRetry={() => revalidator.revalidate()}
+          />
+        )}
       </PageShell>
     )
   }
@@ -518,7 +591,28 @@ export default function AutomationPage({
         search={search}
         onTabChange={onTabChange}
         onSearchChange={setSearch}
-        hrefForPage={(page) => hrefOf(viewParams(tab, search, page))}
+        onPageChange={(page) =>
+          setSearchParams(
+            viewParams(
+              tab,
+              search,
+              page,
+              listing?.tab === tab
+                ? (listing.pageSize ?? PAGE_SIZE)
+                : readPageSize(searchParams.get("per_page"))
+            ),
+            {
+              preventScrollReset: true,
+            }
+          )
+        }
+        onPageSizeChange={(pageSize) =>
+          setSearchParams(pageParams(searchParams, 1, pageSize), {
+            preventScrollReset: true,
+          })
+        }
+        pageSizeOptions={[...PAGE_SIZE_OPTIONS]}
+        paginationDisabled={navigation.state !== "idle"}
         onEdit={onEdit}
         onToggle={onToggle}
         onDelete={onDelete}
@@ -540,14 +634,16 @@ export default function AutomationPage({
         pending={submitting}
         error={
           deleting && actionData?.intent?.endsWith("-delete")
-            ? actionData.error ?? null
+            ? (actionData.error ?? null)
             : null
         }
         onConfirm={() => {
           if (!deleting) return
           submit(
             {
-              intent: isWebhook(deleting) ? "webhook-delete" : "workflow-delete",
+              intent: isWebhook(deleting)
+                ? "webhook-delete"
+                : "workflow-delete",
               id: String(deleting.id),
             },
             { method: "post" }
@@ -583,7 +679,10 @@ export function AutomationView({
   search,
   onTabChange,
   onSearchChange,
-  hrefForPage,
+  onPageChange,
+  onPageSizeChange: onPageSizeChangeProp,
+  pageSizeOptions: pageSizeOptionsProp,
+  paginationDisabled,
   onEdit,
   onToggle,
   onDelete,
@@ -596,13 +695,18 @@ export function AutomationView({
   search: string
   onTabChange: (tab: Tab) => void
   onSearchChange: (search: string) => void
-  hrefForPage: (page: number) => string
+  onPageChange: (page: number) => void
+  onPageSizeChange?: (pageSize: number) => void
+  pageSizeOptions?: number[]
+  paginationDisabled?: boolean
   onEdit: (webhook: WebhookItem) => void
   onToggle: (item: WebhookItem | WorkflowItem, enabled: boolean) => void
   onDelete: (item: WebhookItem | WorkflowItem) => void
   onTest: (webhook: WebhookItem) => void
   toggleError?: { id: number; message: string } | null
 }) {
+  const onPageSizeChange = onPageSizeChangeProp ?? (() => undefined)
+  const pageSizeOptions = pageSizeOptionsProp ?? [...PAGE_SIZE_OPTIONS]
   // The rows on screen are the ones the address bar asked for. While a
   // different tab's rows are what has arrived, the table says it is loading
   // rather than showing one collection under the other's heading.
@@ -611,7 +715,9 @@ export function AutomationView({
     <PageShell
       title="اتوماسیون"
       description="رویدادهای کانال‌ها را به وب‌هوک و ورک‌فلو بسپارید؛ اجراها در پس‌زمینه انجام و ثبت می‌شوند."
-      actions={<AutomationAddButton tab={tab} canManage={open?.canManage ?? false} />}
+      actions={
+        <AutomationAddButton tab={tab} canManage={open?.canManage ?? false} />
+      }
     >
       <Tabs value={tab} onValueChange={(value) => onTabChange(value as Tab)}>
         <AutomationToolbar
@@ -624,7 +730,10 @@ export function AutomationView({
             <AutomationContent
               listing={open}
               channels={channels}
-              hrefForPage={hrefForPage}
+              onPageChange={onPageChange}
+              onPageSizeChange={onPageSizeChange}
+              pageSizeOptions={pageSizeOptions}
+              paginationDisabled={paginationDisabled}
               onEdit={onEdit}
               onToggle={onToggle}
               onDelete={onDelete}
@@ -639,7 +748,10 @@ export function AutomationView({
             <AutomationContent
               listing={open}
               channels={channels}
-              hrefForPage={hrefForPage}
+              onPageChange={onPageChange}
+              onPageSizeChange={onPageSizeChange}
+              pageSizeOptions={pageSizeOptions}
+              paginationDisabled={paginationDisabled}
               onEdit={onEdit}
               onToggle={onToggle}
               onDelete={onDelete}
@@ -701,23 +813,28 @@ export function AutomationToolbar({
   onSearchChange: (search: string) => void
 }) {
   return (
-    <div className="flex items-center gap-2 sm:gap-3">
-      {/* No className on the triggers: the shared Tabs owns the selected
-          background and shadow, and a page must not restyle it. */}
-      <TabsList className="w-fit shrink-0">
-        <TabsTrigger value={TAB_WEBHOOKS}>وب‌هوک‌ها</TabsTrigger>
-        <TabsTrigger value={TAB_WORKFLOWS}>ورک‌فلوها</TabsTrigger>
-      </TabsList>
-      <SearchInput
-        name="q"
-        value={search}
-        onChange={onSearchChange}
-        placeholder={
-          tab === TAB_WEBHOOKS ? "جستجو در وب‌هوک‌ها..." : "جستجو در ورک‌فلوها..."
-        }
-        className="w-full min-w-0 sm:max-w-sm"
-      />
-    </div>
+    <DataToolbar
+      searchPosition="after-filters"
+      search={{
+        name: "q",
+        value: search,
+        onChange: onSearchChange,
+        placeholder:
+          tab === TAB_WEBHOOKS
+            ? "جستجو در وب‌هوک‌ها..."
+            : "جستجو در ورک‌فلوها...",
+        className: "w-full min-w-0 flex-1 sm:max-w-sm",
+      }}
+      filters={
+        // No className on the triggers: the shared Tabs owns the selected
+        // background and shadow, and a page must not restyle it.
+        <TabsList className="w-fit shrink-0">
+          <TabsTrigger value={TAB_WEBHOOKS}>وب‌هوک‌ها</TabsTrigger>
+          <TabsTrigger value={TAB_WORKFLOWS}>ورک‌فلوها</TabsTrigger>
+        </TabsList>
+      }
+      className="gap-2 sm:gap-3"
+    />
   )
 }
 
@@ -726,7 +843,10 @@ export function AutomationToolbar({
 export function AutomationContent({
   listing,
   channels,
-  hrefForPage,
+  onPageChange,
+  onPageSizeChange: onPageSizeChangeProp,
+  pageSizeOptions: pageSizeOptionsProp,
+  paginationDisabled,
   onEdit,
   onToggle,
   onDelete,
@@ -735,18 +855,23 @@ export function AutomationContent({
 }: {
   listing: Listing
   channels: SourceChannelOption[]
-  hrefForPage: (page: number) => string
+  onPageChange: (page: number) => void
+  onPageSizeChange?: (pageSize: number) => void
+  pageSizeOptions?: number[]
+  paginationDisabled?: boolean
   onEdit: (webhook: WebhookItem) => void
   onToggle: (item: WebhookItem | WorkflowItem, enabled: boolean) => void
   onDelete: (item: WebhookItem | WorkflowItem) => void
   onTest: (webhook: WebhookItem) => void
   toggleError?: { id: number; message: string } | null
 }) {
+  const onPageSizeChange = onPageSizeChangeProp ?? (() => undefined)
+  const pageSizeOptions = pageSizeOptionsProp ?? [...PAGE_SIZE_OPTIONS]
   const titles = new Map<number, string>()
   for (const channel of channels) titles.set(channel.id, channel.label)
   return (
     <div className="flex flex-col gap-4">
-      <div className="rounded-xl border bg-card">
+      <EmptyStateSurface empty={listing.rows.length === 0}>
         {listing.rows.length === 0 ? (
           <EmptyState
             icon={listing.tab === TAB_WEBHOOKS ? WebhookIcon : WorkflowIcon}
@@ -785,8 +910,14 @@ export function AutomationContent({
             toggleError={toggleError}
           />
         )}
-      </div>
-      <AutomationPagination listing={listing} hrefForPage={hrefForPage} />
+      </EmptyStateSurface>
+      <AutomationPagination
+        listing={listing}
+        onPageChange={onPageChange}
+        onPageSizeChange={onPageSizeChange}
+        pageSizeOptions={pageSizeOptions}
+        disabled={paginationDisabled}
+      />
     </div>
   )
 }
@@ -795,41 +926,46 @@ export function AutomationContent({
 // backend counts the collection, so the totals are its own.
 export function AutomationPagination({
   listing,
-  hrefForPage,
+  onPageChange,
+  onPageSizeChange: onPageSizeChangeProp,
+  pageSizeOptions: pageSizeOptionsProp,
+  disabled = false,
 }: {
-  listing: ListingFrame
-  hrefForPage: (page: number) => string
+  listing: Listing
+  onPageChange: (page: number) => void
+  onPageSizeChange?: (pageSize: number) => void
+  pageSizeOptions?: number[]
+  disabled?: boolean
 }) {
-  const previous = listing.page > 1
-  const next = listing.hasMore
-  return (
-    <nav
-      className="flex flex-wrap items-center justify-between gap-2"
-      aria-label="صفحه‌بندی"
-    >
-      <p className="text-xs text-muted-foreground">
-        صفحه {faDigits(listing.page)}
-        {listing.totalPages ? ` از ${faDigits(listing.totalPages)}` : ""}
-        {listing.total === null ? "" : ` · ${faDigits(listing.total)} رکورد`}
-      </p>
-      <div className="flex items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={!previous}
-          render={previous ? <Link to={hrefForPage(listing.page - 1)} /> : undefined}
-        >
-          صفحه قبل
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={!next}
-          render={next ? <Link to={hrefForPage(listing.page + 1)} /> : undefined}
-        >
-          صفحه بعد
-        </Button>
-      </div>
-    </nav>
-  )
+  const onPageSizeChange = onPageSizeChangeProp ?? (() => undefined)
+  const pageSizeOptions = pageSizeOptionsProp ?? [...PAGE_SIZE_OPTIONS]
+  const pageSize = listing.pageSize ?? PAGE_SIZE
+  const pagination =
+    listing.total === null
+      ? {
+          kind: "unknown-total" as const,
+          page: listing.page,
+          pageSize,
+          allowedPageSizes: pageSizeOptions,
+          pageItemCount: listing.rows.length,
+          previousPage: listing.page > 1 ? listing.page - 1 : undefined,
+          nextPage: listing.hasMore ? listing.page + 1 : undefined,
+          disabled,
+          onPageChange,
+          onPageSizeChange,
+        }
+      : {
+          kind: "known-total" as const,
+          page: listing.page,
+          pageSize,
+          allowedPageSizes: pageSizeOptions,
+          pageItemCount: listing.rows.length,
+          total: listing.total,
+          totalPages: listing.totalPages ?? undefined,
+          disabled,
+          onPageChange,
+          onPageSizeChange,
+        }
+
+  return <DataPagination pagination={pagination} />
 }

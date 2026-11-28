@@ -85,7 +85,7 @@ func New(cfg Config) (*Service, error) {
 		events:   cfg.Events,
 		channels: cfg.Channels,
 		reopen:   cfg.Reopen,
-		build:    NewBuilder(cfg.PublicBaseURL, cfg.BasePath),
+		build:    NewBuilder(cfg.PublicBaseURL),
 		secrets:  cfg.Secrets,
 		client:   client,
 		sem:      make(chan struct{}, concurrency),

@@ -18,8 +18,10 @@ import {
   navItemActive,
   navItemFor,
   navItems,
+  mobileNavItems,
   overflowNavItems,
   primaryNavItems,
+  visibleNavGroups,
   visibleNavItems,
 } from "@/lib/nav"
 import { clientLoader as legacyLoader } from "@/routes/_panel/automation-legacy-redirect"
@@ -38,6 +40,7 @@ test("the navigation lists every destination in its one order", () => {
       "/administrators",
       "/accounts",
       "/automation",
+      "/stats",
     ]
   )
   const automation = navItems.find((item) => item.to === "/automation")
@@ -48,32 +51,56 @@ test("the navigation lists every destination in its one order", () => {
   const accounts = navItems.find((item) => item.to === "/accounts")
   assert.equal(accounts?.label, "حساب‌های من")
   assert.equal(accounts?.access, null)
+  const stats = navItems.find((item) => item.to === "/stats")
+  assert.equal(stats?.label, "آمار")
+  assert.equal(stats?.access, null)
+})
+
+test("navigation entries have stable route-derived ids and explicit display order", () => {
+  assert.deepEqual(
+    navItems.map(({ id, order }) => [id, order]),
+    [
+      ["dashboard", 10],
+      ["categories", 20],
+      ["channels", 30],
+      ["wordpress", 40],
+      ["administrators", 50],
+      ["accounts", 60],
+      ["automation", 70],
+      ["stats", 80],
+    ]
+  )
 })
 
 test("the bar keeps five first-class destinations and overflows the rest", () => {
   assert.deepEqual(
     navItems.map((item) => item.placement),
-    ["primary", "primary", "primary", "primary", "primary", "overflow", "overflow"]
+    [
+      "primary",
+      "primary",
+      "primary",
+      "primary",
+      "primary",
+      "overflow",
+      "overflow",
+      "overflow",
+    ]
   )
   const access = {
     channels: true,
     categories: true,
     users: true,
     automation: true,
+    servers: true,
+    stats: true,
   }
   assert.deepEqual(
     primaryNavItems(access).map((item) => item.to),
-    [
-      "/dashboard",
-      "/categories",
-      "/channels",
-      "/wordpress",
-      "/administrators",
-    ]
+    ["/dashboard", "/categories", "/channels", "/wordpress", "/administrators"]
   )
   assert.deepEqual(
     overflowNavItems(access).map((item) => item.to),
-    ["/accounts", "/automation"]
+    ["/accounts", "/automation", "/stats"]
   )
   // The two lists together are the navigation, in its one order.
   assert.deepEqual(
@@ -90,6 +117,8 @@ test("automation is shown only with its access flag", () => {
     categories: true,
     users: true,
     automation: true,
+    servers: true,
+    stats: true,
   })
   assert.deepEqual(
     granted.map((item) => item.to),
@@ -101,6 +130,7 @@ test("automation is shown only with its access flag", () => {
       "/administrators",
       "/accounts",
       "/automation",
+      "/stats",
     ]
   )
   const denied = visibleNavItems({
@@ -108,6 +138,8 @@ test("automation is shown only with its access flag", () => {
     categories: true,
     users: true,
     automation: false,
+    servers: true,
+    stats: true,
   })
   assert.ok(!denied.some((item) => item.to === "/automation"))
   // The destinations without a flag are untouched by the automation one.
@@ -120,18 +152,20 @@ test("automation is shown only with its access flag", () => {
       "/wordpress",
       "/administrators",
       "/accounts",
+      "/stats",
     ]
   )
-  // Taking the flag away leaves accounts as the only overflow item; personal
-  // accounts are nobody's to grant.
+  // Taking the automation flag away leaves the independently granted stats
+  // destination visible; personal accounts are ungated.
   assert.deepEqual(
     overflowNavItems({
       channels: true,
       categories: true,
       users: true,
       automation: false,
+      stats: true,
     }).map((item) => item.to),
-    ["/accounts"]
+    ["/accounts", "/stats"]
   )
 })
 
@@ -146,22 +180,115 @@ test("a summary that omits the flag grants nothing, as everywhere else", () => {
     overflowNavItems({ channels: true, categories: true, users: true }).map(
       (item) => item.to
     ),
-    ["/accounts"]
+    ["/accounts", "/stats"]
   )
 })
 
-test("no access summary at all still shows the whole navigation", () => {
-  assert.equal(visibleNavItems(undefined).length, navItems.length)
-  assert.equal(visibleNavItems({}).length, 3, "only the unguarded items")
-  assert.deepEqual(primaryNavItems({}).map((item) => item.to), [
-    "/dashboard",
-    "/wordpress",
-  ])
-  // Personal accounts are unguarded too: the list is the caller's own by the
-  // API's construction, not by a permission.
+test("the Statistics destination is available without optional permissions", () => {
+  const ordinary = visibleNavItems({
+    channels: false,
+    categories: false,
+    users: false,
+    automation: false,
+    servers: false,
+    stats: false,
+  })
+  const item = ordinary.find((candidate) => candidate.to === "/stats")
+  assert.ok(item, "Statistics is always available to authenticated users")
+  assert.equal(item.access, null)
+})
+
+test("no access summary shows only ungated destinations", () => {
   assert.deepEqual(
-    visibleNavItems({}).map((item) => item.to),
-    ["/dashboard", "/wordpress", "/accounts"]
+    visibleNavItems(undefined).map((item) => item.to),
+    ["/dashboard", "/wordpress", "/accounts", "/stats"]
+  )
+  assert.equal(visibleNavItems({}).length, 4, "the unguarded destinations")
+  assert.deepEqual(
+    primaryNavItems(undefined).map((item) => item.to),
+    ["/dashboard", "/wordpress"]
+  )
+  assert.deepEqual(
+    overflowNavItems(undefined).map((item) => item.to),
+    ["/accounts", "/stats"]
+  )
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(mobileNavItems(undefined)).map(([placement, items]) => [
+        placement,
+        items.map((item) => item.to),
+      ])
+    ),
+    {
+      primary: ["/dashboard", "/wordpress"],
+      overflow: ["/accounts", "/stats"],
+    },
+    "both mobile surfaces come from the same fail-closed model"
+  )
+  assert.deepEqual(
+    visibleNavItems(undefined).map((item) => item.to),
+    ["/dashboard", "/wordpress", "/accounts", "/stats"]
+  )
+})
+
+test("navigation groups have stable order and omit groups with no visible items", () => {
+  assert.deepEqual(
+    visibleNavGroups({
+      channels: true,
+      categories: true,
+      users: true,
+      automation: true,
+      servers: true,
+      stats: true,
+    }).map((group) => [
+      group.id,
+      group.order,
+      group.items.map((item) => item.to),
+    ]),
+    [
+      ["content", 10, ["/dashboard", "/categories", "/channels", "/wordpress"]],
+      ["access", 20, ["/administrators", "/accounts"]],
+      ["operations", 30, ["/automation", "/stats"]],
+    ]
+  )
+  assert.deepEqual(
+    visibleNavGroups(undefined).map((group) => [
+      group.id,
+      group.items.map((item) => item.to),
+    ]),
+    [
+      ["content", ["/dashboard", "/wordpress"]],
+       ["access", ["/accounts"]],
+       ["operations", ["/stats"]],
+    ],
+    "the empty operations group is omitted without changing group order"
+  )
+  assert.deepEqual(
+    visibleNavGroups({
+      channels: true,
+      categories: true,
+      users: true,
+      automation: true,
+      servers: true,
+      stats: true,
+    }).map((group) => group.items.map(({ id, order }) => [id, order])),
+    [
+      [
+        ["dashboard", 10],
+        ["categories", 20],
+        ["channels", 30],
+        ["wordpress", 40],
+      ],
+      [
+        ["administrators", 50],
+        ["accounts", 60],
+      ],
+      [
+        ["automation", 70],
+        ["stats", 80],
+      ],
+    ],
+    "rendered group item order is explicit and stable"
   )
 })
 
@@ -191,7 +318,11 @@ test("every automation screen is under the automation destination", () => {
   // The old destinations keep matching their own subtree and nothing else.
   assert.equal(navItemFor("/channels/2/messages")?.to, "/channels")
   assert.equal(navItemFor("/administrators")?.to, "/administrators")
-  assert.equal(navItemFor("/automatically") ?? null, null, "prefix match is exact")
+  assert.equal(
+    navItemFor("/automatically") ?? null,
+    null,
+    "prefix match is exact"
+  )
   assert.equal(navItemActive("/automatically", "/automation"), false)
   assert.equal(navItemActive("/automation", "/automation"), true)
 })
@@ -207,7 +338,12 @@ type ConfigEntry = {
   file: string
   children?: ConfigEntry[]
 }
-type TestRoute = { path?: string; id: string; file: string; children?: TestRoute[] }
+type TestRoute = {
+  path?: string
+  id: string
+  file: string
+  children?: TestRoute[]
+}
 
 const routeId = (entry: ConfigEntry) =>
   entry.id ?? entry.file.replace(/\.[a-z0-9]+$/i, "")
@@ -247,6 +383,13 @@ function panelRoute(url: string) {
 
 test("the panel's basename is the one the app is served under", () => {
   assert.equal(basename, "/admin/")
+})
+
+test("the admin stats page resolves at /admin/stats", () => {
+  assert.deepEqual(panelRoute("/admin/stats"), {
+    file: "routes/_panel/stats.tsx",
+    params: {},
+  })
 })
 
 // The URLs the automation area is specified by. Each must survive a refresh and
@@ -349,7 +492,10 @@ test("a legacy address answers with where the content lives now", async () => {
   }
   assert.equal(await to("/automation/webhooks"), "/automation?tab=webhooks")
   assert.equal(await to("/automation/workflows"), "/automation?tab=workflows")
-  assert.equal(await to("/automation/webhooks/7"), "/automation/webhooks/7/edit")
+  assert.equal(
+    await to("/automation/webhooks/7"),
+    "/automation/webhooks/7/edit"
+  )
   assert.equal(
     await to("/automation/workflows/12"),
     "/automation/workflows/12/edit"
@@ -366,9 +512,11 @@ test("an id that was never a record is reported, not turned into an editor", asy
   assert.equal(data.status, "missing")
   assert.equal(data.collection, "webhooks")
   assert.equal(
-    (await legacyLoader({
-      request: new Request("http://panel.test/automation/workflows/abc"),
-    } as never) as { collection: string }).collection,
+    (
+      (await legacyLoader({
+        request: new Request("http://panel.test/automation/workflows/abc"),
+      } as never)) as { collection: string }
+    ).collection,
     "workflows"
   )
 })

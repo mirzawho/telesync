@@ -123,6 +123,18 @@ func (f *fakeAccountSupervisor) RunAccounts(ctx context.Context, accounts []supe
 	return nil
 }
 
+type fakeBackgroundRunner struct {
+	started chan struct{}
+	stopped chan struct{}
+}
+
+func (f *fakeBackgroundRunner) Run(ctx context.Context) error {
+	close(f.started)
+	<-ctx.Done()
+	close(f.stopped)
+	return nil
+}
+
 // pipeListener hands out one connection then blocks until closed.
 type pipeListener struct {
 	c    net.Conn
@@ -269,6 +281,45 @@ func TestDaemonStartsAccountRunnersInsteadOfConfiguredClientWorkers(t *testing.T
 	case <-accounts.stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("account workers were not stopped")
+	}
+}
+
+func TestDaemonRunsTelemetryCollectorWithoutHTTPRequestsAndStopsIt(t *testing.T) {
+	cfg := enabledClients("official")
+	runner := &fakeBackgroundRunner{started: make(chan struct{}), stopped: make(chan struct{})}
+	clientConn, serverConn := net.Pipe()
+	ln := newPipeListener(serverConn)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runtime.RunDaemon(ctx, runtime.DaemonOptions{
+			Config:          cfg,
+			TelemetryRunner: runner,
+			Listen:          func(string) (net.Listener, error) { return ln, nil },
+		})
+	}()
+
+	select {
+	case <-runner.started:
+	case <-time.After(5 * time.Second):
+		cancel()
+		_ = clientConn.Close()
+		t.Fatal("telemetry collector did not start without an HTTP request")
+	}
+	cancel()
+	_ = clientConn.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunDaemon: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunDaemon did not stop")
+	}
+	select {
+	case <-runner.stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("telemetry collector was not stopped with the daemon")
 	}
 }
 
@@ -666,8 +717,8 @@ func TestRunWorkerReportsAStartupFailure(t *testing.T) {
 
 func TestServersListsEnabledClientsOnlyAndNeverTheirConfiguration(t *testing.T) {
 	cfg := appconfig.Config{Clients: []appconfig.Client{
-		{Key: "official", Type: appconfig.Official, Enabled: true},
-		{Key: "the-cat", Type: appconfig.Custom, Enabled: true,
+		{Key: "official", Name: "تلگرام رسمی", Type: appconfig.Official, Enabled: true},
+		{Key: "the-cat", Name: "سرور آلفا", Type: appconfig.Custom, Enabled: true,
 			APIHash: "secret-hash", Phone: "+15550001111",
 			Server: &appconfig.Server{Host: "mtproto.example.invalid", Port: 443, DCID: 2}},
 		{Key: "retired", Type: appconfig.Official, Enabled: false},
@@ -678,11 +729,11 @@ func TestServersListsEnabledClientsOnlyAndNeverTheirConfiguration(t *testing.T) 
 	if len(got) != 2 {
 		t.Fatalf("servers = %+v, want the two enabled clients", got)
 	}
-	if got[0].Key != "official" || !got[0].Registered || got[0].Type != "official" {
+	if got[0].Key != "official" || got[0].Name != "تلگرام رسمی" || !got[0].Registered || got[0].Type != "official" {
 		t.Fatalf("official = %+v", got[0])
 	}
 	// Enabled but with no worker built: still selectable, health unknown.
-	if got[1].Key != "the-cat" || got[1].Registered || got[1].Type != "custom" {
+	if got[1].Key != "the-cat" || got[1].Name != "سرور آلفا" || got[1].Registered || got[1].Type != "custom" {
 		t.Fatalf("the-cat = %+v", got[1])
 	}
 

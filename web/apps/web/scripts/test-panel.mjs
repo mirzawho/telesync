@@ -21,25 +21,51 @@ const esbuild = resolve(webDir, "node_modules/.bin/esbuild")
 const outDir = join(appDir, ".test-out-panel")
 
 const tests = [
+  join(appDir, "app/lib/api.endpoint.test.ts"),
+  join(appDir, "app/lib/api.connection-error.test.ts"),
+  join(appDir, "app/lib/page.connection-error.test.tsx"),
   join(appDir, "app/lib/message-entities.test.ts"),
   join(appDir, "app/lib/channel-filter.test.ts"),
   join(appDir, "app/lib/channel-server-filter.test.ts"),
   join(appDir, "app/lib/message-timeline.test.ts"),
   join(appDir, "app/lib/message-albums.test.ts"),
   join(appDir, "app/lib/channel-message-api.test.ts"),
+  join(appDir, "app/lib/channel-copy-api.test.ts"),
   join(appDir, "app/lib/channel-message-permissions.test.ts"),
+  join(appDir, "app/lib/app-state.test.ts"),
+  join(appDir, "app/lib/app-resources.test.ts"),
+  join(appDir, "app/lib/pagination.test.ts"),
   join(appDir, "app/lib/scroll-anchor.test.ts"),
   join(appDir, "app/components/channel-explorer.test.tsx"),
   join(appDir, "app/components/channel-explorer/create-channel-form.test.tsx"),
   join(appDir, "app/routes/_panel/channel-create-legacy.test.ts"),
+  join(appDir, "app/routes/_panel/stats.test.tsx"),
+  join(appDir, "app/routes/_panel/stats-telegram-refactor.red.test.tsx"),
   join(appDir, "app/routes/_panel/channels-account-actions.test.ts"),
   join(appDir, "app/routes/_panel/channel-messages.test.tsx"),
-  join(appDir, "app/components/channel-explorer/channel-information-dialog.test.tsx"),
-  join(appDir, "app/components/channel-explorer/channel-message-composer.test.tsx"),
-  join(appDir, "app/components/channel-explorer/channel-message-edit-composer.test.tsx"),
+  join(
+    appDir,
+    "app/components/channel-explorer/channel-information-dialog.test.tsx"
+  ),
+  join(
+    appDir,
+    "app/components/channel-explorer/channel-message-composer.test.tsx"
+  ),
+  join(appDir, "app/components/channel-explorer/rtl-accessibility.test.tsx"),
+  join(
+    appDir,
+    "app/components/channel-explorer/channel-message-edit-composer.test.tsx"
+  ),
   join(appDir, "app/components/channel-explorer/chat-layout.test.tsx"),
-  join(appDir, "app/components/channel-explorer/channel-message-pending.test.tsx"),
+  join(
+    appDir,
+    "app/components/channel-explorer/channel-message-pending.test.tsx"
+  ),
   join(appDir, "app/components/channel-explorer/message-actions.test.tsx"),
+  join(appDir, "app/components/data-pagination.test.tsx"),
+  join(appDir, "app/components/data-table.test.tsx"),
+  join(appDir, "app/components/data-toolbar.test.tsx"),
+  join(appDir, "app/components/page-header.test.tsx"),
   join(appDir, "app/components/tabs.test.tsx"),
 ]
 
@@ -61,10 +87,10 @@ try {
       "--alias:@=" + join(appDir, "app"),
       "--alias:@workspace/ui=" + join(webDir, "packages/ui/src"),
       // Vite supplies these at build time; node has no import.meta.env.
-      "--define:import.meta.env.BASE_URL=\"/\"",
+      '--define:import.meta.env.BASE_URL="/"',
       "--define:import.meta.env.DEV=false",
       "--define:import.meta.env.PROD=true",
-      "--define:import.meta.env.MODE=\"test\"",
+      '--define:import.meta.env.MODE="test"',
       "--log-level=warning",
     ],
     { stdio: "inherit" }

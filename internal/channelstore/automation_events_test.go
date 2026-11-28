@@ -154,6 +154,37 @@ func TestADuplicateMessageIsNotStoredTwiceButKeepsItsObserver(t *testing.T) {
 	}
 }
 
+func TestEditedMessageRevisionsAreDurableAndReplayDeduplicates(t *testing.T) {
+	store, managedID := automationStore(t)
+	ctx := context.Background()
+	first := eventFor(managedID)
+	first.ID = "evt_edit_1"
+	first.Type = automation.EventMessageEdited
+	first.EventRevision = "revision-1"
+	first.Payload.Message.Text = "first revision"
+	if inserted, err := store.InsertMessageEvent(ctx, first); err != nil || !inserted {
+		t.Fatalf("insert first edit: inserted=%v err=%v", inserted, err)
+	}
+
+	replay := first
+	replay.SourceClientKey = "secondary"
+	if inserted, err := store.InsertMessageEvent(ctx, replay); err != nil || inserted {
+		t.Fatalf("replay first edit: inserted=%v err=%v", inserted, err)
+	}
+
+	second := first
+	second.ID = "evt_edit_2"
+	second.EventRevision = "revision-2"
+	second.Payload.Message.Text = "second revision"
+	if inserted, err := store.InsertMessageEvent(ctx, second); err != nil || !inserted {
+		t.Fatalf("insert second edit: inserted=%v err=%v", inserted, err)
+	}
+	total, err := store.CountAutomationEvents(ctx)
+	if err != nil || total != 2 {
+		t.Fatalf("event count = %d, err=%v; want 2 revisions", total, err)
+	}
+}
+
 func TestTwoAccountsOnOneNetworkProduceOneEvent(t *testing.T) {
 	store, managedID := automationStore(t)
 	ctx := context.Background()

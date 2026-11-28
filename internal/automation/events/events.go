@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -62,7 +63,8 @@ func Identity(accountID string, eventType automation.EventType, networkKey strin
 type Source struct {
 	// ClientKey is the connection that observed the message. It is recorded as
 	// a possible media reader and is not part of the event identity.
-	ClientKey string
+	ClientKey  string
+	UpdateType string
 	// AccountID is the user-owned account that connection belongs to. It scopes
 	// the event identity and is what makes two users' subscriptions independent.
 	AccountID string
@@ -112,9 +114,20 @@ func (s Source) Event() automation.MessageEvent {
 	// reports the event as quarantined — which looks like a quiet system rather
 	// than a dead one. The owner comes from the registration that resolved this
 	// observation, so it is the account's real owner and not a second lookup.
+	eventType := automation.EventMessageCreated
+	id := Identity(s.AccountID, eventType, s.NetworkKey, s.TelegramChannelID, int64(s.Message.ID))
+	revision := ""
+	if s.UpdateType == "edited" {
+		eventType = automation.EventMessageEdited
+		content, _ := json.Marshal(s.Message)
+		sum := sha256.Sum256(content)
+		revision = hex.EncodeToString(sum[:16])
+		id = Identity(s.AccountID, eventType, s.NetworkKey, s.TelegramChannelID, int64(s.Message.ID)) + "_" + revision
+	}
 	return automation.MessageEvent{
-		ID:                Identity(s.AccountID, automation.EventMessageCreated, s.NetworkKey, s.TelegramChannelID, int64(s.Message.ID)),
-		Type:              automation.EventMessageCreated,
+		ID:                id,
+		Type:              eventType,
+		EventRevision:     revision,
 		NetworkKey:        s.NetworkKey,
 		SourceClientKey:   s.ClientKey,
 		AccountID:         s.AccountID,
@@ -161,7 +174,14 @@ type Ingestor struct {
 	webhooks  automation.WebhookSubscriptions
 	workflows automation.WorkflowLookup
 	outbound  automation.OutboundMarker
+	edits     SourceEditPropagator
 	logf      func(format string, args ...any)
+}
+
+// SourceEditPropagator schedules edits for destination messages that have a
+// durable source-to-destination mapping.
+type SourceEditPropagator interface {
+	PropagateSourceEdit(context.Context, automation.MessageEvent) error
 }
 
 // NewIngestor wires the fan-out. Any of the last four may be nil in a test
@@ -185,6 +205,13 @@ func (i *Ingestor) WithLogf(logf func(format string, args ...any)) *Ingestor {
 	if logf != nil {
 		i.logf = logf
 	}
+	return i
+}
+
+// WithSourceEditPropagator connects edit observations to copy mappings without
+// making creation subscribers react to edit events.
+func (i *Ingestor) WithSourceEditPropagator(propagator SourceEditPropagator) *Ingestor {
+	i.edits = propagator
 	return i
 }
 
@@ -221,7 +248,7 @@ func (i *Ingestor) Ingest(ctx context.Context, event automation.MessageEvent) (O
 	if err != nil {
 		return "", fmt.Errorf("events: insert %s: %w", event.ID, err)
 	}
-	if !inserted {
+	if !inserted && event.Type != automation.EventMessageEdited {
 		// Already known. The store recorded this observer against the existing
 		// event, so nothing is lost by not fanning out again.
 		return OutcomeDuplicate, nil
@@ -231,6 +258,19 @@ func (i *Ingestor) Ingest(ctx context.Context, event automation.MessageEvent) (O
 	if !owner.Bound() {
 		i.logf("events: event %s has no owning account; stored but not scheduled", event.ID)
 		return OutcomeQuarantined, nil
+	}
+
+	if event.Type == automation.EventMessageEdited {
+		if i.edits == nil {
+			return OutcomeInserted, nil
+		}
+		if err := i.edits.PropagateSourceEdit(ctx, event); err != nil {
+			return OutcomeInserted, fmt.Errorf("events: propagate edit %s: %w", event.ID, err)
+		}
+		if inserted {
+			return OutcomeInserted, nil
+		}
+		return OutcomeDuplicate, nil
 	}
 
 	if err := i.fanOut(ctx, event); err != nil {
@@ -247,6 +287,12 @@ func (i *Ingestor) Ingest(ctx context.Context, event automation.MessageEvent) (O
 // a worker is claimed against, so a workflow scheduled for one user can never
 // be executed by another user's session.
 func (i *Ingestor) fanOut(ctx context.Context, event automation.MessageEvent) error {
+	if event.Type == automation.EventMessageEdited {
+		// Edited source messages must never re-run create subscribers (AI,
+		// webhooks or publish workflows). The destination mapping handler is
+		// installed separately once copy propagation is enabled.
+		return nil
+	}
 	var problems []string
 	owner := automation.Owner{
 		OwnerUserID: event.AccountOwnerUserID(),

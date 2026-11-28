@@ -104,9 +104,9 @@ func (s *Service) PublishTelegram(ctx context.Context, a Actor, clientKey string
 		}
 		result, sendErr := albumWorker.SendAlbum(ctx, album)
 		if sendErr != nil {
-			status, failure := classifySend(sendErr, true)
-			s.finishPublish(ctx, operation, status, "", failure.Code)
-			return TelegramResult{}, failure
+		status, failure := classifySend(sendErr, true)
+		s.finishPublish(ctx, operation, status, "", failure.Code)
+		return TelegramResult{}, withRetryAfter(failure, sendErr)
 		}
 		if len(result.Messages) != len(album.Items) || result.GroupedID == "" {
 			failure := &Error{http.StatusConflict, CodePublishUnknown,
@@ -152,7 +152,7 @@ func (s *Service) PublishTelegram(ctx context.Context, a Actor, clientKey string
 			failure.Message = messageFor(sendErr, failure.Code)
 		}
 		s.finishPublish(ctx, operation, status, "", failure.Code)
-		return TelegramResult{}, failure
+		return TelegramResult{}, withRetryAfter(failure, sendErr)
 	}
 
 	body := map[string]any{

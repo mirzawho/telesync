@@ -164,6 +164,9 @@ func (s *Service) buildAlbumSend(ctx context.Context, source sourceMessage, req 
 }
 
 func albumRandomID(req Request, messageID int) int64 {
+	if id := req.RandomIDs[messageID]; id != 0 {
+		return id
+	}
 	key := requestHash(req) + ":" + strconv.Itoa(messageID)
 	sum := sha256.Sum256([]byte(key))
 	id := int64(binary.LittleEndian.Uint64(sum[:8]))
@@ -296,6 +299,9 @@ func sanitiseFileName(name string) string {
 // resend. A request that carries an idempotency key gets a stable id, so a retry
 // cannot post twice even if the operation record is lost.
 func randomIDFor(req Request) int64 {
+	if req.RandomID != 0 {
+		return req.RandomID
+	}
 	key := requestHash(req)
 	sum := sha256.Sum256([]byte(key))
 	id := int64(binary.LittleEndian.Uint64(sum[:8]))

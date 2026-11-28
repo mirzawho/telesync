@@ -58,7 +58,7 @@ test("dashboard loads personal account status and never requests global server h
               administrators: 4,
             },
           }
-        : path.endsWith("/me/telegram-accounts")
+        : path.endsWith("/telegram/accounts")
           ? { accounts: [account] }
           : { servers: [] }
     return new Response(JSON.stringify({ data }), {
@@ -74,7 +74,7 @@ test("dashboard loads personal account status and never requests global server h
 
     assert.deepEqual(result.personalAccounts, { ok: true, rows: [account] })
     assert.ok(
-      requests.some((path) => path.endsWith("/me/telegram-accounts")),
+      requests.some((path) => path.endsWith("/telegram/accounts")),
       "the dashboard should use the personal accounts API"
     )
     assert.ok(

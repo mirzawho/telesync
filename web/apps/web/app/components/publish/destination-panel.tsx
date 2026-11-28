@@ -21,7 +21,7 @@ import { faDigits } from "@/components/persian-digits"
 import { Field, SearchableCheckList } from "@/components/publish/publish-primitives"
 import type { PublishingOptions, SiteOption } from "@/components/publish/publish-options"
 import { ErrorState, LoadingState } from "@/components/states"
-import { AccountCombobox } from "@/components/accounts/account-combobox"
+import { TelegramAccountSelector } from "@/components/accounts/telegram-account-selector"
 import {
   setChannelIds,
   setAccountID,
@@ -104,7 +104,8 @@ function TelegramDestinationSelector({
         htmlFor="publish-account"
         hint="پیام از حساب انتخاب‌شده ارسال می‌شود."
       >
-        <AccountCombobox
+        <TelegramAccountSelector
+          mode="single"
           id="publish-account"
           accounts={options.accounts.filter((account) => account.status === "connected")}
           value={state.telegram.accountID ?? undefined}

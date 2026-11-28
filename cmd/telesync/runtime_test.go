@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -50,7 +51,6 @@ func TestDaemonExclusivelyOwnsItsPersistenceDirectory(t *testing.T) {
 		API: appconfig.APIConfig{
 			ListenAddr:     "127.0.0.1:0",
 			RequestTimeout: time.Second,
-			DocsDir:        appconfig.EmbeddedDocs,
 		},
 		Runtime: appconfig.RuntimeConfig{
 			RunDir:     filepath.Join(dir, "run"),
@@ -120,7 +120,7 @@ func TestDaemonExclusivelyOwnsItsPersistenceDirectory(t *testing.T) {
 	}
 }
 
-func TestDaemonRefusesToStartWithoutTheAccountSessionEncryptionKey(t *testing.T) {
+func TestDaemonRefusesToStartConfiguredClientsWithoutTheAccountSessionEncryptionKey(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -128,15 +128,45 @@ func TestDaemonRefusesToStartWithoutTheAccountSessionEncryptionKey(t *testing.T)
 		API: appconfig.APIConfig{
 			ListenAddr:     "127.0.0.1:0",
 			RequestTimeout: time.Second,
-			DocsDir:        appconfig.EmbeddedDocs,
 		},
 		Runtime: appconfig.RuntimeConfig{
 			RunDir:  filepath.Join(dir, "run"),
 			DataDir: filepath.Join(dir, "db"),
 		},
+		Clients: []appconfig.Client{{
+			Key: "official", Type: appconfig.Official, Enabled: true,
+			AppID: 1, APIHash: "test-hash",
+		}},
 	}}, log.New(io.Discard, "", 0))
 	if !errors.Is(err, secrets.ErrKeyNotSet) {
 		t.Fatalf("runDaemon without a session key = %v, want %v", err, secrets.ErrKeyNotSet)
+	}
+}
+
+func TestDaemonStartsWithoutSessionKeyWhenNoClientsAreConfigured(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var logs bytes.Buffer
+	err := runDaemon(ctx, cli.RuntimeRequest{Config: appconfig.Config{
+		API: appconfig.APIConfig{
+			ListenAddr:     "127.0.0.1:0",
+			RequestTimeout: time.Second,
+		},
+		Runtime: appconfig.RuntimeConfig{
+			RunDir:     filepath.Join(dir, "run"),
+			SessionDir: filepath.Join(dir, "sessions"),
+			DataDir:    filepath.Join(dir, "db"),
+			CacheDir:   filepath.Join(dir, "cache"),
+			PeerDir:    filepath.Join(dir, "peers"),
+		},
+	}}, log.New(&logs, "", 0))
+	if err != nil {
+		t.Fatalf("runDaemon with no clients or session key: %v", err)
+	}
+	if !strings.Contains(logs.String(), "account login and session features are disabled") {
+		t.Fatalf("missing disabled-feature log, got %q", logs.String())
 	}
 }
 
@@ -405,12 +435,6 @@ func TestTheDaemonWiresDirectSendingEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if _, err := store.Upsert(ctx, channelstore.Channel{
-		ClientKey: "cat", ChannelID: 98, PeerType: channelstore.PeerChannel,
-		Title: "Destination", MembershipStatus: channelstore.StatusMember,
-	}); err != nil {
-		t.Fatalf("Upsert: %v", err)
-	}
 	if err := store.ReplacePermissions(ctx, user.ID, channelstore.PermissionSet{
 		Global: []channelstore.GlobalPermission{
 			channelstore.PermissionContentPublish, channelstore.PermissionChannelsView,
@@ -424,25 +448,6 @@ func TestTheDaemonWiresDirectSendingEndToEnd(t *testing.T) {
 		t.Fatalf("staging.Open: %v", err)
 	}
 	worker := &sendingWorker{}
-	publisher := newBackgroundPublisher(publishing.RegistryFunc(func(key string) (publishing.Worker, bool) {
-		return worker, key == "cat"
-	}), store, nil, t.Logf)
-	enqueuer := queue.NewEnqueuer(store, 5)
-
-	send := newSendService(appconfig.SendConfig{HistoryRetentionDays: 30},
-		publisher, store, area, enqueuer, t.Logf)
-	if send.Sender == nil || send.Operations == nil || send.Staging == nil || send.Jobs == nil {
-		t.Fatal("the daemon's send service is missing part of what a send needs")
-	}
-	if send.HistoryRetention != 30*24*time.Hour {
-		t.Fatalf("retention = %v, want the configured window", send.HistoryRetention)
-	}
-
-	authr, err := store.AuthorizerFor(ctx, user.ID)
-	if err != nil {
-		t.Fatalf("AuthorizerFor: %v", err)
-	}
-
 	// A send is background work, and background work is refused unless it names
 	// the account it runs under. The account is created here rather than
 	// invented as a string so the binding the queue enforces is the real one.
@@ -458,6 +463,30 @@ func TestTheDaemonWiresDirectSendingEndToEnd(t *testing.T) {
 		Status:      channelstore.AccountStatusConnected,
 	}); err != nil {
 		t.Fatalf("Create account: %v", err)
+	}
+	if _, err := store.UpsertFor(ctx, accountID, channelstore.Channel{
+		ClientKey: "cat", ChannelID: 98, PeerType: channelstore.PeerChannel,
+		Title: "Destination", MembershipStatus: channelstore.StatusMember,
+	}); err != nil {
+		t.Fatalf("UpsertFor: %v", err)
+	}
+	publisher := newBackgroundPublisher(publishing.RegistryFunc(func(key string) (publishing.Worker, bool) {
+		return worker, key == accountID
+	}), store, nil, t.Logf)
+	enqueuer := queue.NewEnqueuer(store, 5)
+
+	send := newSendService(appconfig.SendConfig{HistoryRetentionDays: 30},
+		publisher, store, area, enqueuer, t.Logf)
+	if send.Sender == nil || send.Operations == nil || send.Staging == nil || send.Jobs == nil {
+		t.Fatal("the daemon's send service is missing part of what a send needs")
+	}
+	if send.HistoryRetention != 30*24*time.Hour {
+		t.Fatalf("retention = %v, want the configured window", send.HistoryRetention)
+	}
+
+	authr, err := store.AuthorizerFor(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("AuthorizerFor: %v", err)
 	}
 	actor := publishing.Actor{UserID: user.ID, AccountID: accountID, Auth: authr}
 

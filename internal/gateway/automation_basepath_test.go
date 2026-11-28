@@ -11,40 +11,29 @@ import (
 	"github.com/mirza/telesync/internal/automation/webhooks"
 )
 
-// The panel is mounted at /admin and the API it calls is therefore at
-// /admin/api/v1. The path constants are stated without the mount and matched
-// against the mount plus themselves, so the same handlers answer at the root and
-// under the prefix, with nothing registered twice and nothing double-prefixed.
-
-// TestAutomationRoutesResolveUnderTheBasePath proves both forms reach the same
-// handlers and that the mount is applied exactly once.
-func TestAutomationRoutesResolveUnderTheBasePath(t *testing.T) {
+// TestAutomationRoutesStayAtRootWithAdminMounted proves that the admin web
+// mount does not affect API route registration.
+func TestAutomationRoutesStayAtRootWithAdminMounted(t *testing.T) {
 	e := newAutoEnv(t)
-	bare := e.handler
 	e.basePath = autoBasePath
 	e.rewire(t)
-	mounted := e.handler
 
-	// The same handler answers both forms of the same route.
-	bareRec := autoDo(bare, http.MethodGet, "/api/v1/local/automation/status", operatorToken, "")
-	if bareRec.Code != http.StatusOK {
-		t.Fatalf("the root form answered %d: %s", bareRec.Code, bareRec.Body.String())
+	rootRec := autoDo(e.handler, http.MethodGet, "/api/v1/local/automation/status", operatorToken, "")
+	if rootRec.Code != http.StatusOK {
+		t.Fatalf("root API answered %d: %s", rootRec.Code, rootRec.Body.String())
 	}
-	mountedRec := autoDo(mounted, http.MethodGet,
+	mountedRec := autoDo(e.handler, http.MethodGet,
 		autoBasePath+"/api/v1/local/automation/status", operatorToken, "")
-	if mountedRec.Code != http.StatusOK {
-		t.Fatalf("the mounted form answered %d: %s", mountedRec.Code, mountedRec.Body.String())
-	}
-	if bareRec.Body.String() != mountedRec.Body.String() {
-		t.Errorf("the two forms answer differently:\n root:   %s\n mounted:%s",
-			bareRec.Body.String(), mountedRec.Body.String())
+	if mountedRec.Code != http.StatusNotFound {
+		t.Fatalf("admin-prefixed API answered %d, want 404: %s",
+			mountedRec.Code, mountedRec.Body.String())
 	}
 
 	// Every automation route answers under the mount, not only the status one.
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
-	created := autoDo(mounted, http.MethodPost, autoBasePath+autoAPI+"/webhooks",
-		operatorToken, autoWebhookPOST("Mounted", source))
+	e.grantChannelView(t, e.owner, source)
+	created := autoDo(e.handler, http.MethodPost, autoAPI+"/webhooks",
+		e.owner.token, autoWebhookPOST(e.accountID, "Mounted", source))
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the mounted create answered %d: %s", created.Code, created.Body.String())
 	}
@@ -58,40 +47,16 @@ func TestAutomationRoutesResolveUnderTheBasePath(t *testing.T) {
 		{http.MethodGet, autoAPI + "/webhooks/" + strconv.FormatInt(hook.Webhook.ID, 10) + "/deliveries"},
 		{http.MethodGet, autoAPI + "/workflows"},
 	} {
-		rec := autoDo(mounted, p.method, autoBasePath+p.path, operatorToken, "")
+		rec := autoDo(e.handler, p.method, p.path, operatorToken, "")
 		if rec.Code != http.StatusOK {
-			t.Errorf("%s %s%s answered %d: %s", p.method, autoBasePath, p.path, rec.Code, rec.Body.String())
+			t.Errorf("%s %s answered %d: %s", p.method, p.path, rec.Code, rec.Body.String())
 		}
 	}
 
-	// Nothing is registered twice: the mount is applied once, so a doubled
-	// prefix is not a route.
-	for _, path := range []string{
-		autoBasePath + autoBasePath + "/api/v1/local/automation/status",
-		autoBasePath + autoAPI + autoAPI + "/status",
-	} {
-		rec := autoDo(mounted, http.MethodGet, path, operatorToken, "")
-		if rec.Code == http.StatusOK {
-			t.Errorf("%s answered 200: the mount is applied more than once", path)
-		}
-	}
-
-	// And the mounted handler does not quietly serve the un-prefixed form as a
-	// second copy of the same routes. What it does answer is recorded rather
-	// than asserted: a request that omits the mount is outside this server, and
-	// serveLocal's own fallback currently answers 405 for it instead of 404.
-	// That fallback lives in users.go and is reported, not changed here.
-	away := autoDo(mounted, http.MethodGet, "/api/v1/local/automation/status", operatorToken, "")
-	if away.Code == http.StatusOK {
-		t.Errorf("the mounted handler also serves the un-prefixed form: the routes are duplicated (%s)",
-			away.Body.String())
-	}
-	t.Logf("un-prefixed form under a %s mount answers %d: %s",
-		autoBasePath, away.Code, strings.TrimSpace(away.Body.String()))
 }
 
 // TestWebhookPayloadMediaURLIsAbsoluteAndCorrect is the join the mission names:
-// api.public_base_url + BasePath + /api/v1 + the media endpoint the channel
+// api.public_base_url + /api/v1 + the media endpoint the channel
 // messages API emits. It is checked on the bytes that actually left the process.
 func TestWebhookPayloadMediaURLIsAbsoluteAndCorrect(t *testing.T) {
 	for _, tc := range []struct {
@@ -100,7 +65,7 @@ func TestWebhookPayloadMediaURLIsAbsoluteAndCorrect(t *testing.T) {
 		want     string
 	}{
 		{"mounted under /admin", autoBasePath,
-			"https://telesync.example/admin/api/v1/telegram/official/channels/1001/messages/42/media"},
+			"https://telesync.example/api/v1/telegram/official/channels/1001/messages/42/media"},
 		{"served at the root", "",
 			"https://telesync.example/api/v1/telegram/official/channels/1001/messages/42/media"},
 	} {
@@ -110,8 +75,8 @@ func TestWebhookPayloadMediaURLIsAbsoluteAndCorrect(t *testing.T) {
 			e.rewire(t)
 
 			source := e.channelWithID(t, 1001)
-			e.grantChannelView(t, e.defaults, source)
-			rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST("Media", source))
+			e.grantChannelView(t, e.owner, source)
+			rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST(e.accountID, "Media", source))
 			autoCreated(t, rec)
 			var hook autoWebhookBody
 			autoDecode(t, rec, &hook)
@@ -171,8 +136,8 @@ func TestMediaURLThePayloadNamesIsServed(t *testing.T) {
 	e.rewire(t)
 
 	source := e.channelWithID(t, 1001)
-	e.grantChannelView(t, e.defaults, source)
-	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST("Served", source))
+	e.grantChannelView(t, e.owner, source)
+	rec := e.call(t, defaultCaller, http.MethodPost, autoAPI+"/webhooks", autoWebhookPOST(e.accountID, "Served", source))
 	autoCreated(t, rec)
 	var hook autoWebhookBody
 	autoDecode(t, rec, &hook)
@@ -209,35 +174,25 @@ func TestMediaURLConstructionAgreesWithTheMessagesAPI(t *testing.T) {
 	if path != "/telegram/official/channels/1001/messages/42/media" {
 		t.Fatalf("MediaURLPath = %q", path)
 	}
-	for _, tc := range []struct{ basePath, want string }{
-		{"", "/api/v1"},
-		{"/admin", "/admin/api/v1"},
-		{"/admin/", "/admin/api/v1"},
-	} {
-		if got := automation.APIMount(tc.basePath); got != tc.want {
-			t.Errorf("APIMount(%q) = %q, want %q", tc.basePath, got, tc.want)
-		}
-		absolute, ok := automation.AbsoluteMediaURL("https://telesync.example", automation.APIMount(tc.basePath), path)
-		if !ok {
-			t.Fatalf("AbsoluteMediaURL reported no address for %q", tc.basePath)
-		}
-		want := "https://telesync.example" + tc.want + path
-		if absolute != want {
-			t.Errorf("AbsoluteMediaURL(%q) = %q, want %q", tc.basePath, absolute, want)
-		}
-		// The webhook builder joins the same three pieces.
-		built, err := webhooks.MediaURL("https://telesync.example", tc.basePath, path)
-		if err != nil {
-			t.Fatalf("MediaURL(%q): %v", tc.basePath, err)
-		}
-		if built != want {
-			t.Errorf("webhooks.MediaURL(%q) = %q, want %q", tc.basePath, built, want)
-		}
+	absolute, ok := automation.AbsoluteMediaURL("https://telesync.example", path)
+	if !ok {
+		t.Fatal("AbsoluteMediaURL reported no address")
+	}
+	want := "https://telesync.example/api/v1" + path
+	if absolute != want {
+		t.Errorf("AbsoluteMediaURL = %q, want %q", absolute, want)
+	}
+	built, err := webhooks.MediaURL("https://telesync.example", path)
+	if err != nil {
+		t.Fatalf("MediaURL: %v", err)
+	}
+	if built != want {
+		t.Errorf("webhooks.MediaURL = %q, want %q", built, want)
 	}
 
 	// A deployment that names no origin gets no address at all, rather than a
 	// guess a receiver would fail to open.
-	if _, ok := automation.AbsoluteMediaURL("", automation.APIMount("/admin"), path); ok {
+	if _, ok := automation.AbsoluteMediaURL("", path); ok {
 		t.Error("AbsoluteMediaURL invented an address with no public origin")
 	}
 }

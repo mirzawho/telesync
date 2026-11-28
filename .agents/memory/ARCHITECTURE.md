@@ -29,8 +29,8 @@ internal/avatarcache    persistent 24 h avatar cache
 internal/secrets        AES-256-GCM seal for credentials that must be read back
 internal/wordpress      WordPress REST client: URL/SSRF rules, settings probe
 internal/panel          //go:embed of the built panel (web/ build output)
-internal/docsite        //go:embed of docs/api
-internal/docsgen        documentation generator; internal/apidocs its route table
+docs/docs.go            //go:embed of docs/openapi.yaml
+internal/apiref         Scalar page and OpenAPI document handler
 ```
 
 Removed on 2026-10-24: `internal/check`, `internal/config`, `internal/dotenv`,
@@ -126,7 +126,9 @@ worker process (per key)
 
 ## Gateway
 
-`Server.ServeHTTP` strips `BasePath` (`/admin` in the daemon), then routes:
+`Server.ServeHTTP` routes API (`/api/v1/...`), health (`/healthz`), and docs
+(`/docs`) at the origin root. `AdminBasePath` (`/admin` in the daemon) applies
+only to panel pages and assets:
 `/healthz` and `/docs...` (public), `/api/v1/auth/login` (public),
 `/api/v1/...` (`serveAPI`), everything else under the mount → the panel.
 `serveTelegram` authenticates **before** looking up the key; an unknown or
@@ -182,7 +184,7 @@ capabilities, not application permissions (D30).
 
 `web/` — React Router 8 (framework/SPA mode), React 19, Vite 8, TypeScript,
 Tailwind 4, `@workspace/ui` (Base UI, shadcn-style), Persian RTL, Vazirmatn.
-`base: "/admin/"`; the API is at `${BASE_URL}api/v1`. `app/lib/api.ts`
+`base: "/admin/"`; the API is root-relative at `/api/v1`. `app/lib/api.ts`
 (`apiRequest`, `ApiError`), `app/lib/session.ts` (token in sessionStorage,
 `requireSession` → `/auth/me`), loaders/actions per route, `intent` form
 fields. `web/scripts/build-panel.mjs` builds and mirrors the client into

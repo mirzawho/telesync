@@ -144,12 +144,12 @@ func TestTheUpgradePreservesEverythingAroundTheChannel(t *testing.T) {
 		VALUES ('official', '7', ?, '2026-01-01T00:00:00Z')`, category.ID); err != nil {
 		t.Fatalf("seed legacy category assignment: %v", err)
 	}
-	if err := old.ReplacePermissions(ctx, user.ID, PermissionSet{
-		Global: []GlobalPermission{PermissionChannelsView},
-		Channels: []ResourcePermissions{{ResourceID: row.ID, Permissions: []ResourcePermission{
-			{Action: ActionView, Effect: EffectAllow},
-		}}},
-	}); err != nil {
+	if err := old.GrantGlobal(ctx, user.ID, PermissionChannelsView); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `INSERT INTO user_channels_permission
+		(user_id, channel_id, permission, effect, created_at, updated_at)
+		VALUES (?, ?, 'view', 'allow', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, user.ID, row.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := old.Close(); err != nil {
@@ -169,10 +169,13 @@ func TestTheUpgradePreservesEverythingAroundTheChannel(t *testing.T) {
 	if len(perm.Global) != 1 || perm.Global[0] != PermissionChannelsView {
 		t.Fatalf("global permission lost: %+v", perm.Global)
 	}
-	if len(perm.Channels) != 1 || perm.Channels[0].ResourceID != row.ID ||
-		len(perm.Channels[0].Permissions) != 1 ||
-		perm.Channels[0].Permissions[0] != (ResourcePermission{Action: ActionView, Effect: EffectAllow}) {
-		t.Fatalf("per-channel assignment lost: %+v", perm.Channels)
+	if len(perm.Channels) != 0 {
+		t.Fatalf("legacy per-channel assignment was exposed as active: %+v", perm.Channels)
+	}
+	var legacyGrants int
+	if err := upgraded.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_channels_permission WHERE user_id = ? AND channel_id = ?`,
+		user.ID, row.ID).Scan(&legacyGrants); err != nil || legacyGrants != 1 {
+		t.Fatalf("legacy per-channel assignment was not preserved: count=%d err=%v", legacyGrants, err)
 	}
 	ids, err := upgraded.AssignmentCounts(ctx, "legacy_official", "7")
 	if err != nil || len(ids) != 1 || ids[category.ID] == 0 {

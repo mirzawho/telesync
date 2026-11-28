@@ -19,11 +19,17 @@ import * as React from "react"
 
 import { CategoryMultiSelect } from "@/components/category-multi-select"
 import { ConfirmDialog } from "@/components/confirm-dialog"
+import { DataTable, type DataTableColumn } from "@/components/data-table"
 import { PageHeader } from "@/components/page-header"
 import { PageError, PageShell, pageMeta, section } from "@/lib/page"
 import { faDateTime } from "@/components/persian-digits"
 import { SearchInput } from "@/components/search-input"
-import { EmptyState, ErrorState, LoadingState } from "@/components/states"
+import {
+  EmptyState,
+  EmptyStateSurface,
+  ErrorState,
+  LoadingState,
+} from "@/components/states"
 import { SubmitButton } from "@/components/submit-button"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -49,17 +55,10 @@ import {
   FieldError,
   FieldLabel,
 } from "@workspace/ui/components/field"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@workspace/ui/components/table"
 import { useToast } from "@workspace/ui/components/toast"
 
-import { API_BASE, ApiError, apiRequest } from "@/lib/api"
+import { API_BASE, ApiError, apiRequest, isConnectionError } from "@/lib/api"
+import { ensureAppResource, invalidateAppResource } from "@/lib/app-resources"
 import { LOGIN_REDIRECT_TO, requireSession } from "@/lib/session"
 import { strip, requestURL } from "@/path"
 import type { Category, WordPressSite, WordPressWrite } from "@/lib/types"
@@ -78,8 +77,8 @@ import type { Route } from "./+types/wordpress"
  * The site's read right (`wordpress.view`) is not exposed by /auth/me's
  * `access` summary, so the loader treats this page like the administrators
  * page: a 403 renders the page's forbidden state rather than hiding a link.
- * Writing needs the global `wordpress.create`; the dialogs act as the only
- * write controls, and the API answers 403 when it is missing.
+ * Writing needs the global `wordpress.create`; the panel hides its write
+ * controls without that permission, and the API remains the authority.
  */
 
 interface SiteList {
@@ -104,14 +103,15 @@ function parseCategoryFilter(raw: string | null): number[] {
 
 type LoaderData =
   | {
-      status: "ok"
-      sites: WordPressSite[]
-      categories: Category[]
-      q: string
-      categoryIDs: number[]
-      filtersActive: boolean
-      page: PageTitle
-    }
+    status: "ok"
+    sites: WordPressSite[]
+    categories: Category[]
+    canManage: boolean
+    q: string
+    categoryIDs: number[]
+    filtersActive: boolean
+    page: PageTitle
+  }
   | { status: "forbidden"; message: string; page: PageTitle }
   | { status: "error"; message: string; page: PageTitle }
 
@@ -125,7 +125,7 @@ function loginRedirect(request: Request): Response {
 export async function clientLoader({
   request,
 }: Route.LoaderArgs): Promise<LoaderData> {
-  const { token } = await requireSession(request)
+  const { token, me } = await requireSession(request)
   const page: PageTitle = { title: "سایت‌های وردپرسی" }
   const url = requestURL(request)
   const q = (url.searchParams.get("q") ?? "").trim()
@@ -137,23 +137,21 @@ export async function clientLoader({
     // a category set rather than narrowing a page it already fetched. The
     // categories are listed beside it, for the dialog's picker and the filter.
     const [{ data }, categories] = await Promise.all([
-      apiRequest<SiteList>("GET", "/local/wordpress", {
-        token,
-        query: {
-          q: q || undefined,
-          category_ids:
-            categoryIDs.length > 0 ? categoryIDs.join(",") : undefined,
-        },
+      ensureAppResource<SiteList>(token, "/local/wordpress", {
+        q: q || undefined,
+        category_ids:
+          categoryIDs.length > 0 ? categoryIDs.join(",") : undefined,
       }),
-      apiRequest<CategoryList>("GET", "/local/categories", {
-        token,
-        query: { page: 1, per_page: 100 },
+      ensureAppResource<CategoryList>(token, "/local/categories", {
+        page: 1,
+        per_page: 100,
       }),
     ])
     return {
       status: "ok",
       sites: data.sites ?? [],
       categories: categories.data.categories ?? [],
+      canManage: me.permissions?.global.includes("wordpress.create") ?? false,
       q,
       categoryIDs,
       filtersActive: q !== "" || categoryIDs.length > 0,
@@ -193,6 +191,7 @@ function apiPath(to: string | undefined): string {
 
 interface SiteActionData {
   error?: string
+  connectionError?: boolean
   // saved: the write succeeded; the page reloads the list and closes its
   // dialogs through the revalidator.
   saved?: { id: number; redirectTo: string; deleted: boolean }
@@ -272,6 +271,7 @@ export async function clientAction({
         `/local/wordpress/${id}`,
         { token }
       )
+      invalidateAppResource(token, "/local/wordpress")
       return {
         intent: "delete",
         saved: { id, redirectTo: apiPath(data.redirect_to), deleted: true },
@@ -318,6 +318,7 @@ export async function clientAction({
           },
         }
       )
+      invalidateAppResource(token, "/local/wordpress")
       return {
         intent: "create",
         saved: {
@@ -354,6 +355,7 @@ export async function clientAction({
       `/local/wordpress/${id}`,
       { token, body }
     )
+    invalidateAppResource(token, "/local/wordpress")
     return {
       intent: "update",
       saved: {
@@ -366,6 +368,13 @@ export async function clientAction({
     const intentOrCreate = intent === "delete" ? "delete" : intent
     if (error instanceof ApiError) {
       if (error.status === 401) throw loginRedirect(request)
+      if (isConnectionError(error)) {
+        return {
+          intent: intentOrCreate as SiteActionData["intent"],
+          values,
+          connectionError: true,
+        }
+      }
       if (error.isForbidden) {
         return {
           error:
@@ -409,11 +418,7 @@ export const meta = () => pageMeta("سایت‌های وردپرسی")
 export const handle = section("سایت‌های وردپرسی")
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
-  return (
-    <PageShell title="سایت‌های وردپرسی">
-      <PageError error={error} />
-    </PageShell>
-  )
+  return <PageError error={error} title="سایت‌های وردپرسی" />
 }
 
 export default function WordPressSites({
@@ -552,23 +557,22 @@ export default function WordPressSites({
         title="سایت‌های وردپرسی"
         description="سایت‌های وردپرسی که محتوای آن‌ها از کانال‌ها می‌آید را این‌جا مدیریت کنید."
         actions={
-          loaderData.status === "ok" ? (
-            <Button onClick={() => setForm("new")}>
-              <PlusIcon data-icon="inline-start" />
-              افزودن سایت
-            </Button>
+          loaderData.status === "ok" && loaderData.canManage ? (
+            <WordPressAddButton canManage onClick={() => setForm("new")} />
           ) : null
         }
       />
 
       {loaderData.status !== "ok" ? (
-        <ErrorState
-          title={
-            loaderData.status === "forbidden" ? "دسترسی مجاز نیست" : undefined
-          }
-          message={loaderData.message}
-          onRetry={() => window.location.reload()}
-        />
+        loaderData.status === "forbidden" ? (
+          <ErrorState title="دسترسی مجاز نیست" message={loaderData.message} />
+        ) : (
+          <ErrorState
+            title="بارگذاری سایت‌های وردپرسی ناموفق بود"
+            message={loaderData.message}
+            onRetry={() => revalidator.revalidate()}
+          />
+        )
       ) : (
         <>
           <SitesToolbar
@@ -582,7 +586,7 @@ export default function WordPressSites({
             onClear={clearFilters}
           />
 
-          <div className="rounded-xl border bg-card">
+          <EmptyStateSurface empty={!loading && loaderData.sites.length === 0}>
             {loading ? (
               <LoadingState label="در حال بارگذاری سایت‌های وردپرسی…" />
             ) : loaderData.sites.length === 0 ? (
@@ -603,14 +607,13 @@ export default function WordPressSites({
                   title="هنوز سایت وردپرسی ثبت نشده است"
                   description="اولین سایت را ثبت کنید تا بتوانید بعداً محتوای کانال‌ها را در آن منتشر کنید."
                   action={
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setForm("new")}
-                    >
-                      <PlusIcon data-icon="inline-start" />
-                      افزودن سایت
-                    </Button>
+                    loaderData.canManage ? (
+                      <WordPressAddButton
+                        canManage
+                        compact
+                        onClick={() => setForm("new")}
+                      />
+                    ) : undefined
                   }
                 />
               )
@@ -618,16 +621,17 @@ export default function WordPressSites({
               <SitesTable
                 sites={loaderData.sites}
                 categories={loaderData.categories}
+                canManage={loaderData.canManage}
                 pending={submitting && deleting !== null}
                 onEdit={(site) => setForm(site)}
                 onDelete={(site) => setDeleting(site)}
               />
             )}
-          </div>
+          </EmptyStateSurface>
         </>
       )}
 
-      {form !== null && (
+      {loaderData.status === "ok" && loaderData.canManage && form !== null && (
         <SiteDialog
           key={form === "new" ? "new" : form.id}
           site={form === "new" ? null : form}
@@ -652,7 +656,11 @@ export default function WordPressSites({
       )}
 
       <ConfirmDialog
-        open={deleting !== null}
+        open={
+          loaderData.status === "ok" &&
+          loaderData.canManage &&
+          deleting !== null
+        }
         onOpenChange={(open) => !open && setDeleting(null)}
         title="حذف سایت وردپرسی"
         description={
@@ -671,7 +679,8 @@ export default function WordPressSites({
         pending={submitting}
         error={deleteError}
         onConfirm={() => {
-          if (!deleting) return
+          if (!deleting || loaderData.status !== "ok" || !loaderData.canManage)
+            return
           submit(
             { intent: "delete", id: String(deleting.id) },
             { method: "post" }
@@ -682,8 +691,7 @@ export default function WordPressSites({
   )
 }
 
-// SitesToolbar holds the search and category filter. It stacks full-width
-// below `lg` and sits in one row above it.
+// SitesToolbar keeps both filters full-width and stacks them below `md`.
 export function SitesToolbar({
   search,
   onSearch,
@@ -704,41 +712,63 @@ export function SitesToolbar({
   onClear: () => void
 }) {
   return (
-    <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-      <form
-        onSubmit={onSearch}
-        className="w-full min-w-0 lg:max-w-sm"
-        role="search"
+    <form onSubmit={onSearch} role="search" className="w-full">
+      <div
+        data-slot="wordpress-filter-grid"
+        className="grid w-full grid-cols-1 gap-3 md:grid-cols-2"
       >
-        <SearchInput
-          name="q"
-          value={search}
-          onChange={onSearchChange}
-          placeholder="جستجو در سایت‌ها…"
-          className="w-full min-w-0"
-        />
-      </form>
-      <div className="w-full min-w-0 lg:max-w-sm">
-        <CategoryMultiSelect
-          id="wordpress-category-filter"
-          categories={categories}
-          value={categoryFilterIDs}
-          onChange={onCategoryFilterChange}
-          placeholder="جستجوی دسته‌بندی…"
-          emptyText="دسته‌بندی‌ای یافت نشد."
-        />
+        <div data-slot="wordpress-search-filter" className="w-full min-w-0">
+          <SearchInput
+            name="q"
+            value={search}
+            onChange={onSearchChange}
+            placeholder="جستجو در سایت‌ها…"
+            className="w-full min-w-0"
+          />
+        </div>
+        <div data-slot="wordpress-category-filter" className="w-full min-w-0">
+          <CategoryMultiSelect
+            id="wordpress-category-filter"
+            categories={categories}
+            value={categoryFilterIDs}
+            onChange={onCategoryFilterChange}
+            placeholder="جستجوی دسته‌بندی…"
+            emptyText="دسته‌بندی‌ای یافت نشد."
+            className="w-full min-w-0"
+          />
+        </div>
       </div>
       {filtersActive && (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onClear}
-          className="self-start"
-        >
-          پاک کردن فیلترها
-        </Button>
+        <div className="mt-3">
+          <Button type="button" variant="outline" size="sm" onClick={onClear}>
+            پاک کردن فیلترها
+          </Button>
+        </div>
       )}
-    </div>
+    </form>
+  )
+}
+
+export function WordPressAddButton({
+  canManage,
+  compact = false,
+  onClick,
+}: {
+  canManage: boolean
+  compact?: boolean
+  onClick: () => void
+}) {
+  if (!canManage) return null
+
+  return (
+    <Button
+      variant={compact ? "outline" : "default"}
+      size={compact ? "sm" : "default"}
+      onClick={onClick}
+    >
+      <PlusIcon data-icon="inline-start" />
+      افزودن سایت
+    </Button>
   )
 }
 
@@ -747,12 +777,14 @@ export function SitesToolbar({
 export function SitesTable({
   sites,
   categories,
+  canManage,
   pending,
   onEdit,
   onDelete,
 }: {
   sites: WordPressSite[]
   categories: Category[]
+  canManage: boolean
   pending: boolean
   onEdit: (site: WordPressSite) => void
   onDelete: (site: WordPressSite) => void
@@ -766,60 +798,72 @@ export function SitesTable({
     site.category_ids
       .map((id) => categoryNames.get(id))
       .filter((name): name is string => name !== undefined)
+  const columns: DataTableColumn<WordPressSite>[] = [
+    {
+      id: "site",
+      header: "سایت",
+      cell: (site) => (
+        <div className="flex items-center gap-3">
+          <SiteIcon site={site} className="size-9" />
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate font-medium" dir="auto">
+              {site.title || "بدون عنوان"}
+            </span>
+            {!site.title && (
+              <span className="text-xs text-muted-foreground">
+                عنوان از سایت خوانده نشد
+              </span>
+            )}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: "domain",
+      header: "آدرس",
+      cell: (site) => site.domain,
+      className: "text-muted-foreground",
+      dir: "ltr",
+    },
+    {
+      id: "username",
+      header: "نام کاربری",
+      cell: (site) => site.username,
+      dir: "ltr",
+    },
+    {
+      id: "categories",
+      header: "دسته‌بندی‌ها",
+      cell: (site) => <CategoryChips names={categoriesOf(site)} />,
+    },
+    {
+      id: "created-at",
+      header: "تاریخ ثبت",
+      cell: (site) => faDateTime(site.created_at, false),
+      className: "text-muted-foreground",
+    },
+  ]
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>سایت</TableHead>
-          <TableHead>آدرس</TableHead>
-          <TableHead>نام کاربری</TableHead>
-          <TableHead>دسته‌بندی‌ها</TableHead>
-          <TableHead>تاریخ ثبت</TableHead>
-          <TableHead className="sticky left-0 z-20 w-12 bg-background text-end">
-            <span className="sr-only">عملیات</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {sites.map((site) => (
-          <TableRow key={site.id}>
-            <TableCell>
-              <div className="flex items-center gap-3">
-                <SiteIcon site={site} className="size-9" />
-                <div className="flex min-w-0 flex-col">
-                  <span className="truncate font-medium" dir="auto">
-                    {site.title || "بدون عنوان"}
-                  </span>
-                  {!site.title && (
-                    <span className="text-xs text-muted-foreground">
-                      عنوان از سایت خوانده نشد
-                    </span>
-                  )}
-                </div>
-              </div>
-            </TableCell>
-            <TableCell className="text-muted-foreground" dir="ltr">
-              {site.domain}
-            </TableCell>
-            <TableCell dir="ltr">{site.username}</TableCell>
-            <TableCell>
-              <CategoryChips names={categoriesOf(site)} />
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {faDateTime(site.created_at, false)}
-            </TableCell>
-            <TableCell className="sticky left-0 z-10 bg-background text-end">
-              <RowMenu
-                site={site}
-                disabled={pending}
-                onEdit={onEdit}
-                onDelete={onDelete}
-              />
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <DataTable<WordPressSite>
+      rows={sites}
+      columns={columns}
+      getRowKey={(site) => site.id}
+      actions={
+        canManage
+          ? (site) => (
+            <RowMenu
+              site={site}
+              disabled={pending}
+              onEdit={onEdit}
+              onDelete={onDelete}
+            />
+          )
+          : undefined
+      }
+      actionsHeader={<span className="sr-only">عملیات</span>}
+      actionsHeaderClassName="w-12 text-end"
+      actionsCellClassName="text-end"
+    />
   )
 }
 
@@ -1027,14 +1071,7 @@ function SiteDialog({
               onBlur={() => setTouched(true)}
               required
             />
-            {urlError ? (
-              <FieldError>{urlError}</FieldError>
-            ) : (
-              <FieldDescription>
-                فقط https پذیرفته می‌شود؛ برای وردپرسِ نصب‌شده در زیرپوشه، نشانی
-                همان پوشه را وارد کنید (مثلاً https://example.com/blog).
-              </FieldDescription>
-            )}
+            {urlError && <FieldError>{urlError}</FieldError>}
           </Field>
 
           <Field data-invalid={usernameError ? "" : undefined}>
@@ -1054,21 +1091,14 @@ function SiteDialog({
               onBlur={() => setTouched(true)}
               required
             />
-            {usernameError ? (
+            {usernameError && (
               <FieldError>{usernameError}</FieldError>
-            ) : (
-              <FieldDescription>
-                حساب وردپرسی که Application Password برای آن ساخته شده است؛ این
-                حساب باید امکان خواندن تنظیمات سایت را داشته باشد (نقش مدیر).
-              </FieldDescription>
             )}
           </Field>
 
           <Field data-invalid={passwordError ? "" : undefined}>
             <FieldLabel htmlFor="wp-password" required={!site}>
-              {site
-                ? "Application Password جدید"
-                : "رمز عبور / Application Password"}
+              رمز عبور
             </FieldLabel>
             <div className="relative">
               <FieldControl
@@ -1101,25 +1131,14 @@ function SiteDialog({
                 )}
               </Button>
             </div>
-            {passwordError ? (
+            {passwordError && (
               <FieldError>{passwordError}</FieldError>
-            ) : (
-              <FieldDescription>
-                {site
-                  ? "برای نگه‌داشتن رمز فعلی، این فیلد را خالی بگذارید."
-                  : "به‌جای رمز اصلی حساب، از Application Password استفاده کنید (وردپرس ← کاربران ← پروفایل ← Application Passwords). این رمز جداگانه قابل لغو است و با REST API کار می‌کند."}
-              </FieldDescription>
             )}
           </Field>
 
           <CategoryMultiSelect
             id="wp-categories"
             title="دسته‌بندی‌ها"
-            description={
-              categories.length === 0
-                ? "هنوز دسته‌بندی‌ای ساخته نشده است؛ از صفحه دسته‌بندی‌ها بسازید. سایت می‌تواند بدون دسته هم ثبت شود."
-                : "دسته‌بندی‌های همین برنامه (همان دسته‌بندی کانال‌ها) که این سایت در آن‌ها منتشر می‌کند؛ یکی یا چند مورد، یا هیچ‌کدام."
-            }
             placeholder="انتخاب دسته‌بندی"
             emptyText="دسته‌بندی‌ای یافت نشد."
             categories={categories}
@@ -1127,14 +1146,6 @@ function SiteDialog({
             onChange={setCategoryIDs}
           />
 
-          {error && (
-            <p
-              role="alert"
-              className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
-            >
-              {error}
-            </p>
-          )}
           <DialogFooter>
             <Button
               type="button"

@@ -184,10 +184,11 @@ func wpPublishEnvWorker(t *testing.T) (*accountEnv, *wpFakeClient, channelstore.
 	row := env.channelRow(t, "official", 555)
 
 	site := channelstore.WordPressSite{
-		URL:        "https://site.example.com",
-		Title:      "Site",
-		Username:   "editor",
-		Credential: mustBox(t),
+		OwnerUserID: env.defaults.user.ID,
+		URL:         "https://site.example.com",
+		Title:       "Site",
+		Username:    "editor",
+		Credential:  mustBox(t),
 	}
 	if _, err := env.store.CreateWordPressSite(context.Background(), site); err != nil {
 		t.Fatalf("register site: %v", err)
@@ -282,18 +283,22 @@ func TestWordPressPublishRequiresAValidSiteRecord(t *testing.T) {
 func TestWordPressPublishRefusesASiteTheCallerCannotSee(t *testing.T) {
 	env, client, row := wpPublishEnv(t)
 	grantPublish(t, env, env.defaults)
-	site, ok, err := env.store.GetWordPressSite(context.Background(), 1)
-	if err != nil || !ok {
-		t.Fatalf("site: ok=%v err=%v", ok, err)
+	foreign := env.account(t, "foreign-site-owner", channelstore.PermissionWordPressView, channelstore.PermissionWordPressManage)
+	site := channelstore.WordPressSite{
+		OwnerUserID: foreign.user.ID,
+		URL:         "https://foreign.example.com",
+		Title:       "Foreign",
+		Username:    "editor",
+		Credential:  mustBox(t),
 	}
-	env.grantWordPress(t, env.defaults, channelstore.ResourcePermissions{
-		ResourceID:  site.ID,
-		Permissions: []channelstore.ResourcePermission{{Action: channelstore.ActionView, Effect: channelstore.EffectDeny}},
-	})
-	resp := env.send(t, defaultCaller, http.MethodPost, "/api/v1/local/wordpress/1/posts",
+	created, err := env.store.CreateWordPressSite(context.Background(), site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := env.send(t, defaultCaller, http.MethodPost, fmt.Sprintf("/api/v1/local/wordpress/%d/posts", created.ID),
 		wpRequest(row.ID, 9, "T"))
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", resp.StatusCode)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", resp.StatusCode)
 	}
 	if client.postsCreated != 0 {
 		t.Fatal("a site the caller cannot see must not be published to")

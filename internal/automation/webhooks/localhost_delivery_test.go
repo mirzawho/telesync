@@ -51,7 +51,6 @@ func localEnv(t *testing.T, allowLocalhost bool) (*webhooks.Service, *fakeStore)
 	events := map[string]automation.MessageEvent{testEventID: messageEvent(nil)}
 	svc, err := webhooks.New(webhooks.Config{
 		PublicBaseURL: "https://telesync.example.com",
-		BasePath:      "/admin",
 		Webhooks: appconfig.WebhookConfig{
 			Timeout:                 5 * time.Second,
 			MaxAttempts:             5,

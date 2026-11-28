@@ -26,9 +26,8 @@ export default defineConfig({
     ...(process.env.TELESYNC_DEV_API
       ? {
           proxy: {
-            "/admin/api": {
+            "/api/v1": {
               target: process.env.TELESYNC_DEV_API,
-              rewrite: (path) => path.replace(/^\/admin/, ""),
             },
           },
         }

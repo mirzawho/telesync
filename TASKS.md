@@ -35,7 +35,7 @@ listener.
 `/api/v1/telegram/{key}/{health,profile,channels,channels/find,channels/{id},channels/{id}/join,channels/{id}/avatar,channels/{id}/messages}`
 and `/healthz`. `{"data":…,"meta":…}` on success,
 `{"error":{"code","message","request_id"}}` on failure. Contract:
-[docs/api/README.md](docs/api/README.md), checked by `go test ./internal/apidocs`.
+[docs/openapi.yaml](docs/openapi.yaml), served with Scalar at `/docs`.
 
 ## Work items
 
@@ -76,7 +76,7 @@ and `/healthz`. `{"data":…,"meta":…}` on success,
       `POST /channels/{id}/join`,
       `GET /channels/{id}/avatar`, permissions on `/channels`; join persistence
       and the partial-failure answer.
-- [x] Docs: `docs/api/` (formerly `docs/API_V1.md`), `docs/CHANNELS.md`, `docs/CONFIGURATION.md`,
+- [x] Docs: `docs/openapi.yaml` (formerly the Markdown API reference), `docs/CHANNELS.md`, `docs/CONFIGURATION.md`,
       `docs/telesync.example.json`, README.
 - [!] `/channels/find?q=<text>` public-directory results are exercised only
       through the stall path: `tgtest`'s per-connection session tracking makes a
@@ -93,7 +93,7 @@ and `/healthz`. `{"data":…,"meta":…}` on success,
 - [x] `internal/gateway/categories.go` — `/api/v1/local/categories` CRUD with
       the shared envelope, bearer auth, pagination and validation.
 - [x] Wired through `runtime.DaemonOptions.Categories` and `cmd/telesync`.
-- [x] Docs: [docs/api/local/categories.md](docs/api/local/categories.md), [docs/CHANNELS.md](docs/CHANNELS.md).
+- [x] Docs: [docs/openapi.yaml](docs/openapi.yaml), [docs/CHANNELS.md](docs/CHANNELS.md).
 - [ ] Assignment endpoints (`channel` ↔ `category`): table and repository exist;
       the HTTP surface is deferred by the task scope.
 
@@ -120,7 +120,7 @@ and `/healthz`. `{"data":…,"meta":…}` on success,
 - [x] `api.jwt.{secret_env,token_ttl}`; operator token loopback-only;
       `telesync hash-password`.
 - [x] Docs: `docs/API_V1.md`, `docs/CONFIGURATION.md`, `docs/RUNTIME.md`,
-      `README.md`, `.env.example`, `docs/api/` (enforced by `internal/apidocs`).
+      `README.md`, `.env.example`, and `docs/openapi.yaml`.
 - [x] `telesync admin`: creates or promotes a full administrator from
       interactive username/password (D39).
 - [!] Live HTTP over a real listener: blocked in this sandbox.

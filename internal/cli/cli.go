@@ -98,6 +98,15 @@ Usage:
   telesync config validate [--config <path>] [--json]
       Validate the configuration file without connecting.
 
+  telesync database backup <destination> [--config <path>]
+      Create a private SQLite snapshot of runtime.data_dir/channels.db.
+
+  telesync database restore <backup> --yes [--config <path>]
+      Replace runtime.data_dir/channels.db from a backup.
+
+  telesync database delete --yes [--config <path>]
+      Clear SQLite records while preserving the database file and schema.
+
   telesync hash-password
       Read a password from stdin and print an Argon2id hash of it.
 
@@ -117,6 +126,9 @@ Usage:
 
   telesync help
       Show this help.
+
+Database restore and delete require --yes. Delete does not remove external
+session, peer-cache or avatar-cache files.
 
 The configuration file is $HOME/.telesync/config.json, or whatever --config or
 TELESYNC_CONFIG names. A missing default file is created on first run; a path you
@@ -146,6 +158,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		}
 		fmt.Fprintf(a.deps.Stderr, "usage: telesync config validate [--config <path>] [--json]\n")
 		return 2
+	case "database":
+		return a.runDatabase(ctx, args[1:])
 	case "daemon":
 		return a.runDaemon(ctx, args[1:])
 	case "worker":

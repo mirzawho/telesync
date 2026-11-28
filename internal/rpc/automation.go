@@ -48,6 +48,9 @@ const MaxIngestReactions = 64
 // reports and read later through the authorized media pipeline. Keeping bytes off
 // this route is what makes ingestion cheap and bounded on the update path.
 type IngestMessage struct {
+	// UpdateType distinguishes a newly created message from a later edit of the
+	// same Telegram message. Empty is the legacy wire value for "created".
+	UpdateType string `json:"update_type,omitempty"`
 	// AccountID is the opaque id of the user-owned account that observed the
 	// message. It is the identity the event belongs to; a caller-supplied value
 	// is never an authorization decision.

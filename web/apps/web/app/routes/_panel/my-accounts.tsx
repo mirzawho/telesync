@@ -22,11 +22,11 @@ import {
   disconnectAccount,
   listMyAccounts,
   logoutAccount,
-  removeAccount,
 } from "@/lib/account-api"
 import { wizardServersOf, type AccountAction } from "@/lib/telegram-account"
 import type { TelegramAccount, TelegramServer } from "@/lib/types"
 import { ApiError, apiRequest } from "@/lib/api"
+import { ensureAppResource } from "@/lib/app-resources"
 import { PageShell, pageMeta, section } from "@/lib/page"
 import { PageHeader } from "@/components/page-header"
 import { LOGIN_REDIRECT_TO, requireSession } from "@/lib/session"
@@ -39,7 +39,7 @@ import type { Route } from "./+types/my-accounts"
 // حساب‌های من — the one screen that owns the signed-in user's Telegram accounts.
 //
 // Everything here is scoped to one reader by construction: the loader asks for
-// `GET /me/telegram-accounts`, which the server answers with the caller's own
+// `GET /telegram/accounts`, which the server answers with the caller's own
 // accounts and nothing else. There is no id in this page's URL that could name
 // another user's account, and nothing in it reads `owner_user_id` — the client
 // never decides who owns what.
@@ -60,10 +60,9 @@ export async function clientLoader({ request }: Route.LoaderArgs) {
     // admin-managed backends every account sits on — never anybody's session.
     let servers: TelegramServer[] = []
     try {
-      const { data } = await apiRequest<{ servers?: TelegramServer[] }>(
-        "GET",
-        "/telegram",
-        { token }
+      const { data } = await ensureAppResource<{ servers?: TelegramServer[] }>(
+        token,
+        "/telegram"
       )
       servers = data?.servers ?? []
     } catch {
@@ -123,8 +122,6 @@ export async function clientAction({
       await disconnectAccount(token, accountID)
     } else if (intent === "logout") {
       await logoutAccount(token, accountID)
-    } else if (intent === "remove") {
-      await removeAccount(token, accountID)
     } else {
       return { error: "درخواست نامعتبر است.", intent }
     }
@@ -147,34 +144,24 @@ export async function clientAction({
   }
 }
 
-// The confirmations a destructive action needs. Each names the effect and
-// nothing beyond it: leaving a Telegram session and deleting a record are
-// different consequences and are never described as one.
+// Logout is the only account retirement confirmation.
 export const ACCOUNT_CONFIRMATIONS: Record<
-  "logout" | "remove",
+  "logout",
   { title: string; description: string; confirmLabel: string }
 > = {
   logout: {
-    title: "خروج از حساب تلگرام",
+    title: "خروج از حساب کاربری",
     description:
-      "نشست تلگرام این حساب پایان می‌یابد. برای استفادهٔ دوباره باید دوباره وارد شوید؛ کانال‌ها و دسته‌بندی‌های ثبت‌شده باقی می‌مانند.",
+      "آیا مطمئن هستید که می‌خواهید از این حساب تلگرام خارج شوید؟ با انجام این کار، حساب از تلسینک حذف می‌شود و برای استفاده مجدد باید دوباره وارد آن شوید.",
     confirmLabel: "خروج از حساب",
-  },
-  remove: {
-    title: "حذف حساب",
-    description:
-      "این حساب و نشست آن برای همیشه از پنل شما حذف می‌شود. کانال‌ها و عملیات‌هایی که از طریق این حساب انجام می‌شدند دیگر در دسترس نیستند و این کار قابل بازگشت نیست.",
-    confirmLabel: "حذف حساب",
   },
 }
 
 export function confirmationForAccountAction(
   action: AccountAction,
   account: TelegramAccount
-): { kind: "logout" | "remove"; account: TelegramAccount } | null {
-  return action === "logout" || action === "remove"
-    ? { kind: action, account }
-    : null
+): { kind: "logout"; account: TelegramAccount } | null {
+  return action === "logout" ? { kind: action, account } : null
 }
 
 export function MyAccountsHeader({ onAdd }: { onAdd: () => void }) {
@@ -206,7 +193,7 @@ export default function MyAccounts({
   const [wizardOpen, setWizardOpen] = React.useState(false)
   const [details, setDetails] = React.useState<TelegramAccount | null>(null)
   const [confirming, setConfirming] = React.useState<{
-    kind: "logout" | "remove"
+    kind: "logout"
     account: TelegramAccount
   } | null>(null)
 
@@ -245,8 +232,7 @@ export default function MyAccounts({
           { method: "post" }
         )
         return
-      case "logout":
-      case "remove": {
+      case "logout": {
         const confirmation = confirmationForAccountAction(action, account)
         if (confirmation) setConfirming(confirmation)
         return
@@ -261,9 +247,9 @@ export default function MyAccounts({
         <LoadingState label="در حال بارگذاری حساب‌های شما…" />
       ) : loadError ? (
         <ErrorState
-          title="حساب‌ها بارگذاری نشد"
+          title="بارگذاری حساب‌های شما ناموفق بود"
           message={loadError}
-          onRetry={() => window.location.reload()}
+          onRetry={() => revalidator.revalidate()}
         />
       ) : accounts.length === 0 ? (
         // A reader with no account is told to add one. It is never shown a
@@ -271,7 +257,7 @@ export default function MyAccounts({
         // cannot help them.
         <NoAccountsState onAdd={() => setWizardOpen(true)} compact />
       ) : (
-        <AccountList accounts={accounts} onAction={act} />
+        <AccountList accounts={accounts} servers={servers} onAction={act} />
       )}
 
       <AddAccountWizard
@@ -287,7 +273,12 @@ export default function MyAccounts({
 
       <AccountDetailsDialog
         account={details}
+        servers={servers}
         open={details !== null}
+        onLogout={(account) => {
+          setDetails(null)
+          setConfirming({ kind: "logout", account })
+        }}
         onOpenChange={(open) => !open && setDetails(null)}
       />
 

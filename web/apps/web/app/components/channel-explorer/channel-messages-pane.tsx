@@ -3,7 +3,9 @@ import {
   ArrowDownIcon,
   ArrowRightIcon,
   Clock3Icon,
+  CopyIcon,
   LoaderCircleIcon,
+  MoreHorizontalIcon,
   RefreshCwIcon,
 } from "lucide-react"
 import * as React from "react"
@@ -42,6 +44,12 @@ import {
 import { getToken } from "@/lib/session"
 import { channelMessageCapabilities } from "@/lib/channel-message-permissions"
 import { Button } from "@workspace/ui/components/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -137,6 +145,7 @@ export function ChannelMessagesPane({
   client,
   accountId,
   onBack,
+  onCopyHistory,
 }: {
   channel: ChannelDetail
   // channelId is the local managed-channel id. It is what the messages route
@@ -152,6 +161,7 @@ export function ChannelMessagesPane({
   // timelines apart.
   accountId?: string
   onBack?: () => void
+  onCopyHistory?: () => void
 }) {
   const capabilities = channelMessageCapabilities(channel.permissions)
   const canRead = capabilities.read
@@ -782,6 +792,29 @@ export function ChannelMessagesPane({
             {channel.username ? `@${channel.username}` : `#${faDigits(channelId)}`}
           </span>
         </div>
+        {onCopyHistory && canRead && identityValid && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="عملیات کانال"
+                  data-slot="channel-history-copy-trigger"
+                  className="ms-auto"
+                >
+                  <MoreHorizontalIcon />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="end" dir="rtl">
+              <DropdownMenuItem onSelect={onCopyHistory}>
+                <CopyIcon />
+                کپی تاریخچه
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </header>
 
       <div className="relative min-h-0 flex-1">
