@@ -103,7 +103,7 @@ type AccountManagedChannels interface {
 // retry safe.
 type PublishRecords interface {
 	BeginPublishOperation(ctx context.Context, op channelstore.PublishOperation) (channelstore.PublishOperation, bool, error)
-	FinishPublishOperation(ctx context.Context, id int64, status channelstore.PublishStatus, result, errorCode string) error
+	FinishPublishOperation(ctx context.Context, op channelstore.PublishOperation, status channelstore.PublishStatus, result, errorCode string) error
 }
 
 // Sites is the local registry of WordPress destinations.

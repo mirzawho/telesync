@@ -221,6 +221,8 @@ func (f *fakeStore) InsertMessageEvent(_ context.Context, event automation.Messa
 type fakeJobs struct {
 	webhooks  []int64
 	workflows []int64
+	seenHooks map[int64]bool
+	seenFlows map[int64]bool
 	// owners is what each enqueue was bound to. A job that names no owner is
 	// work nothing may execute, so a test that ignores this would not notice
 	// fan-out dropping the binding.
@@ -228,19 +230,33 @@ type fakeJobs struct {
 	err    error
 }
 
-func (f *fakeJobs) EnqueueWebhookDelivery(_ context.Context, eventID string, webhookID int64, owner automation.Owner) error {
+func (f *fakeJobs) EnqueueWebhookDelivery(_ context.Context, _ string, webhookID int64, owner automation.Owner) error {
 	if f.err != nil {
 		return f.err
 	}
+	if f.seenHooks == nil {
+		f.seenHooks = map[int64]bool{}
+	}
+	if f.seenHooks[webhookID] {
+		return nil
+	}
+	f.seenHooks[webhookID] = true
 	f.webhooks = append(f.webhooks, webhookID)
 	f.owners = append(f.owners, owner)
 	return nil
 }
 
-func (f *fakeJobs) EnqueueWorkflowRun(_ context.Context, eventID string, workflowID int64, owner automation.Owner) error {
+func (f *fakeJobs) EnqueueWorkflowRun(_ context.Context, _ string, workflowID int64, owner automation.Owner) error {
 	if f.err != nil {
 		return f.err
 	}
+	if f.seenFlows == nil {
+		f.seenFlows = map[int64]bool{}
+	}
+	if f.seenFlows[workflowID] {
+		return nil
+	}
+	f.seenFlows[workflowID] = true
 	f.workflows = append(f.workflows, workflowID)
 	f.owners = append(f.owners, owner)
 	return nil
@@ -313,7 +329,7 @@ func TestANewMessageIsStoredAndScheduled(t *testing.T) {
 
 // A replayed update is expected, not exceptional. It must not schedule a second
 // round of work.
-func TestADuplicateObservationSchedulesNothing(t *testing.T) {
+func TestADuplicateObservationDoesNotDuplicateDurableJobs(t *testing.T) {
 	store := &fakeStore{inserted: false}
 	jobs := &fakeJobs{}
 	subs := &fakeSubs{webhookIDs: []int64{1}, workflowID: 5, hasWorkflow: true}
@@ -326,13 +342,37 @@ func TestADuplicateObservationSchedulesNothing(t *testing.T) {
 	if outcome != events.OutcomeDuplicate {
 		t.Fatalf("outcome = %q, want %q", outcome, events.OutcomeDuplicate)
 	}
-	if len(jobs.webhooks) != 0 || len(jobs.workflows) != 0 {
-		t.Fatalf("a duplicate scheduled work: webhooks %v workflows %v", jobs.webhooks, jobs.workflows)
+	if len(jobs.webhooks) != 1 || len(jobs.workflows) != 1 {
+		t.Fatalf("a duplicate created additional durable work: webhooks %v workflows %v", jobs.webhooks, jobs.workflows)
 	}
 	// The observer is still recorded, so a connection able to read the media is
 	// not lost just because the event already existed.
 	if len(store.got) != 1 || store.got[0].SourceClientKey == "" {
 		t.Fatal("the second observer was not recorded against the existing event")
+	}
+}
+
+func TestAReplayRetriesFanOutAfterAnEnqueueFailure(t *testing.T) {
+	store := &fakeStore{inserted: true}
+	jobs := &fakeJobs{err: errors.New("queue unavailable")}
+	subs := &fakeSubs{webhookIDs: []int64{1}, workflowID: 5, hasWorkflow: true}
+	ingest := events.NewIngestor(store, jobs, subs, subs, nil)
+	event := source(t).Event()
+
+	if outcome, err := ingest.Ingest(context.Background(), event); outcome != events.OutcomeInserted || err == nil {
+		t.Fatalf("first ingest = %q, %v; want stored event and reported scheduling failure", outcome, err)
+	}
+
+	// The durable event already exists. Its replay must retry idempotent enqueue
+	// so a webhook that failed to schedule is not stranded forever.
+	store.inserted = false
+	jobs.err = nil
+	if outcome, err := ingest.Ingest(context.Background(), event); outcome != events.OutcomeDuplicate || err != nil {
+		t.Fatalf("replay = %q, %v; want duplicate with recovered fan-out", outcome, err)
+	}
+	if len(jobs.webhooks) != 1 || jobs.webhooks[0] != 1 ||
+		len(jobs.workflows) != 1 || jobs.workflows[0] != 5 {
+		t.Fatalf("recovered jobs = webhooks %v workflows %v, want [1] and [5]", jobs.webhooks, jobs.workflows)
 	}
 }
 
@@ -413,6 +453,38 @@ func TestAFanOutFailureStillSchedulesTheOthers(t *testing.T) {
 	if len(jobs.webhooks) != 1 {
 		t.Fatalf("webhook jobs = %v, want the webhook to have been scheduled anyway", jobs.webhooks)
 	}
+}
+
+func TestAWebhookSchedulingFailureDoesNotBlockOtherWebhooks(t *testing.T) {
+	store := &fakeStore{inserted: true}
+	jobs := &oneWebhookEnqueueFailure{failID: 1}
+	subs := &fakeSubs{webhookIDs: []int64{1, 2}}
+	ingest := events.NewIngestor(store, jobs, subs, nil, nil)
+
+	outcome, err := ingest.Ingest(context.Background(), source(t).Event())
+	if outcome != events.OutcomeInserted || err == nil {
+		t.Fatalf("ingest = %q, %v; want stored event with reported partial scheduling failure", outcome, err)
+	}
+	if len(jobs.scheduled) != 1 || jobs.scheduled[0] != 2 {
+		t.Fatalf("scheduled webhooks = %v, want webhook 2 despite webhook 1 failure", jobs.scheduled)
+	}
+}
+
+type oneWebhookEnqueueFailure struct {
+	failID    int64
+	scheduled []int64
+}
+
+func (f *oneWebhookEnqueueFailure) EnqueueWebhookDelivery(_ context.Context, _ string, id int64, _ automation.Owner) error {
+	if id == f.failID {
+		return errors.New("queue unavailable")
+	}
+	f.scheduled = append(f.scheduled, id)
+	return nil
+}
+
+func (*oneWebhookEnqueueFailure) EnqueueWorkflowRun(context.Context, string, int64, automation.Owner) error {
+	return nil
 }
 
 type fanOutFailingJobs struct {

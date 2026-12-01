@@ -375,7 +375,8 @@ func (s *Store) CompleteWorkflowRun(ctx context.Context, runID int64, status, la
 
 const publicationColumns = `id, workflow_run_id, destination_type, client_key, channel_id, site_id, account_id,
 	status, remote_message_id, remote_post_id, remote_url, attempt_count,
-	last_error_code, last_error_message, created_at, completed_at`
+	last_error_code, last_error_message, created_at, completed_at,
+	outcome_recorded, reclaimed_attempt`
 
 // scanPublicationRow reads one destination result. The second return is the run
 // it belongs to, so a batched read can group without a second column list.
@@ -387,10 +388,12 @@ func scanPublicationRow(scan func(dest ...any) error) (automation.WorkflowPublic
 		createdAt        string
 		accountID        sql.NullString
 		completedAt      sql.NullString
+		recorded         int64
+		reclaimed        int64
 	)
 	err := scan(&pub.ID, &pub.WorkflowRunID, &destType, &clientKey, &pub.ChannelID, &pub.SiteID, &accountID,
 		&status, &pub.RemoteMessageID, &pub.RemotePostID, &pub.RemoteURL, &pub.AttemptCount,
-		&pub.LastErrorCode, &pub.LastErrorMessage, &createdAt, &completedAt)
+		&pub.LastErrorCode, &pub.LastErrorMessage, &createdAt, &completedAt, &recorded, &reclaimed)
 	if err != nil {
 		return automation.WorkflowPublication{}, 0, err
 	}
@@ -398,6 +401,8 @@ func scanPublicationRow(scan func(dest ...any) error) (automation.WorkflowPublic
 	pub.ClientKey = clientKey
 	pub.AccountID = accountID.String
 	pub.Status = status
+	pub.Recorded = recorded != 0
+	pub.Reclaimed = reclaimed != 0
 	if completedAt.Valid {
 		t := parseTime(completedAt.String)
 		pub.CompletedAt = &t
@@ -489,8 +494,14 @@ func (s *Store) workflowPublicationByIdentity(ctx context.Context, runID int64,
 // The remote ids are the destination's own, as it reported them: they are how a
 // later lookup finds the message or the post again, and how a publication is
 // tied to the outbound record that stops it re-triggering automation.
+//
+// recorded and reclaimed are what the publisher reported about the attempt
+// behind this result: whether its outcome reached the idempotency record, and
+// whether the key had been taken over from an abandoned attempt. Both change
+// what a retry is safe to do, so both belong on the row a retry reads.
 func (s *Store) FinishWorkflowPublication(ctx context.Context, id int64, status string,
-	remoteMessageID, remotePostID int64, remoteURL, errorCode, errorMessage string) error {
+	remoteMessageID, remotePostID int64, remoteURL, errorCode, errorMessage string,
+	recorded, reclaimed bool) error {
 
 	switch status {
 	case WorkflowPublicationPending, WorkflowPublicationPublished,
@@ -500,9 +511,10 @@ func (s *Store) FinishWorkflowPublication(ctx context.Context, id int64, status 
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE workflow_publications SET
 	status = ?, remote_message_id = ?, remote_post_id = ?, remote_url = ?,
-	last_error_code = ?, last_error_message = ?, completed_at = ? WHERE id = ?`,
+	last_error_code = ?, last_error_message = ?, completed_at = ?,
+	outcome_recorded = ?, reclaimed_attempt = ? WHERE id = ?`,
 		status, remoteMessageID, remotePostID, remoteURL, errorCode, errorMessage,
-		formatTime(s.now()), id)
+		formatTime(s.now()), boolInt(recorded), boolInt(reclaimed), id)
 	if err != nil {
 		return fmt.Errorf("channelstore: finish workflow publication %d: %w", id, err)
 	}

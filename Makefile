@@ -22,20 +22,23 @@
 #   make docker     build the image locally: docker build -t telesync:local .
 #                   (validates the multi-stage Dockerfile; CI pushes the same
 #                   Dockerfile's image to ghcr.io itself)
+#   make version VERSION_ARG='v1.0.2 --no-tag'
+#                   write 1.0.2 into the panel's package.json without a tag
 #   make version v1.0.2
-#                   release: write 1.0.2 into the panel's package.json and
-#                   create the git tag v1.0.2 at HEAD
+#                   write the version and create tag v1.0.2 at HEAD
 #   make clean      remove ./bin and the panel's build output
 #
-# The version is whatever web/apps/web/package.json holds: `make version v1.0.2`
-# writes it there (and makes the tag), the panel imports the file, and a build
-# carries it. With no version in the file the nearest git tag is the fallback,
-# and with neither the panel shows none. See web/scripts/version.mjs.
+# The version is whatever web/apps/web/package.json holds: the panel imports the
+# file, and the Makefile links it into the executable. The version script can
+# fall back to the nearest git tag when the file holds no version. See
+# web/scripts/version.mjs.
 
 BINARY  := bin/telesync
 PKG     := ./cmd/telesync
 GOFLAGS :=
 GO      ?= go
+APP_VERSION := $(shell node web/scripts/version.mjs 2>/dev/null)
+VERSION_LDFLAGS := -X main.buildVersion=$(if $(APP_VERSION),$(APP_VERSION),development)
 
 .PHONY: all build release run admin check verify fmt vet test test-race cover panel version test-panel web-install web-typecheck web-test docker clean help
 
@@ -45,13 +48,12 @@ all: build
 # before the binary. OpenAPI is embedded directly from docs/openapi.yaml.
 build: panel
 	@mkdir -p $(dir $(BINARY))
-	$(GO) build $(GOFLAGS) -o $(BINARY) $(PKG)
+	$(GO) build $(GOFLAGS) -ldflags="$(VERSION_LDFLAGS)" -o $(BINARY) $(PKG)
 	@echo "built $(BINARY)"
 
-# make version v1.0.2 releases: package.json gets 1.0.2 and HEAD gets the tag
-# v1.0.2 (a checkout that is not a git repository gets the version only, and is
-# told so). Without a version it prints the one package.json (or, failing that,
-# the git tag) holds.
+# `make version v1.0.2` writes 1.0.2 and creates tag v1.0.2 at HEAD;
+# `VERSION_ARG='v1.0.2 --no-tag'` writes only. Without a version it prints the
+# package version (or, failing that, the git tag).
 VERSION_ARG = $(filter-out version,$(MAKECMDGOALS))
 version:
 	@node web/scripts/version.mjs $(VERSION_ARG)
@@ -70,7 +72,7 @@ panel:
 
 release: panel
 	@mkdir -p $(dir $(BINARY))
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BINARY) $(PKG)
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w $(VERSION_LDFLAGS)" -o $(BINARY) $(PKG)
 	@echo "built $(BINARY)"
 
 run: build

@@ -338,10 +338,10 @@ export function WorkflowForm({
   sites,
   channelsByAccount,
   siteTerms,
-  error,
   fieldErrors,
   pending,
   onSubmit,
+  onValidationError,
   onCancel,
   sourceLocked = false,
 }: {
@@ -363,14 +363,12 @@ export function WorkflowForm({
   // Each registered site's own WordPress terms, keyed by site id. A workflow
   // publishes only term ids the destination site already has.
   siteTerms?: Map<number, SiteTerms>
-  error?: string | null
-  // A refusal that names one part of the configuration is shown next to it as
-  // well as in the page's error slot, so the sentence points at what to fix.
   fieldErrors?: Partial<
     Record<"name" | "source" | "destinations" | "ai" | "status", string>
   >
   pending: boolean
   onSubmit: (draft: WorkflowDraft) => void
+  onValidationError: (message: string) => void
   onCancel: () => void
   // The source channel is fixed at creation: the backend refuses to move one,
   // so an edit says so instead of offering a choice it would reject.
@@ -393,21 +391,13 @@ export function WorkflowForm({
     destinations: draft.destinations.filter(isCompleteDestination),
   })
   const [enableBlocked, setEnableBlocked] = React.useState(false)
-  // A save that would post a half-filled destination is refused here, in the
-  // words of this page, rather than going out and coming back with the same
-  // sentence from the schema.
-  const [validationError, setValidationError] = React.useState<string | null>(
-    null
-  )
 
   const setManagedChannelID = (raw: string) => {
-    setValidationError(null)
     const id = Number(raw)
     patch({ managedChannelID: Number.isInteger(id) && id > 0 ? id : null })
   }
 
   const change = (key: string, next: Partial<DestinationBlock>) => {
-    setValidationError(null)
     onDraftChange({
       ...draft,
       destinations: updateBlock(draft.destinations, key, next),
@@ -415,7 +405,6 @@ export function WorkflowForm({
   }
 
   const add = (type: DestinationType) => {
-    setValidationError(null)
     onDraftChange({
       ...draft,
       destinations: addDestination(draft.destinations, type),
@@ -423,7 +412,6 @@ export function WorkflowForm({
   }
 
   const remove = (key: string) => {
-    setValidationError(null)
     onDraftChange({
       ...draft,
       destinations: removeDestination(draft.destinations, key),
@@ -509,42 +497,38 @@ export function WorkflowForm({
           noValidate
           onSubmit={(event) => {
             event.preventDefault()
+            if (pending) return
             setSourceTouched(true)
-            if (draft.name.trim() === "") return
+            if (draft.name.trim() === "") {
+              onValidationError("نام ورک‌فلو الزامی است.")
+              return
+            }
             // The source is two choices and both are required: the connection, and
             // a channel that connection can reach. A workflow with no source would
             // never run on anything.
-            if (!account) return
-            if (draft.managedChannelID === null) return
+            if (!account) {
+              onValidationError(ACCOUNT_REQUIRED)
+              return
+            }
+            if (draft.managedChannelID === null) {
+              onValidationError(SOURCE_REQUIRED)
+              return
+            }
             if (incomplete.length > 0) {
-              setValidationError(
+              onValidationError(
                 "دست‌کم یک مقصد هنوز کامل نیست. اتصال و کانال مقصد را انتخاب کنید، یا آن مقصد را حذف کنید."
               )
               return
             }
-            if (takenFor) return
-            setValidationError(null)
+            if (takenFor) {
+              onValidationError(
+                `برای «${takenFor.channelLabel}» ورک‌فلوی دیگری ثبت شده است.`
+              )
+              return
+            }
             onSubmit(draft)
           }}
         >
-          {(error || validationError) && (
-            <div
-              role="alert"
-              className="flex flex-col gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
-            >
-              <p>{validationError ?? error}</p>
-              {conflict && (
-                <Link
-                  to={automationRoute.editWorkflow(conflict.id)}
-                  className="inline-flex w-fit items-center gap-1 rounded-md border border-destructive/40 bg-background px-2 py-1 text-xs font-medium text-foreground"
-                >
-                  <LinkIcon className="size-3.5" aria-hidden="true" />
-                  ویرایش ورک‌فلوی «{conflict.channelLabel}»
-                </Link>
-              )}
-            </div>
-          )}
-
           <SettingsSection
             id="workflow-details-heading"
             title="اطلاعات ورک‌فلو"
@@ -660,6 +644,25 @@ export function WorkflowForm({
               <p role="alert" className="text-xs text-destructive">
                 {fieldErrors.source}
               </p>
+            )}
+
+            {conflict && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+                <AlertTriangleIcon
+                  className="size-4 text-amber-700"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1">
+                  برای «{conflict.channelLabel}» ورک‌فلوی دیگری ثبت شده است.
+                </span>
+                <Link
+                  to={automationRoute.editWorkflow(conflict.id)}
+                  className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-1 text-xs font-medium"
+                >
+                  <LinkIcon className="size-3.5" aria-hidden="true" />
+                  ویرایش ورک‌فلوی «{conflict.channelLabel}»
+                </Link>
+              </div>
             )}
 
             {takenFor && (

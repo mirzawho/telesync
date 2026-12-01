@@ -1,5 +1,155 @@
 # Current state
 
+**v0.0.5 release preparation — VERIFYING 2026-12-01:** User-approved handoff
+`.agents/handoffs/release-v0.0.5.md` is implementing. The existing Make version
+target ran with `VERSION_ARG='v0.0.5 --no-tag'`; package and lockfile workspace
+versions are `0.0.5`, and no `v0.0.5` tag exists. Added the no-runtime
+`telesync version` command and build-version wiring; a direct static build prints
+`telesync 0.0.5`. Focused CLI/tooling checks pass (20 version tests, 8 Docker
+contract tests, focused CLI vet, `go mod tidy -diff`, scoped formatting/diff,
+sample JSON checks); `go build ./...` also passes. Full Go tests/vet and
+frontend checks fail on existing
+unrelated dirty-tree API/contracts/fixtures; `gofmt -l .` also identifies six
+other dirty files. Did not run `make build`/`make release` because they may
+overwrite already-modified embedded panel assets. No tag/commit/push/publication;
+preserve all existing work and runtime data. See handoff for detailed results
+and remaining release-build blocker.
+
+**Remove Channel History Copy progress view — VERIFYING 2026-12-01:**
+Implemented the approved configuration → accepted-submit toast → close flow in
+`ChannelCopyDialog`; removed its operation polling, progress view, and
+pause/resume/cancel controls. Reset configuration state on close/reopen;
+submission failures keep values and retry intent. The accepted POST remains
+independent of dialog cleanup, and shared API/backend helpers were untouched.
+Focused dialog tests pass 12/12 under `TZ=America/New_York`; API tests pass
+3/3; production web build, UI package typecheck, Prettier, and diff check pass.
+The full panel runner reports 271/278 passing, 6 failing and 1 skipped;
+`web/apps/web` typecheck reports 4 diagnostics in channel-information/Stats,
+not the changed dialog. Browser interaction checks unavailable. See handoff
+`.agents/handoffs/remove-channel-copy-progress-view.md`; status remains
+VERIFYING because the broader checks are not green. Preserve all pre-existing
+dirty work.
+
+**Shared DateTimePicker fix — VERIFYING 2026-12-01:** Implemented a pure Jalali
+month navigator that starts at the displayed Jalali month’s actual first day;
+the reproduced Azar → Mehr skip is fixed and twelve-month sequences, year/leap
+Esfand boundaries, and input immutability pass. Removed the duplicate RTL
+chevron transforms. Replaced `type=time` with a reusable 24-hour/60-minute
+shared-Select TimePicker and kept draft date/time separate from the confirmed
+value until `تأیید`; clear remains an explicit immediate action. Saturday-first
+weekday labels now use a current-local Saturday anchor. Targeted component and
+calendar tests pass (4 each), Channel History Copy focused tests pass 7 with one
+host-timezone DST-fixture skip, production build/shared UI typecheck/Prettier/
+scoped diff checks pass. Aggregate panel tests still fail four unrelated dirty
+channel-information/chat-layout/Stats tests; app typecheck fails on four
+unrelated channel-information/Stats type errors. No browser/DOM harness is
+available, no real copy ran, and embedded assets/dependencies were untouched.
+Handoff `.agents/handoffs/fix-datetime-picker-jalali-navigation-and-time.md`
+is `VERIFYING`; preserve the unrelated working-tree changes.
+
+**Channel History Copy dialog UX — VERIFYING 2026-12-01:** Implemented a concise
+source description without account IDs, shared account/channel selectors,
+full-width Tabs, localized field validation and a reusable Jalali date/time
+picker. Destination channels remain filtered by the existing send capability,
+account changes clear dependent channel state, and copy request/API/operation
+lifecycle is unchanged. Local date/time selection rejects impossible wall times
+and DST gaps/overlaps; selected instants serialize to UTC RFC3339. The focused
+dialog/helper tests pass 8/8 under `TZ=America/New_York`, including DST cases.
+Production web build, scoped Prettier and scoped `git diff --check` pass. Full
+panel tests report 266 total: 259 pass, six unrelated channel-information/
+message-action/hardware failures, one host-timezone DST skip. App typecheck is
+blocked by four errors in unrelated channel-information and hardware Stats
+fixtures. Account/responsive suites also have 12/2 unrelated dirty-tree failures.
+Browser/keyboard/visual verification remains outstanding; no live copy ran and
+embedded assets were not rebuilt. Handoff
+`.agents/handoffs/refactor-channel-history-copy-dialog.md` is `VERIFYING`;
+preserve all other dirty files and generated assets.
+
+**Webhook event delivery — VERIFYING 2026-12-01:** Confirmed root cause was
+`Manager.buildUpdatesManager()` passing account `scopeKey()` as the update
+observation's `client_key`; managed channel rows require the configured server
+key, so SQL resolution returned unmanaged before event storage. The manager now
+keeps account ID for ownership/state and uses `spec.Key` for channel identity.
+The regression test drives an injected Telegram update through the RPC bridge,
+real SQLite registration, durable queue job, local HTTP receiver and persisted
+successful delivery report; text/media, unrelated channel and replay are
+covered. Duplicate events recheck idempotent fan-out, recovering enqueue
+failures. Added lifecycle logs from update receipt through matching/scheduling,
+HTTP status/duration and report persistence; payload preparation failures now
+leave a retryable delivery report. Lifecycle logs omit connection/backend keys,
+URLs, raw errors and message content. Focused gotdclient/events/webhooks/rpc tests,
+cmd tests, scoped vet and full `go build ./...` pass. Full suite/vet are blocked
+by unrelated dirty hardware API/test drift, docs assertions, workflow fixtures
+and a gotd sticker test failure; no clean-baseline comparison. Live Telegram and
+deployment DB/log verification remain unverified. Handoff
+`.agents/handoffs/fix-webhook-event-delivery.md` is `VERIFYING`; preserve all
+existing unrelated dirty publishing/workflow/UI/generated-panel work.
+
+**Workflow destination validation/toast fix — VERIFYING 2026-12-01:**
+Implemented the shared form serializer fix: Telegram destination `accountID`
+now survives the form-to-action boundary, with existing client/backend
+validation unchanged. Client validation and action failures use the existing
+toast system; connection failures continue through the root API connection
+bridge. Removed the duplicate form-level error banner, retained field guidance
+and source-conflict navigation, and added a pending-submit guard. Focused
+workflow tests pass 53/53 and the full automation suite passes 220/220;
+production web build, UI package typecheck, scoped Prettier and scoped diff
+check pass. Web app typecheck remains blocked by four unrelated errors in the
+channel-information dialog/test and stale hardware stats fixtures; no changed
+workflow file is reported. Browser toast timing and duplicate-submit behavior
+remain unverified. Handoff
+`.agents/handoffs/fix-workflow-destination-validation-and-toasts.md` is
+`VERIFYING`; preserve existing publishing/database changes and dirty embedded
+panel assets.
+
+**Stranded publish key — DONE 2026-11-29 (audited and corrected):** a publish
+whose caller went away before the outcome was recorded left its row `in_flight`,
+and an `in_flight` row is never reopened — the key was unusable for ever and the
+post silently lost. `Service.finishPublish` now writes the outcome on
+`context.WithoutCancel(ctx)` with a 10s bound and returns the error. A send cut
+short by its caller — and a WordPress timeout — is classified `PublishUnknown`,
+so the fix cannot turn a lost publish into a double post. When the content went
+out but the record did not, the answer carries `recorded: false` /
+`record_error_code: "publish_partial_failure"`; the stored replayable payload is
+never touched. A key whose attempt is abandoned for 24h may be taken over, and
+the row is then marked `reclaimed_attempt` — a property of the key, so every
+later attempt under it warns that the content may already be on the channel.
+The panel shows both caveats beside the tick (`app/lib/publish-outcome.ts`,
+`components/publish/publish-report.tsx`) and stays open when one is present.
+**Schema: migration 35** adds `publish_operations.reserved_at` and
+`reclaimed_attempt` (backfilling `reserved_at` from `updated_at`), and
+**migration 36** adds `workflow_publications.outcome_recorded` and
+`reclaimed_attempt`, so a background run's publication row carries the same
+caveats rather than only a log line. An adversarial
+audit (44 agents, 19 findings, 8 survived) caught five real defects in this
+work, including two it introduced — a take-over could overwrite its predecessor's
+outcome, and marking an answer through `map[string]any` rounded Telegram's 64-bit
+ids — all five are fixed with teeth-checked tests. **Known residual risk:** a
+take-over can post the same content twice; nothing can tell whether an abandoned
+attempt reached the destination. Nothing in scope remains open; the panel does not render the workflow
+publication caveats because `WorkflowPublication` is served by no HTTP route.
+See `.agents/handoffs/stranded-publish-key.md`.
+
+**Persistence redesign — first correction SHIPPED 2026-11-29, broader redesign
+open:** `docs/database-redesign/` holds the application-migrated v34 catalog,
+FK/index/query inventories, category mapping diagnostics, synthetic plans and
+pool benchmarks. `.agents/handoffs/persistence-redesign.md` (account-scoped
+publish reservation) is implemented and validated. `BeginPublishOperation` now
+reserves by writing first: one transaction, `INSERT ... ON CONFLICT(user_id,
+COALESCE(account_id,''), idempotency_key) DO NOTHING`, `RowsAffected` decides,
+execution rights return only after commit, and a row is reopened by a guarded
+`UPDATE` naming its own id/scope/key/hash plus the exact state it was found in
+(`status`, `updated_at`) — a compare-and-swap, so a take-over cannot be awarded
+twice. Exactly one caller per body/scope
+may execute; a different body is a conflict on the stored hash, never on an error
+string. The account scope is trimmed once and reused for write and read; NULL
+(WordPress/unresolved legacy) stays its own namespace. No migration or index was
+added and the store/gateway contracts are unchanged. Still open: category bridge
+policy, activation of stored ACL rows, queue index rollout, remaining N+1 paths
+(backlog in `04`–`14`), structural migration gates and benchmark evidence against
+a representative deployed backup. Full-suite baseline failures recorded in
+`14-final-validation.md`.
+
 **Telegram account identity resolution — IMPLEMENTING 2026-11-28:**
 Explicit approval of `.agents/handoffs/telegram-account-identity-resolution.md`
 was recorded. Added migration 34 and durable account profile fields/update with

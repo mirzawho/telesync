@@ -102,7 +102,11 @@ func (h *updateHandler) Handle(ctx context.Context, u tg.UpdatesClass) error {
 	msgs := normalizeIngest(h.clientKey, h.accountID, h.networkKey, u, received)
 	var failures []string
 	for _, msg := range msgs {
+		h.logf("automation: telegram message received account_id=%q channel_id=%d message_id=%d update_type=%s",
+			msg.AccountID, msg.TelegramChannelID, msg.Message.ID, msg.UpdateType)
 		if _, err := h.sink.Ingest(ctx, msg); err != nil {
+			h.logf("automation: telegram message ingest failed account_id=%q channel_id=%d message_id=%d error_type=%T",
+				msg.AccountID, msg.TelegramChannelID, msg.Message.ID, err)
 			failures = append(failures, fmt.Sprintf("message %d of channel %d: %v",
 				msg.Message.ID, msg.TelegramChannelID, err))
 		}

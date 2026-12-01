@@ -15,6 +15,13 @@
 sessions/
 *.session.json
 data/
+/run/
+/temp/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
 
 # Local secrets and scratch state (the WordPress key and demo configs)
 /local/
@@ -37,6 +44,7 @@ node_modules/
 dist/
 .cache/
 .turbo/
+.vite/
 .react-router/
 
 # At the repository root: past `go build ./cmd/docsgen` runs

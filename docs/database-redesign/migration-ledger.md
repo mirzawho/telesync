@@ -1,0 +1,40 @@
+# Migration declaration ledger
+
+DDL declarations in `internal/channelstore/migrate.go` compared by name with the fresh runtime catalog. Repeated declarations are expected for rebuilds; a surviving name does not prove identical columns or predicates. The runtime DDL is in `catalog.json`.
+
+|Version|Migration|Objects created († = name absent at v34)|Dropped / renamed during this step|
+|---:|---|---|---|
+|1|managed_channels|managed_channels, managed_channels_client_idx†|—|
+|2|categories|categories, channel_categories, channel_categories_category_idx†|—|
+|3|users_and_permissions|users, user_permissions, user_channels_permission, user_channels_permission_channel_idx, user_categories_permission, user_categories_permission_category_idx|—|
+|4|wordpress_sites|wordpress_sites, user_wordpress_permission, user_wordpress_permission_site_idx|—|
+|5|wordpress_site_categories|wordpress_site_categories, wordpress_site_categories_category_idx|—|
+|6|managed_channel_notices|managed_channels_client_channel_idx|managed_channels_client_channel_idx, managed_channels_client_idx|
+|7|publish_operations|publish_operations, publish_operations_user_idx|—|
+|8|automation_events|automation_events, automation_events_channel_idx, automation_events_received_idx, automation_event_sources, automation_event_sources_client_idx|—|
+|9|automation_jobs|automation_jobs, automation_jobs_claim_idx, automation_jobs_lease_idx, automation_jobs_target_idx|—|
+|10|automation_recovery_state|automation_checkpoints, automation_update_states, automation_channel_pts, automation_peer_hashes|—|
+|11|webhooks|webhooks, webhook_sources, webhook_sources_channel_idx|—|
+|12|webhook_deliveries|webhook_deliveries, webhook_deliveries_list_idx, webhook_deliveries_status_idx, webhook_attempts, webhook_attempts_delivery_idx|—|
+|13|workflows|workflows, workflow_destinations, workflow_destinations_workflow_idx|—|
+|14|workflow_runs|workflow_runs, workflow_runs_list_idx, workflow_runs_status_idx, workflow_publications, workflow_publications_remote_idx|—|
+|15|automation_outbound_messages|automation_outbound_messages, automation_outbound_messages_lookup_idx|—|
+|16|webhooks_allow_localhost|—|—|
+|17|message_send_operations|message_send_operations, message_send_operations_idem_idx, message_send_operations_status_idx, message_send_operations_owner_idx, message_send_operations_created_idx, message_send_operations_media_idx|—|
+|18|automation_jobs_carry_direct_sends|automation_jobs_rebuilt†, automation_jobs_claim_idx, automation_jobs_lease_idx, automation_jobs_target_idx, automation_jobs_event_insert, automation_jobs_event_delete|automation_jobs, automation_jobs_rebuilt → automation_jobs|
+|19|message_edit_operations_and_jobs|message_edit_operations, message_edit_operations_idem_idx, message_edit_operations_status_idx, message_edit_operations_owner_idx, message_edit_operations_target_idx, message_edit_operations_created_idx, message_edit_operations_media_idx, automation_jobs_rebuilt†, automation_jobs_claim_idx, automation_jobs_lease_idx, automation_jobs_target_idx, automation_jobs_event_insert, automation_jobs_event_delete, automation_jobs_edit_operation_insert, message_edit_operations_job_delete|automation_jobs_event_delete, automation_jobs, automation_jobs_rebuilt → automation_jobs|
+|20|channel_creation_operations|channel_creation_operations, channel_creation_operations_created_idx|—|
+|21|personal_telegram_accounts|telegram_accounts, telegram_accounts_owner_remote_idx, telegram_accounts_owner_idx, telegram_accounts_status_idx, login_attempts, login_attempts_owner_idx, login_attempts_account_idx, login_attempts_expires_idx, legacy_session_adoptions, legacy_session_adoptions_key_idx, managed_channels, managed_channels_client_channel_idx, managed_channels_account_idx, webhooks_account_idx, webhook_sources_account_idx, workflows_account_idx, automation_events_rebuilt†, automation_events_channel_idx, automation_events_received_idx, automation_events_account_idx, automation_jobs_event_delete, automation_event_sources_account_idx, automation_jobs_account_idx, automation_update_states_account_idx, automation_channel_pts_account_idx, automation_peer_hashes_account_idx, publish_operations_account_idx, message_send_operations_account_idx, message_edit_operations_account_idx, channel_creation_operations_account_idx|managed_channels_client_channel_idx, managed_channels → managed_channels_pre_v21, managed_channels_pre_v21, automation_events, automation_events_rebuilt → automation_events|
+|22|account_scoped_workflow_destinations_and_categories|workflow_destinations_account_insert, workflow_destinations_account_update, workflow_publications_rebuilt†, workflow_publications_destination_idx, workflow_publications_remote_idx, workflow_publications_account_idx, channel_categories_rebuilt†, channel_categories_account_idx|workflow_publications, workflow_publications_rebuilt → workflow_publications, channel_categories, channel_categories_rebuilt → channel_categories|
+|23|account_scoped_publish_idempotency|publish_operations, publish_operations_user_idx, publish_operations_account_idx, publish_operations_user_account_key_idx|publish_operations → publish_operations_v22, publish_operations_v22|
+|24|administrator_resource_ownership|wordpress_sites_owner_idx, categories_owner_idx|—|
+|25|account_scoped_send_idempotency|message_send_operations_idem_idx|message_send_operations_idem_idx|
+|26|connection_telemetry_samples|connection_telemetry_samples, connection_telemetry_account_time_idx, connection_telemetry_sampled_at_idx|—|
+|27|durable_channel_copy_operations|channel_copy_operations, channel_copy_operations_idempotency_idx, channel_copy_operations_owner_idx, channel_copy_items, channel_copy_items_progress_idx, automation_jobs_rebuilt†, automation_jobs_claim_idx, automation_jobs_lease_idx, automation_jobs_target_idx, automation_jobs_account_idx, automation_jobs_event_insert, automation_jobs_event_delete, automation_jobs_edit_operation_insert, message_edit_operations_job_delete, automation_jobs_channel_copy_insert, channel_copy_operation_job_delete|automation_jobs_event_delete, automation_jobs_edit_operation_insert, message_edit_operations_job_delete, automation_jobs, automation_jobs_rebuilt → automation_jobs|
+|28|hardware_resource_samples|hardware_resource_samples, hardware_resource_sampled_at_idx|—|
+|29|hardware_network_rates|—|—|
+|30|workflow_display_metadata|—|—|
+|31|owner_scoped_category_names|categories_rebuilt†, categories_owner_idx, categories_owner_name_idx|categories → categories_v30, categories_v30, categories_rebuilt → categories|
+|32|automation_event_revision_identity|automation_events_rebuilt†, automation_events_channel_idx, automation_events_received_idx, automation_events_account_idx, automation_jobs_event_delete|automation_events, automation_events_rebuilt → automation_events|
+|33|wordpress_monitoring_samples|wordpress_monitoring_samples, wordpress_monitoring_site_time_idx, wordpress_monitoring_time_idx|—|
+|34|telegram_account_profiles|—|—|

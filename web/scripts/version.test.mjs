@@ -20,8 +20,11 @@ import {
   tagHead,
   tagVersion,
   versionFromTag,
+  writeLockVersion,
   writeVersion,
 } from "./version.mjs"
+
+const makefile = readFileSync(new URL("../../Makefile", import.meta.url), "utf8")
 
 // repo makes a scratch repository with fixed identity, plus a package.json to
 // release.
@@ -195,4 +198,21 @@ test("write-only mode leaves a git tag out of the picture entirely", (t) => {
   assert.equal(packageVersion(r.path), "1.2.3")
   const tags = execFileSync("git", ["-C", r.dir, "tag"], { encoding: "utf8" }).trim()
   assert.equal(tags, "", "no tag must exist after a stamp")
+})
+
+test("Makefile build targets link the package version into the executable", () => {
+  assert.match(makefile, /APP_VERSION := \$\(shell node web\/scripts\/version\.mjs/)
+  assert.match(makefile, /VERSION_LDFLAGS := -X main\.buildVersion=/)
+  assert.match(makefile, /\$\(GO\) build \$\(GOFLAGS\) -ldflags="\$\(VERSION_LDFLAGS\)"/)
+  assert.match(makefile, /-ldflags="-s -w \$\(VERSION_LDFLAGS\)"/)
+})
+
+test("release stamping updates the derived npm lockfile workspace version", (t) => {
+  const r = repo(t)
+  const lockPath = join(r.dir, "package-lock.json")
+  writeFileSync(lockPath, '{\n  "packages": {\n    "apps/web": {"version": "0.0.4"}\n  }\n}\n')
+
+  assert.equal(writeLockVersion("0.0.5", lockPath), true)
+  assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).packages["apps/web"].version, "0.0.5")
+  assert.equal(writeLockVersion("0.0.5", lockPath), false)
 })

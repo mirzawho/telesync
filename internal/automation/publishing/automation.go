@@ -33,7 +33,14 @@ func (s *Service) Publish(ctx context.Context, request automation.PublishRequest
 		if err != nil {
 			return failureResult(err), err
 		}
-		out := automation.PublishResult{Outcome: automation.PublishSucceeded}
+		out := automation.PublishResult{
+			Outcome: automation.PublishSucceeded,
+			// The record is what makes a workflow's next attempt safe, so the
+			// run is told when it is not there rather than left to assume it is.
+			Recorded:        res.Recorded,
+			RecordErrorCode: res.RecordErrorCode,
+			Reclaimed:       res.Reclaimed,
+		}
 		if res.Message != nil {
 			out.RemoteMessageID = int64(res.Message.ID)
 		}
@@ -48,9 +55,12 @@ func (s *Service) Publish(ctx context.Context, request automation.PublishRequest
 			return failureResult(err), err
 		}
 		return automation.PublishResult{
-			Outcome:      automation.PublishSucceeded,
-			RemotePostID: int64(res.PostID),
-			RemoteURL:    res.PostURL,
+			Outcome:         automation.PublishSucceeded,
+			RemotePostID:    int64(res.PostID),
+			RemoteURL:       res.PostURL,
+			Recorded:        res.Recorded,
+			RecordErrorCode: res.RecordErrorCode,
+			Reclaimed:       res.Reclaimed,
 		}, nil
 	default:
 		err := &Error{Status: http.StatusBadRequest, Code: CodeInvalidInput,

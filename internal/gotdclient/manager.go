@@ -427,7 +427,7 @@ func (m *Manager) buildUpdatesManager() *updates.Manager {
 	// the same remote channel keep two cursors, two peer caches and two
 	// checkpoints.
 	scope := m.scopeKey()
-	handler := newUpdateHandler(scope, m.accountID, m.automation.NetworkKey, m.automation.Sink, m.now, m.eventf)
+	handler := m.buildUpdateHandler()
 
 	stateStore := recovery.NewStateStore(scope, m.automation.State)
 	read, accept := m.automation.Read, m.automation.Accept
@@ -450,6 +450,14 @@ func (m *Manager) buildUpdatesManager() *updates.Manager {
 		OnLoadChannelStateFailed:        bf.onLoadChannelStateFailed,
 		MaxChannelDifferenceConcurrency: m.automation.MaxChannelDifferenceConcurrency,
 	})
+}
+
+// buildUpdateHandler keeps the Telegram connection key used to resolve a
+// managed channel separate from the account id used to own the observation and
+// scope durable update state.
+func (m *Manager) buildUpdateHandler() *updateHandler {
+	return newUpdateHandler(m.spec.Key, m.accountID, m.automation.NetworkKey,
+		m.automation.Sink, m.now, m.eventf)
 }
 
 // buildBackfiller wires the bounded gap backfill for this connection's account.

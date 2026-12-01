@@ -76,10 +76,14 @@ type Observation struct {
 func (i *Ingestor) Observe(ctx context.Context, resolve ManagedChannelResolver, obs Observation) (Outcome, bool, error) {
 	reg, ok, err := resolve.ManagedChannelFor(ctx, obs.AccountID, obs.ClientKey, obs.TelegramChannelID)
 	if err != nil {
+		i.logf("events: source channel resolution failed account_id=%q telegram_channel_id=%d message_id=%d error_type=%T",
+			obs.AccountID, obs.TelegramChannelID, obs.Message.ID, err)
 		return "", false, fmt.Errorf("events: resolve channel %d of %s: %w",
 			obs.TelegramChannelID, obs.ClientKey, err)
 	}
 	if !ok {
+		i.logf("events: source channel is unmanaged account_id=%q telegram_channel_id=%d message_id=%d",
+			obs.AccountID, obs.TelegramChannelID, obs.Message.ID)
 		return OutcomeUnmanaged, false, nil
 	}
 
@@ -95,6 +99,13 @@ func (i *Ingestor) Observe(ctx context.Context, resolve ManagedChannelResolver, 
 		ReceivedAt:        obs.ReceivedAt,
 	}
 	outcome, err := i.Ingest(ctx, src.Event())
+	if err != nil {
+		i.logf("events: message ingestion failed account_id=%q managed_channel_id=%d telegram_channel_id=%d message_id=%d error_type=%T",
+			reg.AccountID, reg.ManagedChannelID, obs.TelegramChannelID, obs.Message.ID, err)
+	} else {
+		i.logf("events: message ingestion outcome=%s account_id=%q managed_channel_id=%d telegram_channel_id=%d message_id=%d",
+			outcome, reg.AccountID, reg.ManagedChannelID, obs.TelegramChannelID, obs.Message.ID)
+	}
 	return outcome, true, err
 }
 

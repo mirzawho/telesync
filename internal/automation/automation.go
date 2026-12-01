@@ -410,6 +410,19 @@ type PublishResult struct {
 	RemoteURL       string
 	ErrorCode       string
 	ErrorMessage    string
+	// Recorded says whether this attempt's outcome reached the idempotency
+	// record. It is what makes a retry safe, so a caller must not read a
+	// published result as "a retry will be answered from the record" when it is
+	// false. Meaningful alongside a successful Outcome; a failed attempt
+	// reports why it failed in ErrorCode instead.
+	Recorded bool
+	// RecordErrorCode is empty while Recorded is true, and otherwise names why
+	// the outcome is not on record.
+	RecordErrorCode string
+	// Reclaimed is true when the key was taken over from an attempt that never
+	// reported an outcome: the content may already be at the destination, so
+	// this is not an ordinary retry.
+	Reclaimed bool
 }
 
 // PublishingService sends one message to one destination. It is the v0.0.2

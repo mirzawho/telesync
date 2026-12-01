@@ -36,6 +36,7 @@ type Service struct {
 	sem      chan struct{}
 	now      func() time.Time
 	policy   Policy
+	logf     func(format string, args ...any)
 
 	// sigMu guards lastSigTS, the timestamp the last signature was made with.
 	sigMu     sync.Mutex
@@ -79,6 +80,10 @@ func New(cfg Config) (*Service, error) {
 		WithLookup(cfg.Lookup),
 	)
 
+	logf := cfg.Logf
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
 	return &Service{
 		cfg:      cfg,
 		store:    cfg.Store,
@@ -91,6 +96,7 @@ func New(cfg Config) (*Service, error) {
 		sem:      make(chan struct{}, concurrency),
 		now:      now,
 		policy:   policy,
+		logf:     logf,
 	}, nil
 }
 

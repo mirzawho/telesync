@@ -40,9 +40,13 @@ func (s *Service) Handle(ctx context.Context, job automation.Job) error {
 			Retryable: false,
 		}
 	}
+	s.logf("webhooks: delivery job received webhook_id=%d event_id=%q account_id=%q attempt=%d",
+		job.TargetID, job.EventID, job.Owner.AccountID, job.Attempt)
 
 	wh, found, err := s.store.GetWebhook(ctx, job.TargetID)
 	if err != nil {
+		s.logf("webhooks: webhook configuration load failed webhook_id=%d event_id=%q error_type=%T",
+			job.TargetID, job.EventID, err)
 		return s.retryable("store", err)
 	}
 	if !found {
@@ -66,8 +70,12 @@ func (s *Service) Handle(ctx context.Context, job automation.Job) error {
 
 	delivery, err := s.ensureDelivery(ctx, job)
 	if err != nil {
+		s.logf("webhooks: delivery record creation failed webhook_id=%d event_id=%q error_type=%T",
+			job.TargetID, job.EventID, err)
 		return err
 	}
+	s.logf("webhooks: delivery ready webhook_id=%d delivery_id=%d event_id=%q enabled=%t",
+		wh.ID, delivery.ID, job.EventID, wh.Enabled)
 
 	// Bounded retries, twice over: the queue's own budget, and this package's
 	// hard ceiling. Neither can be talked out of another attempt.
@@ -101,6 +109,8 @@ func (s *Service) Handle(ctx context.Context, job automation.Job) error {
 	if err != nil {
 		var gone *eventGoneError
 		if errors.As(err, &gone) {
+			s.logf("webhooks: payload source missing webhook_id=%d delivery_id=%d event_id=%q",
+				wh.ID, delivery.ID, job.EventID)
 			return s.finish(ctx, delivery, attemptResult{
 				status:    StatusCancelled,
 				code:      "event_missing",
@@ -108,7 +118,13 @@ func (s *Service) Handle(ctx context.Context, job automation.Job) error {
 				retryable: false,
 			})
 		}
-		return s.retryable("payload", err)
+		s.logf("webhooks: payload preparation failed webhook_id=%d delivery_id=%d event_id=%q error_type=%T",
+			wh.ID, delivery.ID, job.EventID, err)
+		// The delivery row already exists. Persist a retryable state and its
+		// diagnostic there instead of leaving an indefinitely opaque pending row.
+		return s.finish(ctx, delivery, attemptResult{
+			status: StatusPending, code: "payload", message: err.Error(), retryable: true,
+		})
 	}
 
 	// The attempt records its own outcome; there is nothing left for finish to
@@ -318,6 +334,8 @@ func (s *Service) attempt(ctx context.Context, wh automation.Webhook, delivery a
 	// transmitted, which is what lets a retry re-send the same bytes.
 	snapshotBody, bodyTruncated := boundString(string(body), MaxRecordedBodyBytes)
 
+	s.logf("webhooks: http request attempted webhook_id=%d delivery_id=%d event_id=%q attempt=%d method=%q",
+		wh.ID, delivery.ID, delivery.EventID, attemptNumber, req.Method)
 	resp, err := s.send(ctx, req, timeout)
 	finished := s.now()
 	recorded := attemptResult{
@@ -340,6 +358,8 @@ func (s *Service) attempt(ctx context.Context, wh automation.Webhook, delivery a
 
 	if err != nil {
 		recorded.code, recorded.retryable, recorded.message = classifyError(err)
+		s.logf("webhooks: http attempt finished webhook_id=%d delivery_id=%d event_id=%q attempt=%d status=0 duration_ms=%d result=failed error_code=%q",
+			wh.ID, delivery.ID, delivery.EventID, attemptNumber, finished.Sub(started).Milliseconds(), recorded.code)
 		return s.record(ctx, delivery, attemptNumber, recorded)
 	}
 	defer resp.Body.Close()
@@ -356,11 +376,15 @@ func (s *Service) attempt(ctx context.Context, wh automation.Webhook, delivery a
 		recorded.retryable = false
 		recorded.code = ""
 		recorded.message = ""
+		s.logf("webhooks: http attempt finished webhook_id=%d delivery_id=%d event_id=%q attempt=%d status=%d duration_ms=%d result=succeeded",
+			wh.ID, delivery.ID, delivery.EventID, attemptNumber, resp.StatusCode, finished.Sub(started).Milliseconds())
 		return s.record(ctx, delivery, attemptNumber, recorded)
 	}
 
 	recorded.retryable, recorded.code, recorded.message = classifyStatus(resp.StatusCode)
 	recorded.retryAfter = boundedRetryAfter(resp.Header.Get("Retry-After"), s.now())
+	s.logf("webhooks: http attempt finished webhook_id=%d delivery_id=%d event_id=%q attempt=%d status=%d duration_ms=%d result=failed error_code=%q",
+		wh.ID, delivery.ID, delivery.EventID, attemptNumber, resp.StatusCode, finished.Sub(started).Milliseconds(), recorded.code)
 	return s.record(ctx, delivery, attemptNumber, recorded)
 }
 
@@ -400,6 +424,9 @@ func (s *Service) send(ctx context.Context, req *http.Request, timeout time.Dura
 func (s *Service) record(ctx context.Context, delivery automation.WebhookDelivery, attemptNumber int,
 	res attemptResult) attemptResult {
 
+	s.logf("webhooks: attempt outcome webhook_id=%d delivery_id=%d event_id=%q attempt=%d result=%s error_code=%q http_status=%d duration_ms=%d",
+		delivery.WebhookID, delivery.ID, delivery.EventID, attemptNumber, res.status,
+		res.code, res.attempt.ResponseStatus, res.attempt.DurationMS)
 	if res.attempt.ErrorCode == "" {
 		res.attempt.ErrorCode = res.code
 		res.attempt.ErrorMessage = res.message
@@ -407,6 +434,8 @@ func (s *Service) record(ctx context.Context, delivery automation.WebhookDeliver
 	if _, err := s.store.AppendWebhookAttempt(ctx, delivery.ID, res.attempt); err != nil {
 		// History is evidence, not a precondition: the outcome still decides the
 		// job, and the failure to record it is reported rather than hidden.
+		s.logf("webhooks: delivery attempt persistence failed webhook_id=%d delivery_id=%d event_id=%q attempt=%d error_type=%T",
+			delivery.WebhookID, delivery.ID, delivery.EventID, attemptNumber, err)
 		res.message = strings.TrimSpace(res.message + " (the attempt could not be recorded)")
 	}
 
@@ -433,11 +462,15 @@ func (s *Service) record(ctx context.Context, delivery automation.WebhookDeliver
 		delivery.Status = StatusFailed
 		delivery.CompletedAt = &completed
 	}
-	if _, _, err := s.store.UpdateWebhookDelivery(ctx, delivery); err != nil {
-		// The job outcome is still what the queue acts on. A row that could not
-		// be updated is corrected by the next attempt or seen by an operator
-		// reading the error.
-		_ = err
+	if _, found, err := s.store.UpdateWebhookDelivery(ctx, delivery); err != nil {
+		s.logf("webhooks: delivery report persistence failed webhook_id=%d delivery_id=%d event_id=%q status=%s error_type=%T",
+			delivery.WebhookID, delivery.ID, delivery.EventID, delivery.Status, err)
+	} else if !found {
+		s.logf("webhooks: delivery report persistence found no row webhook_id=%d delivery_id=%d event_id=%q status=%s",
+			delivery.WebhookID, delivery.ID, delivery.EventID, delivery.Status)
+	} else {
+		s.logf("webhooks: delivery report persisted webhook_id=%d delivery_id=%d event_id=%q status=%s attempt=%d http_status=%d",
+			delivery.WebhookID, delivery.ID, delivery.EventID, delivery.Status, delivery.AttemptCount, delivery.LastHTTPStatus)
 	}
 	return res
 }
@@ -448,6 +481,8 @@ func (s *Service) record(ctx context.Context, delivery automation.WebhookDeliver
 func (s *Service) finish(ctx context.Context, delivery automation.WebhookDelivery, res attemptResult) error {
 	now := s.now()
 	completed := now
+	s.logf("webhooks: delivery settled webhook_id=%d delivery_id=%d event_id=%q status=%s error_code=%q retryable=%t",
+		delivery.WebhookID, delivery.ID, delivery.EventID, res.status, res.code, res.retryable)
 	delivery.LastError = res.message
 	delivery.NextAttemptAt = nil
 	delivery.CompletedAt = nil
@@ -468,8 +503,15 @@ func (s *Service) finish(ctx context.Context, delivery automation.WebhookDeliver
 		delivery.Status = StatusFailed
 		delivery.CompletedAt = &completed
 	}
-	if _, _, err := s.store.UpdateWebhookDelivery(ctx, delivery); err != nil {
-		_ = err
+	if _, found, err := s.store.UpdateWebhookDelivery(ctx, delivery); err != nil {
+		s.logf("webhooks: delivery report persistence failed webhook_id=%d delivery_id=%d event_id=%q status=%s error_type=%T",
+			delivery.WebhookID, delivery.ID, delivery.EventID, delivery.Status, err)
+	} else if !found {
+		s.logf("webhooks: delivery report persistence found no row webhook_id=%d delivery_id=%d event_id=%q status=%s",
+			delivery.WebhookID, delivery.ID, delivery.EventID, delivery.Status)
+	} else {
+		s.logf("webhooks: delivery report persisted webhook_id=%d delivery_id=%d event_id=%q status=%s attempt=%d",
+			delivery.WebhookID, delivery.ID, delivery.EventID, delivery.Status, delivery.AttemptCount)
 	}
 	return res.jobError()
 }

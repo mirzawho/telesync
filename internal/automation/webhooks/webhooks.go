@@ -70,6 +70,9 @@ type Config struct {
 	Reopen ReopenFunc
 	// Now overrides the clock (tests).
 	Now func() time.Time
+	// Logf receives webhook lifecycle diagnostics. Log entries contain
+	// identifiers and outcome metadata only, never secrets or message bodies.
+	Logf func(format string, args ...any)
 	// Policy overrides the URL and address rules. Only tests set it.
 	Policy Policy
 	// Transport, Dial and Lookup replace the network for tests. Without them

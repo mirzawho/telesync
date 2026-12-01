@@ -14,6 +14,10 @@ import (
 	"github.com/mirza/telesync/internal/cli"
 )
 
+// buildVersion is populated from web/apps/web/package.json by the Makefile or
+// from the release tag supplied to the Docker build.
+var buildVersion = "development"
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -43,6 +47,7 @@ func main() {
 		Stdin:   os.Stdin,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,
+		Version: buildVersion,
 		Runtime: runtimeDeps(logger, logw),
 	})
 	os.Exit(app.Run(ctx, os.Args[1:]))

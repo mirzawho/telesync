@@ -25,6 +25,9 @@
     "startup_timeout": "60s",
     "shutdown_timeout": "15s"
   },
+  "accounts": {
+    "session_encryption_key_env": "TELESYNC_SESSION_ENCRYPTION_KEY"
+  },
   "automation": {
     "enabled": true,
     "workers": 2,

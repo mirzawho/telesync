@@ -89,7 +89,7 @@ func TestWordPressPublishStatisticsCountsPersistedOperationsOnceBySiteAndRange(t
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.FinishPublishOperation(ctx, op.ID, item.status, "", ""); err != nil {
+		if err := store.FinishPublishOperation(ctx, op, item.status, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}

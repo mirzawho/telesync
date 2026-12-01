@@ -27,6 +27,11 @@ import {
   type PublishingOptions,
   type SiteOption,
 } from "@/components/publish/publish-options"
+import {
+  PublishReport,
+  type DestinationResult,
+  type PublishStatus,
+} from "@/components/publish/publish-report"
 import { usePublishMessageDraft } from "@/components/publish/use-publish-draft"
 import {
   DesktopPublishingWorkspace,
@@ -48,6 +53,7 @@ import {
 } from "@/lib/publish-draft"
 import { getToken } from "@/lib/session"
 import { publishErrorText } from "@/lib/publish-errors"
+import { publishOutcomeNotes } from "@/lib/publish-outcome"
 import type { Entity, MessageMedia, WordPressSite } from "@/lib/types"
 import { accountApi, listAccountChannels, listMyAccounts } from "@/lib/account-api"
 
@@ -71,26 +77,6 @@ export interface PublishDialogProps {
 // ---------------------------------------------------------------------------
 // Publishing outcome
 // ---------------------------------------------------------------------------
-
-export type PublishStatus =
-  | "idle"
-  | "validating"
-  | "publishing"
-  | "success"
-  | "partial"
-  | "failure"
-
-// DestinationResult is what one destination answered. A multi-channel publish
-// reports these individually, so a partial success is never dressed up as a
-// complete one.
-export interface DestinationResult {
-  label: string
-  ok: boolean
-  detail?: string
-  // requestId is the id the API gave the attempt. It is shown so a reader can
-  // report a problem, and carries nothing but that id.
-  requestId?: string
-}
 
 // explainFailure is the sentence a reader is shown for a failed call.
 //
@@ -378,6 +364,20 @@ export function PublishDialog({
             ? "مقاله با موفقیت منتشر شد."
             : `پیام با موفقیت به ${faDigits(outcome.results.length)} کانال ارسال شد.`
         setStatus("success")
+        const caveats = outcome.results.flatMap((result) => result.notes ?? [])
+        if (caveats.length > 0) {
+          // A caveat is not decoration: it says the content may already be on
+          // the channel, or that this key cannot be used again. Closing now
+          // would leave the reader with a plain success and nothing else — the
+          // exact belief that gets a post published twice. The report stays on
+          // screen until the reader closes it.
+          toast({
+            variant: "warning",
+            title: summary,
+            description: caveats.join(" "),
+          })
+          return
+        }
         toast({ variant: "success", title: summary })
         onSuccess(summary)
         onOpenChange(false)
@@ -504,13 +504,18 @@ async function publish(
     const body = buildWordPressPayload(state)
     const siteId = state.wordpress.siteId
     try {
-      await apiRequest("POST", `/local/wordpress/${siteId}/posts`, {
+      const { data } = await apiRequest("POST", `/local/wordpress/${siteId}/posts`, {
         token,
         body,
         headers: { "Idempotency-Key": `pub-wp-${siteId}-${source.localChannelId}-${source.messageId}-${fingerprint(body)}` },
       })
-      onResult({ label: "وردپرس", ok: true })
-      return { status: "success", results: [{ label: "وردپرس", ok: true }] }
+      const result: DestinationResult = {
+        label: "وردپرس",
+        ok: true,
+        notes: publishOutcomeNotes(data),
+      }
+      onResult(result)
+      return { status: "success", results: [result] }
     } catch (err) {
       const { detail, requestId } = explainFailure(err, "انتشار ناموفق بود.")
       onResult({ label: "وردپرس", ok: false, detail, requestId })
@@ -533,15 +538,20 @@ async function publish(
       const body = bodies[index]
       const label = labels.get(body.destination.channel_id) ?? body.destination.channel_id
       try {
-        await apiRequest("POST", accountApi.messageCopy(accountID), {
+        const { data } = await apiRequest("POST", accountApi.messageCopy(accountID), {
           token,
           body,
           headers: {
             "Idempotency-Key": `pub-${accountID}-${source.localChannelId}-${source.messageId}-${body.destination.channel_id}-${fingerprint(body)}`,
           },
         })
-        results[index] = { label, ok: true }
-        onResult({ label, ok: true })
+        const outcome: DestinationResult = {
+          label,
+          ok: true,
+          notes: publishOutcomeNotes(data),
+        }
+        results[index] = outcome
+        onResult(outcome)
       } catch (err) {
         const { detail, requestId } = explainFailure(err, "ارسال ناموفق بود.")
         results[index] = { label, ok: false, detail, requestId }
@@ -561,51 +571,5 @@ async function publish(
   }
 }
 
-// PublishReport is the honest account of what a run achieved. A destination
-// that failed is named, and the ones that succeeded are not sent again.
-function PublishReport({
-  status,
-  results,
-  error,
-}: {
-  status: PublishStatus
-  results: DestinationResult[]
-  error: string | null
-}) {
-  if (results.length === 0 && !error) return null
-  return (
-    <div className="border-t px-5 py-3">
-      {error && (
-        <p role="alert" className="mb-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      {results.length > 0 && (
-        <ul className="flex flex-col gap-1 text-xs">
-          {results.map((result, index) => (
-            <li key={`${result.label}-${index}`} className="flex items-start gap-2">
-              <span aria-hidden="true">{result.ok ? "✓" : "✕"}</span>
-              <span className="min-w-0 flex-1">
-                <span className="font-medium">{result.label}</span>
-                {result.detail && (
-                  <span className="text-muted-foreground"> — {result.detail}</span>
-                )}
-                {result.requestId && (
-                  <span className="block text-[0.65rem] text-muted-foreground/70" dir="ltr">
-                    کد پیگیری: {result.requestId}
-                  </span>
-                )}
-                <span className="sr-only">{result.ok ? " موفق" : " ناموفق"}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {status === "partial" && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          موارد موفق دوباره ارسال نمی‌شوند؛ متن و مقصدِ موارد ناموفق حفظ شده است.
-        </p>
-      )}
-    </div>
-  )
-}
+// PublishReport lives in components/publish/publish-report, beside the rest of
+// the publishing workspace.

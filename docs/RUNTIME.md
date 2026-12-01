@@ -1,19 +1,27 @@
-# Running the multi-instance runtime
+# Running the multi-account runtime
 
 The runtime is one binary in two process modes:
 
 - `telesync daemon` — supervises worker processes and serves the public HTTP API.
-- `telesync worker --key <client>` — one process, one Telegram client, one
-  session, one Unix socket.
+- `telesync worker --account <account_id>` — one process and private socket per
+  user-owned account.
+- `telesync worker --key <client>` — legacy configured-client worker during
+  migration.
 
-Plus two one-shot commands: `telesync auth --key <client>` (interactive, once per
-client) and `telesync config validate`.
+One-shot commands include `telesync config validate`, `telesync admin`, and
+`telesync version`. `telesync auth --key <client>` is retained for legacy
+configured-client authorization; personal accounts are connected through the
+authenticated panel/API.
 
 ## Build
 
 ```bash
-go build -o telesync ./cmd/telesync
+make build
+./bin/telesync version
 ```
+
+For an API-only development binary, use `go build -o telesync ./cmd/telesync`;
+without build metadata its version output is `development`.
 
 ## Configure
 
@@ -25,6 +33,9 @@ export TELESYNC_CONFIG="$PWD/telesync.json"
 export OFFICIAL_API_HASH=...          # the value for app_hash_env
 export OFFICIAL_PHONE=+15551234567    # optional; auth prompts when unset
 export THE_CAT_API_HASH=...
+# Set a stable account-session key from a secret manager before users log in.
+export TELESYNC_JWT_SECRET='<stable secret from a secret manager>'
+export TELESYNC_SESSION_ENCRYPTION_KEY='<base64-encoded 32-byte key>'
 ```
 
 The example is written for the container: its paths under `/data` and
@@ -66,7 +77,17 @@ schema. It does not delete sessions, peer caches, avatar caches, or other files
 outside SQLite. Because user records are cleared too, run `telesync admin` to
 create an administrator again if needed.
 
-## Authenticate each client, once
+## Personal accounts and legacy client authorization
+
+Personal accounts are added from the panel after the first administrator exists.
+Configure `accounts.session_encryption_key_env` (or its file equivalent) and
+provide a stable AES-256 key before connecting an account. Generate a key once
+with `openssl rand -base64 32`, store it in a secret manager, and back it up
+securely with the database. Losing or replacing the key prevents opening the
+saved account sessions. See
+[`MIGRATION-V0.0.5.md`](MIGRATION-V0.0.5.md) before upgrading existing data.
+
+The following command is for legacy configured-client compatibility only:
 
 ```bash
 telesync auth --key official
@@ -91,19 +112,21 @@ a slow endpoint, so do not set it far below a minute.
 telesync daemon
 ```
 
-Logs go to stderr and name the client on every line:
+Logs go to stderr and identify the account or legacy client:
 
 ```
-supervisor: official: started pid=4242
-worker: client=official pid=4242 socket=/…/run/official.sock started
-supervisor: official: ready
+supervisor: account=account_example: started pid=4242
+worker: account=account_example pid=4242 socket=/…/run/account_example.sock started
+supervisor: account=account_example: ready
 daemon: listening on 127.0.0.1:8080
 ```
 
-Workers are separate processes (`ps` shows one `telesync worker --key …` each).
-The daemon:
+Workers are separate processes. Personal-account workers use
+`telesync worker --account <account_id>`; legacy workers use
+`telesync worker --key <client>`. The daemon:
 
-- starts one worker per enabled client, never two for the same key;
+- starts one worker per account (and, during migration, per enabled legacy
+  client), never two for the same identity;
 - waits for the worker's socket to answer `/health` before calling it ready;
 - probes each running worker's socket every 30 s while it runs, and replaces a
   process that stops answering three consecutive probes (a wedged process is
@@ -118,9 +141,9 @@ The daemon:
 - on SIGINT/SIGTERM: stops accepting HTTP, sends SIGINT to every worker, waits
   `shutdown_timeout`, then kills anything still running.
 
-A worker writes its session on the way down, and the worker process only exits
-after the client goroutine has finished, so a shutdown never truncates a session
-file.
+A legacy configured-client worker writes its session on the way down and exits
+only after its client goroutine has finished, so shutdown does not truncate that
+session file. Personal-account sessions are sealed in the database.
 
 ### What does *not* trigger a restart
 
@@ -129,7 +152,8 @@ file.
 - A dropped connection — gotd reconnects in the background; the worker stays up
   and reports `disconnected`/`starting`.
 - A missing or revoked session — the worker stays up in `needs_auth`. It is not
-  restarted in a loop; run `telesync auth --key <client>`.
+  restarted in a loop; reconnect a personal account from the panel, or use
+  `telesync auth --key <client>` for a legacy configured client.
 
 A restart happens only when the **process** exits or never becomes ready.
 
@@ -137,22 +161,16 @@ A restart happens only when the **process** exits or never becomes ready.
 
 ```bash
 curl -s localhost:8080/healthz
-curl -s localhost:8080/api/v1/telegram/official/health | jq
-curl -s localhost:8080/api/v1/telegram/the-cat/profile | jq
-curl -s 'localhost:8080/api/v1/telegram/official/channels?page=1&per_page=20' | jq
-curl -s 'localhost:8080/api/v1/telegram/official/channels/1234567890/messages?page=1&per_page=20' | jq
-```
-
-Both routes need a bearer token. Log in once and keep the token:
-
-```bash
 TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"…"}' | jq -r .access_token)
+  -d '{"username":"admin","password":"<your-password>"}' | jq -r .access_token)
 curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/auth/me | jq
-curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/telegram/official/health | jq
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/telegram/accounts | jq
+curl -s -H "Authorization: Bearer $TOKEN" \
+  'localhost:8080/api/v1/telegram/accounts/<account-id>/channels?page=1&per_page=20' | jq
 ```
 
+API routes require a bearer token.
 The token lasts `api.jwt.token_ttl` (one hour by default); log in again when it
 expires — `401` with `WWW-Authenticate: Bearer … error="invalid_token"`. Create
 the first account with `telesync admin` (it asks for the username and password);
@@ -177,12 +195,14 @@ processes; a leftover socket is cleaned up on the next start.
 | path | mode | contents |
 | --- | --- | --- |
 | `run_dir` | `0700` | worker sockets only |
-| `run_dir/<key>.sock` | `0600` | private RPC |
-| `session_dir` | `0700` | session files |
-| `session_dir/<key>.json` | `0600` | MTProto credentials |
+| `run_dir/<identity>.sock` | `0600` | private worker RPC |
+| `session_dir` | `0700` | legacy configured-client session files |
+| `session_dir/<key>.json` | `0600` | legacy MTProto credentials |
 
-Back up session files encrypted; a copied session grants account access. Do not
-place `run_dir` or `session_dir` inside a web-served directory.
+Personal-account sessions are sealed in the SQLite database. Protect and back up
+the database and its encryption key together. Legacy session files are
+credentials; back them up encrypted. Do not place `run_dir` or `session_dir`
+inside a web-served directory.
 
 ## Limits worth knowing
 
@@ -221,6 +241,6 @@ no manual step:
   after one interval, the whole client is rebuilt (a fresh DNS lookup and dial),
   because a long outage can leave it retrying an address that no longer works.
   A connected client is never rebuilt.
-- An account that needs authorization is reported once
-  (`... the account is not authorized; run 'auth --key <client>'`) and is not
-  treated as a failed connection.
+- An account that needs authorization is reported once and is not treated as a
+  failed connection. Reconnect personal accounts from the panel; legacy clients
+  can be authorized with `telesync auth --key <client>`.

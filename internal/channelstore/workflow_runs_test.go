@@ -311,7 +311,7 @@ func TestEnsureWorkflowPublicationIsStableAcrossRetries(t *testing.T) {
 		t.Fatalf("status = %q, want %q", first.Status, channelstore.WorkflowPublicationPending)
 	}
 	if err := r.store.FinishWorkflowPublication(ctx, first.ID, channelstore.WorkflowPublicationPublished,
-		321, 0, "", "", ""); err != nil {
+		321, 0, "", "", "", true, false); err != nil {
 		t.Fatalf("FinishWorkflowPublication: %v", err)
 	}
 
@@ -388,7 +388,7 @@ func TestFinishWorkflowPublicationRecordsTheRemoteIdentity(t *testing.T) {
 		t.Fatalf("EnsureWorkflowPublication: %v", err)
 	}
 	if err := r.store.FinishWorkflowPublication(ctx, wp.ID, channelstore.WorkflowPublicationPublished,
-		0, 42, "https://site.example.com/hello/", "", ""); err != nil {
+		0, 42, "https://site.example.com/hello/", "", "", true, false); err != nil {
 		t.Fatalf("FinishWorkflowPublication: %v", err)
 	}
 	all, err := r.store.WorkflowPublications(ctx, run.ID)
@@ -404,6 +404,49 @@ func TestFinishWorkflowPublicationRecordsTheRemoteIdentity(t *testing.T) {
 	}
 	if got.CompletedAt == nil {
 		t.Fatal("a finished publication must record when it finished")
+	}
+}
+
+// A publication can succeed and still not be what it looks like: its outcome
+// may never have reached the idempotency record, and its key may have been
+// taken over from an abandoned attempt. Both change what a retry is safe to do,
+// so both belong on the row a retry reads — not only in a log line.
+func TestAWorkflowPublicationKeepsWhatThePublisherSaidAboutItsOutcome(t *testing.T) {
+	r := newWFRun(t)
+	ctx := context.Background()
+	run, _, err := r.store.BeginWorkflowRun(ctx, channelstore.BeginWorkflowRunRequest{
+		WorkflowID: r.workflow.ID, EventID: r.eventID, SourceMessageID: 9, OriginalContent: "hello",
+	})
+	if err != nil {
+		t.Fatalf("BeginWorkflowRun: %v", err)
+	}
+	pub, _, err := r.store.EnsureWorkflowPublication(ctx, run.ID, automation.WorkflowPublication{
+		DestinationType: string(automation.DestinationTelegram), ClientKey: "dest", ChannelID: 777,
+	})
+	if err != nil {
+		t.Fatalf("EnsureWorkflowPublication: %v", err)
+	}
+	if pub.Recorded {
+		t.Fatal("a pending publication has no outcome yet")
+	}
+
+	if err := r.store.FinishWorkflowPublication(ctx, pub.ID, channelstore.WorkflowPublicationPublished,
+		4321, 0, "", "", "", false, true); err != nil {
+		t.Fatalf("FinishWorkflowPublication: %v", err)
+	}
+	all, err := r.store.WorkflowPublications(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("WorkflowPublications: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("publications = %+v", all)
+	}
+	got := all[0]
+	if got.Recorded {
+		t.Fatal("a published row whose outcome is not on record must say so")
+	}
+	if !got.Reclaimed {
+		t.Fatal("a published row whose key was taken over must say so")
 	}
 }
 

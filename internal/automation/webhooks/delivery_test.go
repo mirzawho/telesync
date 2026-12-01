@@ -126,6 +126,7 @@ type env struct {
 	events   map[string]automation.MessageEvent
 	channels map[int64]webhooks.Channel
 	jobs     *fakeEnqueuer
+	logs     []string
 }
 
 type fakeEnqueuer struct {
@@ -204,6 +205,9 @@ func newEnv(t *testing.T, responses ...scripted) *env {
 		},
 		Jobs:      jobs,
 		Transport: rt,
+		Logf: func(format string, args ...any) {
+			e.logs = append(e.logs, fmt.Sprintf(format, args...))
+		},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -340,6 +344,51 @@ func TestDeliverySignsSendsAndRecordsOneAttempt(t *testing.T) {
 	}
 	if att.DurationMS < 0 || att.StartedAt.IsZero() || att.FinishedAt == nil {
 		t.Fatalf("attempt timing = %+v", att)
+	}
+	logs := strings.Join(e.logs, "\n")
+	for _, want := range []string{"delivery job received", "http request attempted", "http attempt finished", "delivery report persisted"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("webhook lifecycle logs omitted %q: %s", want, logs)
+		}
+	}
+	for _, secret := range []string{"super-secret", testSecretText} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("webhook lifecycle logs leaked credential %q", secret)
+		}
+	}
+}
+
+func TestPayloadPreparationFailureUpdatesTheDeliveryReport(t *testing.T) {
+	e := newEnv(t)
+	wh := e.webhook(webhooks.AuthNone)
+	boom := errors.New("event store unavailable")
+	svc, err := webhooks.New(webhooks.Config{
+		Store: e.store, Secrets: testOpener(t),
+		Events: func(context.Context, string) (automation.MessageEvent, bool, error) {
+			return automation.MessageEvent{}, false, boom
+		},
+		Jobs: e.jobs,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if err := svc.Handler()(context.Background(), e.job(wh.ID, 1, 5)); err == nil {
+		t.Fatal("payload preparation failure must remain retryable")
+	}
+	page, err := e.store.ListWebhookDeliveries(context.Background(), wh.ID, automation.DeliveryListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 {
+		t.Fatalf("deliveries = %d, want the eligible event to remain reportable", page.Total)
+	}
+	report := page.Deliveries[0]
+	if report.Status != webhooks.StatusPending || !strings.Contains(report.LastError, "event store unavailable") {
+		t.Fatalf("delivery report = %+v; want a pending report with the preparation failure", report)
+	}
+	if got := len(e.rt.sent()); got != 0 {
+		t.Fatalf("payload preparation failure sent %d requests", got)
 	}
 }
 

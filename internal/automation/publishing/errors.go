@@ -1,6 +1,7 @@
 package publishing
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -14,23 +15,28 @@ import (
 // The gateway's own constants carry the same strings; its tests pin what a
 // client sees.
 const (
-	CodeInvalidInput                 = "invalid_input"
-	CodeStoreError                   = "store_error"
-	CodeRateLimited                  = "rate_limited"
-	CodeWorkerUnavail                = "worker_unavailable"
-	CodePublishForbidden             = "publish_forbidden"
-	CodePublishSourceMissing         = "publish_source_unavailable"
-	CodePublishSourceMessageMissing  = "publish_source_message_not_found"
-	CodePublishSourceDenied          = "publish_source_forbidden"
-	CodePublishDestMissing           = "publish_destination_unavailable"
-	CodePublishDestDenied            = "publish_destination_forbidden"
-	CodePublishDenied                = "publish_permission_denied"
-	CodePublishUnsupported           = "publish_unsupported"
-	CodePublishStickerUnsupported    = "publish_sticker_unsupported"
-	CodePublishMediaTooLarge         = "publish_media_too_large"
-	CodePublishConflict              = "publish_idempotency_conflict"
-	CodePublishUnknown               = "publish_outcome_unknown"
-	CodePublishFailed                = "publish_failed"
+	CodeInvalidInput                = "invalid_input"
+	CodeStoreError                  = "store_error"
+	CodeRateLimited                 = "rate_limited"
+	CodeWorkerUnavail               = "worker_unavailable"
+	CodePublishForbidden            = "publish_forbidden"
+	CodePublishSourceMissing        = "publish_source_unavailable"
+	CodePublishSourceMessageMissing = "publish_source_message_not_found"
+	CodePublishSourceDenied         = "publish_source_forbidden"
+	CodePublishDestMissing          = "publish_destination_unavailable"
+	CodePublishDestDenied           = "publish_destination_forbidden"
+	CodePublishDenied               = "publish_permission_denied"
+	CodePublishUnsupported          = "publish_unsupported"
+	CodePublishStickerUnsupported   = "publish_sticker_unsupported"
+	CodePublishMediaTooLarge        = "publish_media_too_large"
+	CodePublishConflict             = "publish_idempotency_conflict"
+	CodePublishUnknown              = "publish_outcome_unknown"
+	CodePublishFailed               = "publish_failed"
+	// CodePublishPartial is an answer whose content went out but whose outcome
+	// the record store refused. The caller must not read that as a clean
+	// success: nothing is on record, so a retry with the same key will be
+	// refused and a caller who assumes otherwise could publish it twice.
+	CodePublishPartial               = "publish_partial_failure"
 	CodePublishSourceMedia           = "publish_source_media_unavailable"
 	CodePublishMediaUpload           = "publish_media_upload_failed"
 	CodePublishWordPressAuth         = "publish_wordpress_auth_failed"
@@ -265,6 +271,14 @@ func classifySend(sendErr error, mediaSent bool) (channelstore.PublishStatus, *E
 		status, code = channelstore.PublishUnknown, CodePublishUnknown
 	case sent == rpc.CodeMediaTooLarge:
 		code = CodePublishMediaTooLarge
+	case errors.Is(sendErr, context.Canceled), errors.Is(sendErr, context.DeadlineExceeded):
+		// The caller's own request ended while the send was in flight, so the
+		// post may already be on the channel and nothing here can say whether
+		// it is. That is an uncertain outcome, not a recorded failure: a
+		// failure would hand the key back for a retry and could publish the
+		// same thing twice. A worker that answers with a named code has already
+		// said more than this, and is classified above.
+		status, code = channelstore.PublishUnknown, CodePublishUnknown
 	case errors.Is(sendErr, rpc.ErrTimeout), errors.Is(sendErr, rpc.ErrUnavailable):
 		status, code = channelstore.PublishUnknown, CodePublishUnknown
 	case mediaSent && sent == "":

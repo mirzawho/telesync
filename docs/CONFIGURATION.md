@@ -92,6 +92,9 @@ See [`telesync.example.json`](telesync.example.json) for a complete sample.
     "startup_timeout": "60s",
     "shutdown_timeout": "15s"
   },
+  "accounts": {
+    "session_encryption_key_env": "TELESYNC_SESSION_ENCRYPTION_KEY"
+  },
   "clients": [ ... ]
 }
 ```
@@ -179,6 +182,25 @@ The key must be stable: it is not generated at startup, and a different key
 cannot open credentials sealed with the old one (that site must be registered
 again). Generate it once with `openssl rand -base64 32`. See
 [OpenAPI API reference](openapi.yaml), served with Scalar at `/docs`.
+
+### `accounts`
+
+Personal Telegram/Cat account sessions are sealed with AES-256-GCM in the
+application database. Configure exactly one of these fields:
+
+| field | meaning |
+| --- | --- |
+| `session_encryption_key_env` | name of the environment variable containing the 32-byte key |
+| `session_encryption_key_path` | path to the key file (relative paths resolve against the config file) |
+| `session_encryption_key` | literal key value; protect the configuration file accordingly |
+
+The key is stable deployment data: losing or replacing it prevents opening
+sessions sealed with the previous key. Generate it once with
+`openssl rand -base64 32`, store it in a secret manager, and back it up securely
+with the database. Do not reuse the WordPress encryption key. Configure it before
+users connect accounts. The configuration accepts an installation without this
+key, but account login/session restoration requires it. See
+[`MIGRATION-V0.0.5.md`](MIGRATION-V0.0.5.md) before upgrading existing data.
 
 ### `runtime`
 

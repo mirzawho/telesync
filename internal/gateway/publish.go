@@ -26,7 +26,7 @@ const maxPublishBody = 256 << 10
 // a retry safe: the same key never posts twice.
 type PublishStore interface {
 	BeginPublishOperation(ctx context.Context, op channelstore.PublishOperation) (channelstore.PublishOperation, bool, error)
-	FinishPublishOperation(ctx context.Context, id int64, status channelstore.PublishStatus, result, errorCode string) error
+	FinishPublishOperation(ctx context.Context, op channelstore.PublishOperation, status channelstore.PublishStatus, result, errorCode string) error
 }
 
 // publishError is an internal failure with the answer the route owes the

@@ -336,6 +336,15 @@ type WorkflowPublication struct {
 	LastErrorCode    string
 	LastErrorMessage string
 	CompletedAt      *time.Time
+	// Recorded says whether this publication's outcome reached the idempotency
+	// record. It is what makes a retry safe: a published row whose outcome is
+	// not on record cannot answer a later attempt, and the key is stranded.
+	// False while Status is pending: there is no outcome yet.
+	Recorded bool
+	// Reclaimed is true when the key was taken over from an attempt that never
+	// reported an outcome, so the content may already be at the destination.
+	// False while Status is pending.
+	Reclaimed bool
 }
 
 // WorkflowRunPage is one page of runs plus the total.

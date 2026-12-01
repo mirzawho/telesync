@@ -49,7 +49,7 @@ import {
   type WorkflowItem,
 } from "@/lib/automation"
 import { isAuthLost, isForbidden, loginRedirect } from "@/lib/automation-access"
-import { apiRequest, errorMessage } from "@/lib/api"
+import { apiRequest, errorMessage, isConnectionError } from "@/lib/api"
 import { ensureAppResource, invalidateAppResource } from "@/lib/app-resources"
 import { PageError, pageMeta, section } from "@/lib/page"
 import { PageHeader } from "@/components/page-header"
@@ -215,10 +215,11 @@ export async function clientLoader({
 
 interface ActionData {
   error?: string
+  connectionFailure?: boolean
   intent?: string
   saved?: boolean
-  // A refusal that names one part of the configuration is shown beside it as
-  // well as in the page's error slot.
+  // A refusal that names one part of the configuration remains beside its
+  // relevant field; the submission notice itself is a toast.
   fieldErrors?: Partial<
     Record<"name" | "source" | "destinations" | "ai" | "status", string>
   >
@@ -360,12 +361,33 @@ export async function clientAction({
     // the caller puts the flag back where the store has it.
     return {
       error: explained,
+      connectionFailure: isConnectionError(error),
       intent,
       fieldErrors,
       values: { managed_channel_id: rawChannel },
       ...(isEnableRefusal(error) ? { revertEnabled: true } : {}),
     }
   }
+}
+
+// The form posts its presentation draft through FormData before `clientAction`
+// builds the API body. Keep the selected Telegram identity in that intermediate
+// representation too: it is required to validate the destination and is not
+// interchangeable with the server/client key.
+export function workflowDestinationsField(
+  destinations: DestinationDraft[]
+): string {
+  return JSON.stringify(
+    destinations.map((destination) => ({
+      type: destination.type,
+      accountID: destination.accountID,
+      clientKey: destination.clientKey,
+      channelID: destination.channelID,
+      siteID: destination.siteID,
+      options: destination.options,
+      enabled: destination.enabled,
+    }))
+  )
 }
 
 // findWorkflowForChannel names the workflow that already holds one source
@@ -749,6 +771,13 @@ export default function AutomationWorkflowForm({
         // A refusal keeps this page open on what was typed, so the guard goes
         // back on: a later navigation still warns about the unsaved draft.
         leaving.current = false
+        if (actionData?.error && !actionData.connectionFailure) {
+          toast({
+            variant: "error",
+            title: "ذخیره ورک‌فلو ناموفق بود.",
+            description: actionData.error,
+          })
+        }
       }
     }
     wasSubmitting.current = submitting
@@ -865,11 +894,17 @@ export default function AutomationWorkflowForm({
           sites={loaderData.sites}
           channelsByAccount={channelsByAccount}
           siteTerms={siteTerms}
-          error={actionData?.error}
           fieldErrors={actionData?.fieldErrors}
           pending={submitting}
           sourceLocked={!creating}
           onCancel={goBack}
+          onValidationError={(message) =>
+            toast({
+              variant: "error",
+              title: "فرم ورک‌فلو کامل نیست.",
+              description: message,
+            })
+          }
           onSubmit={(next) => {
             // A taken channel is refused before the request goes out: the form
             // already names the workflow that holds it.
@@ -893,16 +928,7 @@ export default function AutomationWorkflowForm({
                 ai_prompt: next.aiPrompt,
                 ai_send_images: String(next.aiSendImages),
                 ai_publish_on_failure: String(next.aiPublishOnFailure),
-                destinations: JSON.stringify(
-                  next.destinations.map((destination) => ({
-                    type: destination.type,
-                    clientKey: destination.clientKey,
-                    channelID: destination.channelID,
-                    siteID: destination.siteID,
-                    options: destination.options,
-                    enabled: destination.enabled,
-                  }))
-                ),
+                destinations: workflowDestinationsField(next.destinations),
               },
               { method: "post" }
             )

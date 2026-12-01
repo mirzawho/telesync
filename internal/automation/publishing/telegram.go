@@ -1,12 +1,14 @@
 package publishing
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mirza/telesync/internal/channelstore"
 	"github.com/mirza/telesync/internal/rpc"
@@ -31,8 +33,21 @@ type TelegramResult struct {
 	// Replayed is true when this answer is an earlier confirmed result being
 	// returned again, and nothing was sent now.
 	Replayed bool
+	// Recorded says whether this attempt's outcome reached the idempotency
+	// record — on a replay, the record that is being replayed. It is false only
+	// when the record write was refused.
+	Recorded bool
+	// RecordErrorCode is empty while Recorded is true, and otherwise names why
+	// the outcome is not on record.
+	RecordErrorCode string
+	// Reclaimed is true when this key was taken over from an attempt that never
+	// reported an outcome. The content may already be on the channel, so this
+	// is not an ordinary retry and must not be presented as one.
+	Reclaimed bool
 	// Payload is the response's "data" object as JSON. It is what an idempotent
-	// replay answers with, so the same request always gets the same answer.
+	// replay answers with, so the same request always gets the same answer —
+	// unless the outcome could not be recorded, in which case it carries
+	// "recorded": false and was never stored.
 	Payload json.RawMessage
 }
 
@@ -85,7 +100,9 @@ func (s *Service) PublishTelegram(ctx context.Context, a Actor, clientKey string
 		return TelegramResult{
 			DestinationChannelID: req.Destination.ChannelID,
 			Replayed:             true,
-			Payload:              storedPayload(operation.Result),
+			Recorded:             true,
+			Reclaimed:            operation.Reclaimed,
+			Payload:              publishAnswer(storedPayload(operation.Result), operation, true),
 		}, nil
 	}
 
@@ -104,9 +121,9 @@ func (s *Service) PublishTelegram(ctx context.Context, a Actor, clientKey string
 		}
 		result, sendErr := albumWorker.SendAlbum(ctx, album)
 		if sendErr != nil {
-		status, failure := classifySend(sendErr, true)
-		s.finishPublish(ctx, operation, status, "", failure.Code)
-		return TelegramResult{}, withRetryAfter(failure, sendErr)
+			status, failure := classifySend(sendErr, true)
+			s.finishPublish(ctx, operation, status, "", failure.Code)
+			return TelegramResult{}, withRetryAfter(failure, sendErr)
 		}
 		if len(result.Messages) != len(album.Items) || result.GroupedID == "" {
 			failure := &Error{http.StatusConflict, CodePublishUnknown,
@@ -127,11 +144,15 @@ func (s *Service) PublishTelegram(ctx context.Context, a Actor, clientKey string
 			s.finishPublish(ctx, operation, channelstore.PublishUnknown, "", CodeStoreError)
 			return TelegramResult{}, &Error{http.StatusInternalServerError, CodeStoreError, "The album result could not be encoded."}
 		}
-		s.finishPublish(ctx, operation, channelstore.PublishSucceeded, string(payload), "")
+		recorded, recordCode := recordState(
+			s.finishPublish(ctx, operation, channelstore.PublishSucceeded, string(payload), ""))
 		return TelegramResult{
 			Messages: result.Messages, GroupedID: result.GroupedID,
 			DestinationChannelID: req.Destination.ChannelID,
-			UnsendableEntities:   result.UnsendableEntities, Payload: payload,
+			UnsendableEntities:   result.UnsendableEntities,
+			Recorded:             recorded, RecordErrorCode: recordCode,
+			Reclaimed: operation != nil && operation.Reclaimed,
+			Payload:   publishAnswer(payload, operation, recorded),
 		}, nil
 	}
 	send, err := s.buildSend(ctx, source, req)
@@ -168,12 +189,15 @@ func (s *Service) PublishTelegram(ctx context.Context, a Actor, clientKey string
 		return TelegramResult{}, &Error{http.StatusInternalServerError, CodeStoreError,
 			"The result could not be encoded."}
 	}
-	s.finishPublish(ctx, operation, channelstore.PublishSucceeded, string(payload), "")
+	recorded, recordCode := recordState(
+		s.finishPublish(ctx, operation, channelstore.PublishSucceeded, string(payload), ""))
 	return TelegramResult{
 		Message:              result.Message,
 		DestinationChannelID: req.Destination.ChannelID,
 		UnsendableEntities:   result.UnsendableEntities,
-		Payload:              payload,
+		Recorded:             recorded, RecordErrorCode: recordCode,
+		Reclaimed: operation != nil && operation.Reclaimed,
+		Payload:   publishAnswer(payload, operation, recorded),
 	}, nil
 }
 
@@ -210,6 +234,16 @@ func (s *Service) beginPublish(ctx context.Context, a Actor, key, accountID, des
 		return nil, &Error{http.StatusInternalServerError, CodeStoreError, err.Error()}
 	}
 	if created {
+		if op.Reclaimed {
+			// The key was taken over from an attempt that never reported an
+			// outcome. That attempt may already have reached the destination,
+			// so this is not an ordinary retry: the same content can be posted
+			// twice, and an operator reading the log should know which key did
+			// it. It is the row's history, so every later run under this key
+			// says the same thing.
+			s.logf("publishing: attempt %d for %s runs under a key taken over from an abandoned attempt; the content may already be there",
+				op.ID, op.DestinationID)
+		}
 		return &op, nil
 	}
 	switch op.Status {
@@ -226,14 +260,120 @@ func (s *Service) beginPublish(ctx context.Context, a Actor, key, accountID, des
 
 // finishPublish records what the attempt achieved. A missing operation is not
 // an error: the request had no idempotency key.
+//
+// The record is written on a context of its own rather than the caller's. It is
+// what makes the next request safe, and a caller that has already gone away —
+// a dropped connection, a request that ran out of time — must not leave the key
+// with no outcome: a key with no outcome can never be used again, so the post
+// would be neither delivered nor repeatable. The deadline bounds the write so a
+// store that is closing cannot hold a finished request open.
+//
+// A write that still fails is named in the log and returned to the caller of
+// the attempt. The attempt is then stranded and that is a fact an operator and
+// a caller both need, not a detail to lose.
 func (s *Service) finishPublish(ctx context.Context, op *channelstore.PublishOperation,
-	status channelstore.PublishStatus, result, errorCode string) {
+	status channelstore.PublishStatus, result, errorCode string) error {
 
 	if op == nil || s.Publishes == nil {
-		return
+		return nil
 	}
-	_ = s.Publishes.FinishPublishOperation(ctx, op.ID, status, result, errorCode)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishPublishTimeout)
+	defer cancel()
+	err := s.Publishes.FinishPublishOperation(writeCtx, *op, status, result, errorCode)
+	switch {
+	case err == nil:
+	case errors.Is(err, channelstore.ErrPublishReservationLost):
+		// The attempt was taken over while it was running. This outcome belongs
+		// to a publication nobody is tracking, and the owner's answer is the
+		// one the row keeps.
+		s.logf("publishing: attempt %d was taken over before its outcome %s was recorded; the outcome is dropped",
+			op.ID, status)
+	default:
+		s.logf("publishing: the outcome of attempt %d (%s) could not be recorded and its key is stranded: %v",
+			op.ID, status, err)
+	}
+	return err
 }
+
+// recordState reports an attempt's record outcome in the two shapes a caller
+// reads: whether the outcome is on record, and the code that explains a false.
+func recordState(err error) (recorded bool, code string) {
+	if err != nil {
+		return false, CodePublishPartial
+	}
+	return true, ""
+}
+
+// withJSONField adds one key to a JSON object without decoding and re-encoding
+// it.
+//
+// The payload is the destination's own answer as bytes and carries 64-bit ids —
+// the document id in a custom-emoji entity is the ordinary case, and Telegram's
+// ids run past 2^53. Decoding into map[string]any turns every number into a
+// float64, which silently rounds them, so a round trip through a map would
+// publish an id that never existed. Splicing leaves every other byte exactly as
+// the destination sent it.
+func withJSONField(payload []byte, field string, value any) []byte {
+	body := bytes.TrimSpace(payload)
+	if len(body) < 2 || body[0] != '{' || body[len(body)-1] != '}' {
+		return payload
+	}
+	name, err := json.Marshal(field)
+	if err != nil {
+		return payload
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return payload
+	}
+	added := make([]byte, 0, len(body)+len(name)+len(raw)+3)
+	added = append(added, '{')
+	added = append(added, name...)
+	added = append(added, ':')
+	added = append(added, raw...)
+	if inner := bytes.TrimSpace(body[1 : len(body)-1]); len(inner) > 0 {
+		added = append(added, ',')
+		added = append(added, inner...)
+	}
+	return append(added, '}')
+}
+
+// unrecordedOutcome marks a payload whose outcome the store refused.
+//
+// The content went out, so the answer keeps the result the caller needs — the
+// message that now exists — and says plainly that nothing is on record. A
+// caller who read a clean success would expect a retry with this key to work,
+// and might publish the same content again under another one.
+//
+// Only the answer carries this. The stored result never does: a payload
+// carrying it is by construction one the store did not take, so a replay can
+// never be handed a flag that claims the opposite of the truth.
+func unrecordedOutcome(payload []byte) []byte {
+	return withJSONField(withJSONField(payload, "recorded", false), "record_error_code", CodePublishPartial)
+}
+
+// publishAnswer is the response's data object: the stored result, plus what
+// this call has to say about it.
+//
+// `reclaimed` is read from the row rather than from the bytes, so it is still
+// there when the take-over's own attempt fails and stores nothing — the moment
+// a caller most needs to be told the content may already be on the channel.
+// The stored result carries no such key: the row records where it came from.
+func publishAnswer(stored []byte, op *channelstore.PublishOperation, recorded bool) []byte {
+	answer := stored
+	if !recorded {
+		answer = unrecordedOutcome(answer)
+	}
+	if op != nil && op.Reclaimed {
+		answer = withJSONField(answer, "reclaimed", true)
+	}
+	return answer
+}
+
+// finishPublishTimeout bounds one outcome write. It is longer than the store's
+// own busy timeout so a contended database answers rather than being abandoned,
+// and short enough that a store being closed does not hold a request open.
+const finishPublishTimeout = 10 * time.Second
 
 // storedPayload is the "data" object an earlier attempt recorded.
 //

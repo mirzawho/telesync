@@ -859,8 +859,8 @@ function HardwareSummary({
         aria-labelledby="hardware-live-title"
         className="flex flex-col gap-3"
       >
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between gap-2">
+        <Card className="border-0 p-0">
+          <CardHeader className="flex flex-row items-center justify-between gap-2 p-0">
             <div>
               <CardTitle id="hardware-live-title">منابع در لحظه</CardTitle>
               <p className="mt-1 text-xs text-muted-foreground">
@@ -883,7 +883,7 @@ function HardwareSummary({
               به‌روزرسانی
             </Button>
           </CardHeader>
-          <CardContent className="flex flex-col gap-4">
+          <CardContent className="flex flex-col gap-4 p-0">
             <div
               role="status"
               aria-live="polite"

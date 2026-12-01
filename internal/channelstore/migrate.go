@@ -1566,6 +1566,43 @@ SELECT id, type, network_key, source_client_key, managed_channel_id,
 			`ALTER TABLE telegram_accounts ADD COLUMN profile_updated_at TEXT`,
 		},
 	},
+	{
+		version: 35,
+		name:    "publish_attempt_ownership",
+		stmts: []string{
+			// An attempt can be handed to a second caller once the first has
+			// been in flight so long that it is dead rather than slow. Which
+			// generation of caller wrote a given outcome has to survive that,
+			// so it is kept on the row rather than in the result the loser may
+			// never store. Existing rows were written by one caller each and
+			// keep the default.
+			`ALTER TABLE publish_operations ADD COLUMN reserved_at TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE publish_operations ADD COLUMN reclaimed_attempt INTEGER NOT NULL DEFAULT 0`,
+			// Rows written before this have one caller each, and that caller's
+			// stamp is the one they were last written under. Without this a
+			// retryable failure from an earlier release could never be
+			// finished, because nothing would match its empty owner stamp.
+			`UPDATE publish_operations SET reserved_at = updated_at WHERE reserved_at = ''`,
+		},
+	},
+	{
+		version: 36,
+		name:    "workflow_publication_outcome",
+		stmts: []string{
+			// A publication can succeed and still not be what it looks like:
+			// the outcome may never have reached the idempotency record, and
+			// the key may have been taken over from an abandoned attempt. Both
+			// change what a retry is safe to do, so they belong on the row the
+			// retry reads rather than only in a log line. Rows written before
+			// this were recorded by one caller each and keep the defaults.
+			`ALTER TABLE workflow_publications ADD COLUMN outcome_recorded INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE workflow_publications ADD COLUMN reclaimed_attempt INTEGER NOT NULL DEFAULT 0`,
+			// A row that has completed has an outcome on record unless something
+			// said otherwise, and nothing did before this: a pending row has
+			// none yet and keeps the default.
+			`UPDATE workflow_publications SET outcome_recorded = 1 WHERE completed_at IS NOT NULL`,
+		},
+	},
 }
 
 // migrate brings the schema up to the latest version.

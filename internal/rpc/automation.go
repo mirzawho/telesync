@@ -85,8 +85,8 @@ type IngestOutcome string
 const (
 	// IngestInserted is a new event, stored and fanned out.
 	IngestInserted IngestOutcome = "inserted"
-	// IngestDuplicate is a message already known. The event is not created again
-	// and no jobs are scheduled.
+	// IngestDuplicate is a message already known. The event is not created again;
+	// idempotent fan-out is rechecked so a prior scheduling failure can recover.
 	IngestDuplicate IngestOutcome = "duplicate"
 	// IngestSuppressed is a message this installation published. It is never
 	// stored as an event, so a workflow cannot feed itself.

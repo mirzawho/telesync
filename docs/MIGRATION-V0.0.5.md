@@ -171,7 +171,7 @@ a wrongly adopted one is someone else's Telegram account in the wrong hands.
    ```sql
    INSERT INTO legacy_session_adoptions
      (legacy_key, account_id, adopted_by, adopted_at, reason)
-   VALUES ('official', 'acc_…', 1, '2026-11-12T10:00:00Z', 'Ticket OPS-421');
+    VALUES ('official', 'acc_…', 1, '2026-11-12T10:00:00Z', '<change-reference>');
    ```
 
 5. Re-point the dependent rows **only** after the adoption is recorded, and only

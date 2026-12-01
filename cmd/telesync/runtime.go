@@ -812,7 +812,9 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 		}
 		ingestHandler := rpc.NewAutomationHandler(
 			events.NewRPCIngestBackend(
-				events.NewIngestor(store, enqueuer, store, store, store).WithSourceEditPropagator(copyService),
+				events.NewIngestor(store, enqueuer, store, store, store).
+					WithSourceEditPropagator(copyService).
+					WithLogf(logger.Printf),
 				// The lookup is account-scoped on purpose: two users watching the
 				// same remote channel hold two registrations, and an observation
 				// must resolve to the row belonging to the account that saw it.
@@ -858,6 +860,7 @@ func runDaemon(ctx context.Context, req cli.RuntimeRequest, logger *log.Logger) 
 			},
 			Jobs:   enqueuer,
 			Reopen: enqueuer.Reopen,
+			Logf:   logger.Printf,
 		})
 		if err != nil {
 			return fmt.Errorf("configure webhooks: %w", err)

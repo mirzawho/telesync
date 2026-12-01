@@ -134,10 +134,14 @@ type world struct {
 	service *publishing.Service
 }
 
-func newWorld(t *testing.T) *world {
+func newWorld(t *testing.T, mutate ...func(*channelstore.Options)) *world {
 	t.Helper()
 	ctx := context.Background()
-	store, err := channelstore.Open(filepath.Join(t.TempDir(), "state", "channels.db"), channelstore.Options{})
+	opts := channelstore.Options{}
+	for _, fn := range mutate {
+		fn(&opts)
+	}
+	store, err := channelstore.Open(filepath.Join(t.TempDir(), "state", "channels.db"), opts)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

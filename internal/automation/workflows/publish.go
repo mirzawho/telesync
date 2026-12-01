@@ -226,9 +226,27 @@ func (h *Handler) publishOne(ctx context.Context, workflow automation.Workflow, 
 	case automation.PublishUnknown:
 		status = channelstore.WorkflowPublicationUnknown
 	}
+	// Only a success can fail to reach the idempotency record: it is the one
+	// outcome written after the fact, and the one a replay would answer from.
+	// A failure or an unknown outcome is on record by virtue of being written
+	// here. `Reclaimed` is the key's own history and applies either way.
+	recorded := res.Outcome != automation.PublishSucceeded || res.Recorded
 	if err := h.Runs.FinishWorkflowPublication(ctx, pub.ID, status,
-		res.RemoteMessageID, res.RemotePostID, res.RemoteURL, res.ErrorCode, res.ErrorMessage); err != nil {
+		res.RemoteMessageID, res.RemotePostID, res.RemoteURL, res.ErrorCode, res.ErrorMessage,
+		recorded, res.Reclaimed); err != nil {
 		h.logf("workflows: run=%d could not record the result for %s: %v", runID, pub.DestinationType, err)
+	}
+	if res.Outcome == automation.PublishSucceeded && !res.Recorded {
+		// The post is out and its outcome is not on record, so this run's key
+		// answers every later attempt with "still in flight". That is a fact an
+		// operator needs: the content is published, and re-sending it under
+		// another key would publish it twice.
+		h.logf("workflows: run=%d published to %s but its outcome is not on record (%s); the key cannot be retried",
+			runID, pub.DestinationType, res.RecordErrorCode)
+	}
+	if res.Reclaimed {
+		h.logf("workflows: run=%d published to %s under a key taken over from an abandoned attempt; the content may already be there",
+			runID, pub.DestinationType)
 	}
 
 	if pub.DestinationType == string(automation.DestinationTelegram) &&

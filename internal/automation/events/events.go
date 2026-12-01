@@ -150,8 +150,8 @@ const (
 	// OutcomeInserted is a new event, stored and fanned out.
 	OutcomeInserted Outcome = "inserted"
 	// OutcomeDuplicate is a message already known. The event is not created
-	// again and no jobs are scheduled; the observer is still recorded so an
-	// authorized connection able to read the media stays known.
+	// again; idempotent fan-out is checked again so an earlier enqueue failure
+	// can recover, while already accepted jobs remain unique.
 	OutcomeDuplicate Outcome = "duplicate"
 	// OutcomeSuppressed is a message this installation published. It is not
 	// stored as an event at all: a workflow must not feed itself.
@@ -248,16 +248,22 @@ func (i *Ingestor) Ingest(ctx context.Context, event automation.MessageEvent) (O
 	if err != nil {
 		return "", fmt.Errorf("events: insert %s: %w", event.ID, err)
 	}
-	if !inserted && event.Type != automation.EventMessageEdited {
-		// Already known. The store recorded this observer against the existing
-		// event, so nothing is lost by not fanning out again.
-		return OutcomeDuplicate, nil
-	}
-
 	owner := automation.Owner{OwnerUserID: event.AccountOwnerUserID(), AccountID: event.AccountID}
 	if !owner.Bound() {
 		i.logf("events: event %s has no owning account; stored but not scheduled", event.ID)
 		return OutcomeQuarantined, nil
+	}
+
+	if !inserted && event.Type != automation.EventMessageEdited {
+		// The event row can commit while enqueueing one subscriber fails. A
+		// replay must therefore retry the idempotent fan-out, not just the
+		// event insert. Durable enqueue deduplicates jobs already accepted.
+		if err := i.fanOut(ctx, event); err != nil {
+			return OutcomeDuplicate, fmt.Errorf("events: retry fan out %s: %w", event.ID, err)
+		}
+		i.logf("events: duplicate event fan-out checked event_id=%q account_id=%q managed_channel_id=%d",
+			event.ID, owner.AccountID, event.ManagedChannelID)
+		return OutcomeDuplicate, nil
 	}
 
 	if event.Type == automation.EventMessageEdited {
@@ -302,11 +308,20 @@ func (i *Ingestor) fanOut(ctx context.Context, event automation.MessageEvent) er
 	if i.jobs != nil && i.webhooks != nil {
 		ids, err := i.webhooks.WebhookIDsForChannel(ctx, event.ManagedChannelID)
 		if err != nil {
+			i.logf("events: webhook subscription lookup failed event_id=%q managed_channel_id=%d telegram_channel_id=%d message_id=%d error_type=%T",
+				event.ID, event.ManagedChannelID, event.TelegramChannelID, event.MessageID, err)
 			problems = append(problems, "webhooks: "+err.Error())
 		}
+		i.logf("events: webhook subscriptions matched event_id=%q managed_channel_id=%d telegram_channel_id=%d message_id=%d webhook_ids=%v",
+			event.ID, event.ManagedChannelID, event.TelegramChannelID, event.MessageID, ids)
 		for _, id := range ids {
 			if err := i.jobs.EnqueueWebhookDelivery(ctx, event.ID, id, owner); err != nil {
+				i.logf("events: webhook delivery scheduling failed webhook_id=%d event_id=%q account_id=%q managed_channel_id=%d message_id=%d error_type=%T",
+					id, event.ID, owner.AccountID, event.ManagedChannelID, event.MessageID, err)
 				problems = append(problems, fmt.Sprintf("webhook %d: %v", id, err))
+			} else {
+				i.logf("events: webhook delivery scheduled webhook_id=%d event_id=%q account_id=%q managed_channel_id=%d message_id=%d",
+					id, event.ID, owner.AccountID, event.ManagedChannelID, event.MessageID)
 			}
 		}
 	}

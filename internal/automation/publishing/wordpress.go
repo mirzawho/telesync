@@ -25,8 +25,21 @@ type WordPressResult struct {
 	// Replayed is true when this answer is an earlier confirmed result being
 	// returned again, and no post was created now.
 	Replayed bool
+	// Recorded says whether this attempt's outcome reached the idempotency
+	// record — on a replay, the record that is being replayed. It is false only
+	// when the record write was refused.
+	Recorded bool
+	// RecordErrorCode is empty while Recorded is true, and otherwise names why
+	// the outcome is not on record.
+	RecordErrorCode string
+	// Reclaimed is true when this key was taken over from an attempt that never
+	// reported an outcome. The content may already be on the site, so this is
+	// not an ordinary retry and must not be presented as one.
+	Reclaimed bool
 	// Payload is the response's "data" object as JSON, exactly what an
-	// idempotent replay answers with.
+	// idempotent replay answers with — unless the outcome could not be
+	// recorded, in which case it carries "recorded": false and was never
+	// stored, so no replay can ever return it.
 	Payload json.RawMessage
 }
 
@@ -61,15 +74,23 @@ func (s *Service) PublishWordPress(ctx context.Context, a Actor, siteID int64, r
 		return WordPressResult{}, err
 	}
 	if operation != nil && operation.Status == channelstore.PublishSucceeded {
-		return WordPressResult{Replayed: true, Payload: storedPayload(operation.Result)}, nil
+		return WordPressResult{
+			Replayed: true, Recorded: true,
+			Reclaimed: operation.Reclaimed,
+			Payload:   publishAnswer(storedPayload(operation.Result), operation, true),
+		}, nil
 	}
 
 	result, err := s.runWordPressPublish(ctx, source, site, password, req)
 	if err != nil {
-		s.finishPublish(ctx, operation, channelstore.PublishFailed, "", CodeOf(err))
+		s.finishPublish(ctx, operation, wordPressOutcome(err), "", CodeOf(err))
 		return WordPressResult{}, err
 	}
-	s.finishPublish(ctx, operation, channelstore.PublishSucceeded, string(result.Payload), "")
+	recorded, recordCode := recordState(
+		s.finishPublish(ctx, operation, channelstore.PublishSucceeded, string(result.Payload), ""))
+	result.Recorded, result.RecordErrorCode = recorded, recordCode
+	result.Reclaimed = operation != nil && operation.Reclaimed
+	result.Payload = publishAnswer(result.Payload, operation, recorded)
 	return *result, nil
 }
 
@@ -204,6 +225,22 @@ func (s *Service) runWordPressPublish(ctx context.Context, source sourceMessage,
 
 // mapWordPressPublishError turns a client failure into the answer a caller is
 // owed. A post the site did not answer for is never reported as created.
+// wordPressOutcome is whether the attempt may be run again.
+//
+// A post whose creation was not confirmed is never retried: the site may
+// already have it, and a retry would put it there twice. Only a failure that
+// provably left nothing behind — a refusal, or a site that could not be reached
+// at all — is retried on its own.
+func wordPressOutcome(err error) channelstore.PublishStatus {
+	if CodeOf(err) == CodePublishWordPressTimeout {
+		return channelstore.PublishUnknown
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return channelstore.PublishUnknown
+	}
+	return channelstore.PublishFailed
+}
+
 func mapWordPressPublishError(err error) *Error {
 	switch {
 	case errors.Is(err, wordpress.ErrUnauthorized):

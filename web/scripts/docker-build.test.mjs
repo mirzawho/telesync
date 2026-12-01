@@ -63,6 +63,12 @@ test("Build keeps the existing runtime image, non-root user and build-time stamp
   assert.match(dockerfile, /CGO_ENABLED=0\s*\\?\s*GOOS=linux/)
 })
 
+test("the Go binary receives the same version as the panel", () => {
+  assert.match(dockerfile, /^ARG VERSION=""$/m)
+  assert.match(dockerfile, /if \[ -n "\$VERSION" \]; then BUILD_VERSION="\$VERSION"; else BUILD_VERSION=development; fi/)
+  assert.match(dockerfile, /-X main\.buildVersion=\$\{BUILD_VERSION\}/)
+})
+
 test("Docker context excludes host dependency trees without excluding lockfiles", () => {
   assert.match(dockerignore, /^web\/node_modules$/m)
   assert.match(dockerignore, /^web\/apps\/web\/node_modules$/m)

@@ -40,6 +40,7 @@ import {
   clientLoader as workflowFormLoader,
   eligibleChannels,
   workflowFormReturnTo,
+  workflowDestinationsField,
 } from "../../routes/_panel/automation-workflow-form"
 import {
   emptyWorkflowDraft,
@@ -159,6 +160,7 @@ const render = (
       siteTerms={new Map<number, SiteTerms>([[4, emptyTerms()]])}
       pending={false}
       onSubmit={() => {}}
+      onValidationError={() => {}}
       onCancel={() => {}}
       {...over}
     />
@@ -252,6 +254,15 @@ test("the destinations section says what it is choosing", () => {
     out.includes("مشخص کنید پیام‌های این کانال در کدام مقصدها منتشر شوند.")
   )
   assert.ok(out.includes("هنوز مقصدی انتخاب نشده است"))
+})
+
+test("a destination field error is not repeated in a form-level banner", () => {
+  const message = "مقصد تلگرام نامعتبر است."
+  const out = render(emptyWorkflowDraft(), {
+    fieldErrors: { destinations: message },
+  })
+  assert.equal(count(out, message), 1, "the field guidance appears once")
+  assert.ok(!out.includes("bg-destructive/10"), "no form-level error banner")
 })
 
 // --- source -----------------------------------------------------------------
@@ -1014,24 +1025,11 @@ const newWorkflowFields = {
   ai_prompt: "لحن رسمی",
   ai_send_images: "true",
   ai_publish_on_failure: "false",
-  destinations: JSON.stringify([
+  destinations: workflowDestinationsField([
+    telegramRow(999),
     {
-      type: "telegram",
-      accountID: DESTINATION_ACCOUNT.id,
-      clientKey: "official",
-      channelID: 999,
-      siteID: null,
-      options: {},
-      enabled: true,
-    },
-    {
-      type: "wordpress",
-      accountID: "",
-      clientKey: "",
-      channelID: null,
-      siteID: 4,
+      ...wordpressDestination(4),
       options: { category_ids: [7], tag_ids: [9], thumbnail: "omit" },
-      enabled: true,
     },
   ]),
 }
@@ -1056,6 +1054,53 @@ test("saving a new workflow posts exactly what the page holds", async () => {
   assert.equal(sent.ai_send_images, true)
   assert.equal(sent.ai_publish_on_failure, false)
   assert.equal((sent.destinations as unknown[]).length, 2)
+})
+
+test("saving serialized Telegram destinations preserves each selected account", async () => {
+  const { calls } = fakeGateway()
+  const serialized = workflowDestinationsField([
+    telegramRow(999),
+    telegramRow(1000),
+  ])
+  assert.deepEqual(
+    (JSON.parse(serialized) as { accountID: string }[]).map(
+      (destination) => destination.accountID
+    ),
+    [DESTINATION_ACCOUNT.id, DESTINATION_ACCOUNT.id]
+  )
+  const result = (await workflowAction({
+    params: {},
+    request: submitTo("/automation/workflows/new", {
+      ...newWorkflowFields,
+      destinations: serialized,
+    }),
+  } as never)) as { error?: string; saved?: boolean }
+
+  assert.equal(result.saved, true)
+  assert.equal(result.error, undefined)
+  const post = calls.find((call) => call.method === "POST")
+  const body = post?.body as { destinations: Record<string, unknown>[] }
+  assert.deepEqual(
+    body.destinations.map((destination) => destination.account_id),
+    [DESTINATION_ACCOUNT.id, DESTINATION_ACCOUNT.id]
+  )
+})
+
+test("a WordPress-only destination saves through the same form serializer", async () => {
+  const { calls } = fakeGateway()
+  const result = (await workflowAction({
+    params: {},
+    request: submitTo("/automation/workflows/new", {
+      ...newWorkflowFields,
+      destinations: workflowDestinationsField([wordpressDestination(4)]),
+    }),
+  } as never)) as { error?: string; saved?: boolean }
+
+  assert.equal(result.saved, true)
+  const post = calls.find((call) => call.method === "POST")
+  const body = post?.body as { destinations: Record<string, unknown>[] }
+  assert.equal(body.destinations[0].destination_type, "wordpress")
+  assert.equal(body.destinations[0].site_id, 4)
 })
 
 test("create → edit → reload keeps the same persisted configuration", async () => {
@@ -1197,7 +1242,6 @@ test("a 409 names the workflow that holds the channel and links to it", async ()
     channelLabel: result.conflictChannelLabel as string,
   }
   const out = render(emptyWorkflowDraft(), {
-    error: result.error,
     conflict,
     fieldErrors: result.fieldErrors,
   })
@@ -1234,7 +1278,7 @@ test("an enable the backend refuses is shown and put back", async () => {
 
   const out = render(
     { ...emptyWorkflowDraft(), enabled: false, managedChannelID: 5 },
-    { error: result.error, fieldErrors: result.fieldErrors }
+    { fieldErrors: result.fieldErrors }
   )
   assert.ok(out.includes(message))
 })
@@ -1274,6 +1318,33 @@ test("a refused write is never reported as a save", async () => {
   assert.equal(result.saved, undefined)
   assert.ok(result.error)
   assert.ok(result.fieldErrors?.destinations)
+})
+
+test("a network failure is marked for the shared connection-error toast", async () => {
+  stubApi(() => ok({}))
+  ;(globalThis as Record<string, unknown>).fetch = async (
+    input: string | URL
+  ) => {
+    if (String(input).includes("/auth/me")) {
+      return new Response(JSON.stringify({ data: me }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    throw new TypeError("offline")
+  }
+  const result = (await workflowAction({
+    params: {},
+    request: submitTo("/automation/workflows/new", newWorkflowFields),
+  } as never)) as {
+    error?: string
+    connectionFailure?: boolean
+    saved?: boolean
+  }
+
+  assert.equal(result.saved, undefined)
+  assert.equal(result.connectionFailure, true)
+  assert.ok(result.error)
 })
 
 test("a deleted workflow is reported as missing, not as a failure", async () => {

@@ -1,10 +1,13 @@
-// Releases the panel: one command writes the version and makes the git tag.
+// Releases the panel and CLI: one command writes the app version and lockfile,
+// then makes the git tag unless asked not to.
 //
 //   make version v1.0.2
+//   make version VERSION_ARG='v1.0.2 --no-tag'
 //
 // That writes 1.0.2 into the panel's package.json (which the panel imports and
-// shows) and creates the git tag v1.0.2 at HEAD, so there is no second `git
-// tag` step. The tag's leading "v" is the convention and is not part of the
+// shows) and the npm lockfile workspace metadata. The Makefile links the same
+// version into the CLI. By default the command creates git tag v1.0.2 at HEAD;
+// --no-tag writes only. The tag's leading "v" is convention, not part of the
 // version.
 //
 // `make build` does not choose a version: it builds whatever package.json
@@ -12,8 +15,8 @@
 // there. When the file holds none, the nearest git tag is the fallback.
 //
 // Usage:
-//   node scripts/version.mjs <tag>          write it into package.json and tag HEAD
-//   node scripts/version.mjs <tag> --no-tag write it into package.json only
+//   node scripts/version.mjs <tag>          write package/lock and tag HEAD
+//   node scripts/version.mjs <tag> --no-tag write package/lock only
 //   node scripts/version.mjs                the version in package.json, else the git tag
 //                                           (empty when there is neither)
 //   node scripts/version.mjs --json         the same, as JSON
@@ -31,6 +34,7 @@ const repoRoot = resolve(webRoot, "..")
 // It is the web/ workspace's app, not the older panel/ copy: this script's
 // repo root is that workspace.
 export const panelPackagePath = join(webRoot, "apps", "web", "package.json")
+export const packageLockPath = join(webRoot, "package-lock.json")
 
 // The version npm and `create-*` scaffolds put in a package that has never
 // been released. It is not a version the project chose, so it reads as none.
@@ -100,6 +104,22 @@ export function writeVersion(version, path = panelPackagePath) {
   pkg.version = version
   const indent = (before.match(/^\{\n([ \t]+)"/) || [null, "  "])[1]
   writeFileSync(path, JSON.stringify(pkg, null, indent) + "\n")
+  return true
+}
+
+// writeLockVersion keeps npm's derived workspace metadata in step with the
+// package.json source of truth. It changes no dependency versions.
+export function writeLockVersion(version, path = packageLockPath) {
+  const before = readFileSync(path, "utf8")
+  const lock = JSON.parse(before)
+  const workspace = lock.packages?.["apps/web"]
+  if (!workspace || typeof workspace !== "object") {
+    throw new Error(`package lock has no apps/web workspace: ${path}`)
+  }
+  if (workspace.version === version) return false
+  workspace.version = version
+  const indent = (before.match(/^\{\n([ \t]+)"/) || [null, "  "])[1]
+  writeFileSync(path, JSON.stringify(lock, null, indent) + "\n")
   return true
 }
 
@@ -182,8 +202,9 @@ function main(argv) {
 
   if (plan.mode === "release") {
     const changed = writeVersion(plan.version)
+    writeLockVersion(plan.version)
     process.stdout.write(
-      `version: ${plan.version} written to web/apps/web/package.json${changed ? "" : " (unchanged)"}\n`,
+      `version: ${plan.version} written to web/apps/web/package.json and web/package-lock.json${changed ? "" : " (unchanged)"}\n`,
     )
     if (plan.writeOnly) return
     const tag = tagFromVersion(plan.version)

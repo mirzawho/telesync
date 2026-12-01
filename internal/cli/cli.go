@@ -19,6 +19,8 @@ import (
 // Deps are the CLI's external dependencies.
 type Deps struct {
 	Lookup func(string) string
+	// Version is the application version embedded at build time.
+	Version string
 	// Stdin is where interactive prompts read; nil means os.Stdin.
 	Stdin  io.Reader
 	Stdout io.Writer
@@ -110,6 +112,9 @@ Usage:
   telesync hash-password
       Read a password from stdin and print an Argon2id hash of it.
 
+  telesync version
+      Print the version embedded in this executable.
+
   telesync admin [--config <path>]
       Create an administrator account, or reset an existing one: it asks for
       the username and password (hidden), stores only a hash, and grants every
@@ -151,6 +156,17 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	switch args[0] {
 	case "help", "-h", "--help":
 		fmt.Fprint(a.deps.Stdout, usage)
+		return 0
+	case "version":
+		if len(args) != 1 {
+			fmt.Fprintln(a.deps.Stderr, "usage: telesync version")
+			return 2
+		}
+		version := a.deps.Version
+		if version == "" {
+			version = "development"
+		}
+		fmt.Fprintf(a.deps.Stdout, "telesync %s\n", version)
 		return 0
 	case "config":
 		if len(args) > 1 && args[1] == "validate" {

@@ -32,7 +32,8 @@ type RunStore interface {
 	EnsureWorkflowPublication(ctx context.Context, runID int64,
 		dest automation.WorkflowPublication) (automation.WorkflowPublication, bool, error)
 	FinishWorkflowPublication(ctx context.Context, id int64, status string,
-		remoteMessageID, remotePostID int64, remoteURL, errorCode, errorMessage string) error
+		remoteMessageID, remotePostID int64, remoteURL, errorCode, errorMessage string,
+		recorded, reclaimed bool) error
 	WorkflowPublications(ctx context.Context, runID int64) ([]automation.WorkflowPublication, error)
 }
 

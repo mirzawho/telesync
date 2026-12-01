@@ -1,12 +1,12 @@
 # telesync
 
-A multi-instance runtime for Telegram MTProto clients.
+A multi-account runtime for Telegram MTProto clients.
 
-It runs **one supervised worker process per configured Telegram client** and
-serves a JSON HTTP API that routes to the right worker by client key:
+It runs **one supervised worker process per connected Telegram account** and
+serves a JSON HTTP API:
 
 ```
-HTTP client → daemon (public API) → worker RPC (Unix socket) → Telegram MTProto
+HTTP client → daemon (public API) → account worker → Telegram MTProto
 ```
 
 - Official clients use Telegram production defaults (gotd's bundled datacenter
@@ -26,7 +26,14 @@ site.** Reading never marks messages as read; publishing is always an explicit
 user action. The status of every capability is the matrix in
 [PROJECT_BRIEF.md](PROJECT_BRIEF.md#9-implementation-status).
 
-v0.0.4 adds a **channel explorer**: browse a channel's history in the panel,
+v0.0.5 introduces **user-owned Telegram/Cat accounts**. Each user connects their
+own account; channels, workers and background work are scoped to that account,
+and Telegram sessions are sealed with AES-256-GCM. The upgrade performs a
+forward-only data migration; review
+[docs/MIGRATION-V0.0.5.md](docs/MIGRATION-V0.0.5.md) before upgrading an
+installation with existing data.
+
+v0.0.4 added a **channel explorer**: browse a channel's history in the panel,
 compose a new message or an attachment and send it, edit or delete an existing
 message, and publish a message or a native album onward. Sends and edits are
 **asynchronous** — the API answers `202` with an operation id and
@@ -65,14 +72,25 @@ go build -trimpath -o bin/telesync ./cmd/telesync
 # writes a starter at ~/.telesync/config.json and tells you its path:
 ./bin/telesync
 
-# fill in app_id in ~/.telesync/config.json, then export what it names:
+# fill in app_id and set api.jwt.secret_env plus
+# accounts.session_encryption_key_env in ~/.telesync/config.json, then export:
 export OFFICIAL_API_HASH=...
 export OFFICIAL_PHONE=+15551234567
+export TELESYNC_JWT_SECRET='<stable secret from a secret manager>'
+export TELESYNC_SESSION_ENCRYPTION_KEY='<stable base64-encoded 32-byte key>'
 
 ./bin/telesync config validate
-./bin/telesync auth --key official       # interactive, once per client
+./bin/telesync admin                    # create the first administrator
 ./bin/telesync daemon
 ```
+
+Configure `api.jwt.secret_env` and `accounts.session_encryption_key_env` to name
+these variables. Generate the session key once with `openssl rand -base64 32`
+and keep it stable: losing or replacing it prevents opening saved sessions. See
+[docs/MIGRATION-V0.0.5.md](docs/MIGRATION-V0.0.5.md) and
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md). The legacy `auth --key` command
+is for configured-client compatibility and migration, not personal-account
+login.
 
 Each client reconnects on its own when the network drops. `"reconnect": 10`
 inside `runtime` is the retry interval in seconds (the default); a client kept
@@ -83,29 +101,22 @@ The configuration lives at `$HOME/.telesync/config.json` unless `--config` or
 `TELESYNC_CONFIG` names another path. Only the default location is created
 automatically; a path you name yourself must already exist.
 
-Open http://127.0.0.1:8080/admin and sign in with an account `make admin`
+Open http://127.0.0.1:8080/admin and sign in with the account `telesync admin`
 created. The panel's API, the documentation and health are under `/admin` too:
 
 ```bash
 curl -s localhost:8080/admin/healthz
-curl -s localhost:8080/api/v1/telegram/official/health | jq
-curl -s 'localhost:8080/api/v1/telegram/official/channels?page=1&per_page=20' | jq
-curl -s 'localhost:8080/api/v1/telegram/official/channels/1671633563' | jq
-curl -s 'localhost:8080/api/v1/telegram/official/channels/1234567890/messages/179' | jq
-curl -s -o photo.jpg 'localhost:8080/api/v1/telegram/official/channels/1234567890/messages/179/media'
-
-# discovery, selection and avatars
-curl -s 'localhost:8080/api/v1/telegram/official/channels/find?q=@telegram' | jq
-curl -s 'localhost:8080/api/v1/telegram/official/channels/find?q=https://t.me/example' | jq
-curl -s -X POST 'localhost:8080/api/v1/telegram/official/channels/1671633563/join' | jq
-curl -s -o avatar.jpg 'localhost:8080/api/v1/telegram/official/channels/1671633563/avatar'
+TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<your-password>"}' | jq -r .access_token)
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/telegram/accounts | jq
+curl -s -H "Authorization: Bearer $TOKEN" \
+  'localhost:8080/api/v1/telegram/accounts/<account-id>/channels?page=1&per_page=20' | jq
 ```
 
-`join` records the channel in the local SQLite database
-(`data/db/channels.db`); `leave` and the publish routes are the other
-state-changing calls. `/channels` keeps listing what the account can see on
-Telegram, not the local selection. Avatars are cached on disk
-for 24 hours. Full behaviour: the [OpenAPI reference](docs/openapi.yaml) and
+Account-scoped routes require a bearer token. `join` records the channel in the
+local SQLite database; reads do not mark messages read. Full behavior and route
+contracts: the [OpenAPI reference](docs/openapi.yaml) and
 [docs/CHANNELS.md](docs/CHANNELS.md).
 
 ## Requirements
@@ -126,9 +137,11 @@ for 24 hours. Full behaviour: the [OpenAPI reference](docs/openapi.yaml) and
 | `telesync database delete --yes` | clear SQLite records, preserving the file and schema |
 | `telesync admin` | create an administrator (asks for username and password; every permission) |
 | `telesync hash-password` | print an Argon2id hash of the password read from stdin |
-| `telesync auth --key <client>` | one-time interactive authorization, saves the session |
-| `telesync daemon` | supervise every enabled client and serve the API |
-| `telesync worker --key <client>` | one worker process; started by the daemon |
+| `telesync version` | print the version embedded in this executable |
+| `telesync auth --key <client>` | legacy configured-client authorization; not personal-account login |
+| `telesync daemon` | supervise account/legacy workers and serve the API |
+| `telesync worker --account <id>` | one personal-account worker; started by the daemon |
+| `telesync worker --key <client>` | one legacy configured-client worker |
 
 Database commands operate on `<runtime.data_dir>/channels.db` from the selected
 configuration (`--config` or `TELESYNC_CONFIG`). Restore and delete are
@@ -148,8 +161,10 @@ paths resolve against the configuration file's directory.
 
 ```json
 {
-  "api":    {"listen_addr": "127.0.0.1:8080", "request_timeout": "30s"},
+  "api":    {"listen_addr": "127.0.0.1:8080", "request_timeout": "30s",
+             "jwt": {"secret_env": "TELESYNC_JWT_SECRET"}},
   "runtime": {"run_dir": "./run", "session_dir": "./data/sessions"},
+  "accounts": {"session_encryption_key_env": "TELESYNC_SESSION_ENCRYPTION_KEY"},
   "clients": [
     {"key": "official", "type": "official", "app_id": 123456,
      "app_hash_env": "OFFICIAL_API_HASH", "phone_env": "OFFICIAL_PHONE"}
@@ -174,12 +189,16 @@ Telegram's bundled keys, and never falls back to official endpoints.
 
 ## Sessions
 
-Each client owns one file (default `<session_dir>/<key>.json`), mode `0600`
-inside a `0700` directory. They are authentication credentials:
+Personal-account sessions are sealed with AES-256-GCM in the application
+database. Back up the database and the stable `TELESYNC_SESSION_ENCRYPTION_KEY`
+securely together; without that key, saved sessions cannot be opened.
+
+Legacy configured-client session files use `<session_dir>/<key>.json`, mode
+`0600` inside a `0700` directory. They are authentication credentials:
 
 - Back them up encrypted; a copied session grants account access.
 - Never copy a session between keys or machines.
-- To re-authorize, run `telesync auth --key <key>` again.
+- `telesync auth --key <key>` re-authorizes a legacy configured client.
 - They are git-ignored and excluded from Docker images and build context.
 
 A worker whose session is missing or revoked stays up reporting `needs_auth`; it
@@ -201,7 +220,7 @@ real configuration, credentials, and a session-encryption key as described in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); custom backend keys belong
 under `secrets/` and are never baked into the image.
 
-## Continuous integration
+## Continuous integration and releases
 
 `.github/workflows/ci.yml` validates the project (gofmt, vet, tests, docs,
 frontend typecheck and tests) and builds the Docker image, **pushing it to
@@ -216,7 +235,10 @@ GHCR**:
 It needs no credential beyond the run's own `GITHUB_TOKEN`
 (`permissions: packages: write`) and deploys nothing. The image version in the
 panel comes from the tag (`--stamp`), so a version only appears on a tagged
-build. Publishing to GHCR was made a requested change on 2026-10-31.
+build. A `v*` tag also publishes Docker images to GHCR; pushing a tag is a
+publication action, not merely a validation run.
+This workflow does not create a GitHub Release or downloadable cross-platform
+binary artifacts.
 
 Local equivalents:
 
@@ -227,17 +249,20 @@ make build     # panel + docs + ./bin/telesync
 
 ## Versions
 
-`make version v1.0.2` releases: it writes `1.0.2` into the panel's
-`package.json` and creates the git tag `v1.0.2` at HEAD. The panel imports that
-file and shows what it holds; `make build` builds whatever is there. With no
-version in the file the nearest git tag is the fallback, so a checkout whose
-tag is missing still shows the release. Tagging and pushing stay under your
-control — CI builds and validates; it does not publish.
+`web/apps/web/package.json` is the version source used by the panel and build.
+The version script also stamps the executable at build time. The no-tag form
+updates the version without creating a tag; the ordinary form also creates a
+local Git tag at `HEAD`. Pushing a `v*` tag starts the CI workflow, which pushes
+Docker images to GHCR.
 
 ```bash
-make version v1.0.2   # writes the version + tags HEAD (only in a git repo)
-make build            # builds the panel with 1.0.2
+make version VERSION_ARG='v0.0.5 --no-tag' # update version without creating a tag
+make build                                  # panel + executable
+./bin/telesync version                     # telesync 0.0.5
 ```
+
+Create and push the release tag only after reviewing the committed release
+contents and CI publication settings.
 
 ## Testing
 
@@ -278,8 +303,8 @@ not a pass; report it as unverified.
 - **No account exists yet** — run `telesync admin`; it asks for a username and
   password and creates a full administrator. See
   [docs/API_V1.md](docs/API_V1.md#initial-administrator).
-- **`needs_auth` in `/health`** — the connection works but the account is not
-  signed in. Run `telesync auth --key <client>`.
+- **`needs_auth` in `/health`** — reconnect a personal account from the panel;
+  for a legacy configured client, run `telesync auth --key <client>`.
 - **`worker_unavailable` / `503`** — the worker socket does not answer. Check the
   daemon log for the restart reason.
 - **`refusing to connect to DC n`** — the backend redirected the client to a

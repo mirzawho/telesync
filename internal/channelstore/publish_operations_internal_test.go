@@ -82,12 +82,15 @@ func TestMigrationTwentyThreeScopesPublishKeysAndPreservesLegacyRows(t *testing.
 		t.Fatal(err)
 	}
 	accountID := "acc_aaaaaaaaaaaaaaaaaaaaaaaaaa"
-	if _, err := old.Create(ctx, Account{
-		ID: accountID, OwnerUserID: user.ID, ServerKey: "official",
-		NetworkType: NetworkTelegram, RemoteUserID: 991,
-		Status: AccountStatusConnected, SessionEncKeyVersion: 1,
-	}); err != nil {
-		t.Fatal(err)
+	// The row is written with the columns a version-22 schema has. The current
+	// account writer names columns that release does not have yet, so seeding
+	// through it would fail on the schema rather than exercise the upgrade.
+	if _, err := old.db.ExecContext(ctx,
+		`INSERT INTO telegram_accounts
+			(id, owner_user_id, server_key, network_type, remote_user_id, status, created_at, updated_at)
+			VALUES (?, ?, 'official', 'telegram', 991, 'connected', 'now', 'now')`,
+		accountID, user.ID); err != nil {
+		t.Fatalf("seed v22 account: %v", err)
 	}
 	for _, row := range []struct {
 		key, destination string
