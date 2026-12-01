@@ -22,7 +22,7 @@ import (
 const pageSize = 100
 
 type HistoryWorker interface {
-	Messages(ctx context.Context, channelID int64, page, perPage int) (rpc.MessagePage, error)
+	MessagesBefore(ctx context.Context, channelID int64, beforeID, limit int) (rpc.MessagePage, error)
 }
 
 type Worker interface {
@@ -55,8 +55,15 @@ type Store interface {
 	ChannelCopyOperation(ctx context.Context, publicID string) (channelstore.ChannelCopyOperation, bool, error)
 	ChannelCopyOperationFor(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error)
 	ChannelCopyOperationByIdempotency(ctx context.Context, userID int64, sourceAccountID, key string) (channelstore.ChannelCopyOperation, bool, error)
+	ListChannelCopyOperations(ctx context.Context, userID int64, filter channelstore.ChannelCopyListFilter) ([]channelstore.ChannelCopyOperation, int, error)
+	ChannelCopyOperationsSummary(ctx context.Context, userID int64) (channelstore.ChannelCopySummary, error)
+	ChannelCopyItemsPage(ctx context.Context, operationID int64, status string, limit, offset int) ([]channelstore.ChannelCopyItem, int, error)
+	RetryFailedChannelCopyItems(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error)
+	RestoreFailedChannelCopyRetry(ctx context.Context, operationID int64, runNumber int) error
+	ArchiveChannelCopyOperation(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error)
 	ChannelCopyMappingsForSource(ctx context.Context, sourceAccountID string, sourceChannelID int64, sourceMessageID int) ([]channelstore.ChannelCopyMapping, error)
 	AddChannelCopyItems(ctx context.Context, operationID int64, items []channelstore.ChannelCopyItem) error
+	AdvanceChannelCopyDiscoveryCursor(ctx context.Context, operationID int64, currentID, nextID int) error
 	MarkChannelCopyDiscoveryComplete(ctx context.Context, operationID int64) error
 	ChannelCopyItems(ctx context.Context, operationID int64) ([]channelstore.ChannelCopyItem, error)
 	SetChannelCopyItemOutcomes(ctx context.Context, operationID int64, outcomes []channelstore.ChannelCopyItemOutcome) error
@@ -109,24 +116,41 @@ type AcceptInput struct {
 }
 
 type OperationView struct {
-	OperationID          string     `json:"operation_id"`
-	Status               string     `json:"status"`
-	Range                Range      `json:"range"`
-	SnapshotMaxMessageID int        `json:"snapshot_max_message_id"`
-	TotalItems           int        `json:"total_items"`
-	CompletedItems       int        `json:"completed_items"`
-	FailedItems          int        `json:"failed_items"`
-	UnknownItems         int        `json:"unknown_items"`
-	LastErrorCode        string     `json:"last_error_code,omitempty"`
-	NextAttemptAt        *time.Time `json:"next_attempt_at,omitempty"`
-	Items                []ItemView `json:"items,omitempty"`
+	OperationID               string     `json:"operation_id"`
+	Status                    string     `json:"status"`
+	Range                     Range      `json:"range"`
+	SourceAccountID           string     `json:"source_account_id"`
+	SourceLocalChannelID      int64      `json:"source_local_channel_id"`
+	SourceChannelID           int64      `json:"source_channel_id"`
+	DestinationAccountID      string     `json:"destination_account_id"`
+	DestinationLocalChannelID int64      `json:"destination_local_channel_id"`
+	DestinationChannelID      int64      `json:"destination_channel_id"`
+	SnapshotMaxMessageID      int        `json:"snapshot_max_message_id"`
+	DiscoveryComplete         bool       `json:"discovery_complete"`
+	TotalItems                int        `json:"total_items"`
+	CompletedItems            int        `json:"completed_items"`
+	FailedItems               int        `json:"failed_items"`
+	UnknownItems              int        `json:"unknown_items"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	UpdatedAt                 time.Time  `json:"updated_at"`
+	CompletedAt               *time.Time `json:"completed_at,omitempty"`
+	ArchivedAt                *time.Time `json:"archived_at,omitempty"`
+	LastErrorCode             string     `json:"last_error_code,omitempty"`
+	NextAttemptAt             *time.Time `json:"next_attempt_at,omitempty"`
+	Items                     []ItemView `json:"items,omitempty"`
 }
 
 type ItemView struct {
-	SourceMessageID      int    `json:"source_message_id"`
-	DestinationMessageID int    `json:"destination_message_id,omitempty"`
-	Status               string `json:"status"`
-	ErrorCode            string `json:"error_code,omitempty"`
+	SourceMessageID      int        `json:"source_message_id"`
+	DestinationMessageID int        `json:"destination_message_id,omitempty"`
+	SourceDate           string     `json:"source_date,omitempty"`
+	MessageType          string     `json:"message_type,omitempty"`
+	Status               string     `json:"status"`
+	AttemptCount         int        `json:"attempt_count"`
+	LastAttemptAt        *time.Time `json:"last_attempt_at,omitempty"`
+	CopiedAt             *time.Time `json:"copied_at,omitempty"`
+	ErrorCode            string     `json:"error_code,omitempty"`
+	ErrorMessage         string     `json:"error_message,omitempty"`
 }
 
 type Error struct {
@@ -249,7 +273,7 @@ func (s *Service) Accept(ctx context.Context, in AcceptInput) (channelstore.Chan
 		}
 	}
 
-	page, err := in.SourceWorker.Messages(ctx, in.SourceChannelID, 1, pageSize)
+	page, err := in.SourceWorker.MessagesBefore(ctx, in.SourceChannelID, 0, pageSize)
 	if err != nil {
 		return channelstore.ChannelCopyOperation{}, false, workerError(err)
 	}
@@ -326,31 +350,106 @@ func (s *Service) Status(ctx context.Context, userID int64, publicID string) (Op
 	return view, op, err == nil, err
 }
 
-func (s *Service) view(ctx context.Context, op channelstore.ChannelCopyOperation) (OperationView, error) {
+// Detail returns durable job metadata without loading the complete item set.
+func (s *Service) Detail(ctx context.Context, userID int64, publicID string) (OperationView, channelstore.ChannelCopyOperation, bool, error) {
+	op, found, err := s.store.ChannelCopyOperationFor(ctx, userID, publicID)
+	if err != nil || !found {
+		return OperationView{}, channelstore.ChannelCopyOperation{}, found, err
+	}
+	view, err := s.header(op)
+	return view, op, err == nil, err
+}
+
+func (s *Service) header(op channelstore.ChannelCopyOperation) (OperationView, error) {
 	var ran Range
 	if err := json.Unmarshal([]byte(op.RangeJSON), &ran); err != nil {
 		return OperationView{}, fmt.Errorf("channelcopy: decode stored range: %w", err)
+	}
+	return OperationView{
+		OperationID: op.PublicID, Status: string(op.Status), Range: ran,
+		SourceAccountID: op.SourceAccountID, SourceLocalChannelID: op.SourceLocalChannelID,
+		SourceChannelID:      op.SourceChannelID,
+		DestinationAccountID: op.DestinationAccountID, DestinationLocalChannelID: op.DestinationLocalChannelID,
+		DestinationChannelID: op.DestinationChannelID,
+		SnapshotMaxMessageID: op.SnapshotMaxMessageID, TotalItems: op.TotalItems,
+		DiscoveryComplete: op.DiscoveryComplete,
+		CompletedItems:    op.CompletedItems, FailedItems: op.FailedItems,
+		UnknownItems: op.UnknownItems, LastErrorCode: op.LastErrorCode,
+		CreatedAt: op.CreatedAt, UpdatedAt: op.UpdatedAt, CompletedAt: op.CompletedAt,
+		ArchivedAt:    op.ArchivedAt,
+		NextAttemptAt: op.NextAttemptAt,
+	}, nil
+}
+
+func (s *Service) view(ctx context.Context, op channelstore.ChannelCopyOperation) (OperationView, error) {
+	view, err := s.header(op)
+	if err != nil {
+		return OperationView{}, err
 	}
 	items, err := s.store.ChannelCopyItems(ctx, op.ID)
 	if err != nil {
 		return OperationView{}, err
 	}
-	view := OperationView{
-		OperationID: op.PublicID, Status: string(op.Status), Range: ran,
-		SnapshotMaxMessageID: op.SnapshotMaxMessageID, TotalItems: op.TotalItems,
-		CompletedItems: op.CompletedItems, FailedItems: op.FailedItems,
-		UnknownItems: op.UnknownItems, LastErrorCode: op.LastErrorCode,
-		NextAttemptAt: op.NextAttemptAt,
-		Items:         make([]ItemView, 0, len(items)),
-	}
+	view.Items = make([]ItemView, 0, len(items))
 	for _, item := range items {
-		view.Items = append(view.Items, ItemView{
+		itemView := ItemView{
 			SourceMessageID:      item.SourceMessageID,
 			DestinationMessageID: item.DestinationMessageID,
-			Status:               string(item.Status), ErrorCode: item.LastErrorCode,
-		})
+			MessageType:          item.MessageType, Status: string(item.Status), AttemptCount: item.AttemptCount,
+			LastAttemptAt: item.LastAttemptAt, CopiedAt: item.CopiedAt,
+			ErrorCode: item.LastErrorCode, ErrorMessage: item.LastErrorMessage,
+		}
+		if !item.SourceDate.IsZero() {
+			itemView.SourceDate = item.SourceDate.UTC().Format(time.RFC3339)
+		}
+		view.Items = append(view.Items, itemView)
 	}
 	return view, nil
+}
+
+func (s *Service) List(ctx context.Context, userID int64, filter channelstore.ChannelCopyListFilter) ([]OperationView, int, error) {
+	operations, total, err := s.store.ListChannelCopyOperations(ctx, userID, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]OperationView, 0, len(operations))
+	for _, op := range operations {
+		view, err := s.header(op)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, view)
+	}
+	return out, total, nil
+}
+
+func (s *Service) Summary(ctx context.Context, userID int64) (channelstore.ChannelCopySummary, error) {
+	return s.store.ChannelCopyOperationsSummary(ctx, userID)
+}
+
+func (s *Service) Items(ctx context.Context, userID int64, publicID, status string, limit, offset int) ([]ItemView, int, bool, error) {
+	op, found, err := s.store.ChannelCopyOperationFor(ctx, userID, publicID)
+	if err != nil || !found {
+		return nil, 0, found, err
+	}
+	items, total, err := s.store.ChannelCopyItemsPage(ctx, op.ID, status, limit, offset)
+	if err != nil {
+		return nil, 0, true, err
+	}
+	out := make([]ItemView, 0, len(items))
+	for _, item := range items {
+		view := ItemView{
+			SourceMessageID: item.SourceMessageID, DestinationMessageID: item.DestinationMessageID,
+			Status: string(item.Status), AttemptCount: item.AttemptCount,
+			MessageType: item.MessageType, LastAttemptAt: item.LastAttemptAt, CopiedAt: item.CopiedAt,
+			ErrorCode: item.LastErrorCode, ErrorMessage: item.LastErrorMessage,
+		}
+		if !item.SourceDate.IsZero() {
+			view.SourceDate = item.SourceDate.UTC().Format(time.RFC3339)
+		}
+		out = append(out, view)
+	}
+	return out, total, true, nil
 }
 
 func (s *Service) Pause(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error) {
@@ -383,6 +482,29 @@ func (s *Service) Cancel(ctx context.Context, userID int64, publicID string) (ch
 	op, found, err := s.store.CancelChannelCopyOperation(ctx, userID, publicID)
 	if err == nil && found && op.Status != channelstore.ChannelCopyCanceled {
 		return op, true, &Error{409, "copy_state_conflict", "This copy is already terminal."}
+	}
+	return op, found, err
+}
+
+func (s *Service) RetryFailures(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error) {
+	op, found, err := s.store.RetryFailedChannelCopyItems(ctx, userID, publicID)
+	if err != nil || !found {
+		if errors.Is(err, channelstore.ErrChannelCopyOperationStateConflict) {
+			return op, true, &Error{409, "copy_state_conflict", "Only confirmed failures in a partially failed copy can be retried."}
+		}
+		return op, found, err
+	}
+	if err := s.enqueue(ctx, op); err != nil {
+		_ = s.store.RestoreFailedChannelCopyRetry(ctx, op.ID, op.RunNumber)
+		return channelstore.ChannelCopyOperation{}, false, err
+	}
+	return op, true, nil
+}
+
+func (s *Service) Archive(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error) {
+	op, found, err := s.store.ArchiveChannelCopyOperation(ctx, userID, publicID)
+	if errors.Is(err, channelstore.ErrChannelCopyOperationStateConflict) {
+		return op, true, &Error{409, "copy_state_conflict", "Only a terminal copy can be archived."}
 	}
 	return op, found, err
 }
@@ -445,15 +567,9 @@ func (s *Service) Execute(ctx context.Context, job automation.Job) error {
 			return s.retryOperation(ctx, job, op, err, "copy_store_error")
 		}
 	}
-	items, err := s.store.ChannelCopyItems(ctx, op.ID)
+	inFlight, _, err := s.store.ChannelCopyItemsPage(ctx, op.ID, string(channelstore.ChannelCopyItemSending), 100, 0)
 	if err != nil {
 		return s.retryOperation(ctx, job, op, err, "copy_store_error")
-	}
-	inFlight := make([]channelstore.ChannelCopyItem, 0)
-	for _, item := range items {
-		if item.Status == channelstore.ChannelCopyItemSending {
-			inFlight = append(inFlight, item)
-		}
 	}
 	if len(inFlight) > 0 {
 		if err := s.setGroupOutcome(ctx, op, inFlight, nil, channelstore.ChannelCopyItemUnknown,
@@ -468,7 +584,7 @@ func (s *Service) Execute(ctx context.Context, job automation.Job) error {
 			"A prior destination delivery may have succeeded; this copy will not retry it automatically.", nil)
 		return nil
 	}
-	if err := s.copyItems(ctx, job, actor, op, items); err != nil {
+	if err := s.copyItems(ctx, job, actor, op); err != nil {
 		return err
 	}
 	latest, found, err := s.store.ChannelCopyOperation(ctx, op.PublicID)
@@ -499,7 +615,8 @@ func (s *Service) discover(ctx context.Context, worker Worker, op channelstore.C
 	if err := json.Unmarshal([]byte(op.RangeJSON), &ran); err != nil {
 		return err
 	}
-	for pageNumber := 1; ; pageNumber++ {
+	beforeID := op.DiscoveryBeforeID
+	for {
 		current, found, err := s.store.ChannelCopyOperation(ctx, op.PublicID)
 		if err != nil {
 			return err
@@ -508,16 +625,25 @@ func (s *Service) discover(ctx context.Context, worker Worker, op channelstore.C
 			current.Status == channelstore.ChannelCopyCanceled || current.Status == channelstore.ChannelCopyUnknown {
 			return errCopyInterrupted
 		}
-		page, err := worker.Messages(ctx, op.SourceChannelID, pageNumber, pageSize)
+		page, err := worker.MessagesBefore(ctx, op.SourceChannelID, beforeID, pageSize)
 		if err != nil {
 			return workerError(err)
+		}
+		if len(page.Messages) == 0 {
+			return nil
 		}
 		items := make([]channelstore.ChannelCopyItem, 0, len(page.Messages))
 		minID := 0
 		pageOldestDate := time.Time{}
 		allBeforeStart := len(page.Messages) > 0
+		previousID := 0
 		for _, message := range page.Messages {
-			if message.ID > 0 && (minID == 0 || message.ID < minID) {
+			if message.ID <= 0 || (previousID > 0 && message.ID >= previousID) ||
+				(beforeID > 0 && message.ID >= beforeID) {
+				return fmt.Errorf("channelcopy: Telegram history page did not advance below cursor %d", beforeID)
+			}
+			previousID = message.ID
+			if minID == 0 || message.ID < minID {
 				minID = message.ID
 			}
 			if !message.Date.IsZero() && (pageOldestDate.IsZero() || message.Date.Before(pageOldestDate)) {
@@ -537,13 +663,11 @@ func (s *Service) discover(ctx context.Context, worker Worker, op channelstore.C
 				SourceMessageID: message.ID, GroupedID: message.GroupedID,
 				Status:   channelstore.ChannelCopyItemPending,
 				RandomID: stableRandomID(op.PublicID, message.ID), SourcePayload: string(payload),
+				SourceDate: message.Date.UTC(), MessageType: copyMessageType(message),
 			})
 		}
 		if err := s.store.AddChannelCopyItems(ctx, op.ID, items); err != nil {
 			return err
-		}
-		if len(page.Messages) == 0 || !page.Page.HasMore {
-			return nil
 		}
 		if ran.Kind == RangeMessageIDs && minID > 0 && minID < ran.StartID {
 			return nil
@@ -551,10 +675,55 @@ func (s *Service) discover(ctx context.Context, worker Worker, op channelstore.C
 		if ran.Kind == RangeDates && allBeforeStart && !pageOldestDate.IsZero() {
 			return nil
 		}
+		if !page.Page.HasMore {
+			return nil
+		}
+		if minID <= 0 {
+			return fmt.Errorf("channelcopy: history page has no usable message cursor")
+		}
+		if err := s.store.AdvanceChannelCopyDiscoveryCursor(ctx, op.ID, beforeID, minID); err != nil {
+			return err
+		}
+		beforeID = minID
 	}
 }
 
 func (s *Service) copyItems(ctx context.Context, job automation.Job, actor publishing.Actor,
+	op channelstore.ChannelCopyOperation) error {
+	const batchSize = 100
+	offset := 0
+	for {
+		items, total, err := s.store.ChannelCopyItemsPage(ctx, op.ID, "", batchSize, offset)
+		if err != nil {
+			return s.retryOperation(ctx, job, op, err, "copy_store_error")
+		}
+		if len(items) == 0 {
+			return nil
+		}
+		// Native Telegram albums are small, but a page boundary can still split
+		// one. Extend this batch through the complete final grouped_id before
+		// sending so an album is never divided across independent publishes.
+		for len(items) == batchSize && items[len(items)-1].GroupedID != "" {
+			next, _, err := s.store.ChannelCopyItemsPage(ctx, op.ID, "", 1, offset+len(items))
+			if err != nil {
+				return s.retryOperation(ctx, job, op, err, "copy_store_error")
+			}
+			if len(next) == 0 || next[0].GroupedID != items[len(items)-1].GroupedID {
+				break
+			}
+			items = append(items, next[0])
+		}
+		if err := s.copyItemBatch(ctx, job, actor, op, items); err != nil {
+			return err
+		}
+		offset += len(items)
+		if offset >= total {
+			return nil
+		}
+	}
+}
+
+func (s *Service) copyItemBatch(ctx context.Context, job automation.Job, actor publishing.Actor,
 	op channelstore.ChannelCopyOperation, items []channelstore.ChannelCopyItem) error {
 	for i := 0; i < len(items); {
 		current, found, err := s.store.ChannelCopyOperation(ctx, op.PublicID)
@@ -822,6 +991,16 @@ func stableRandomID(operationID string, sourceMessageID int) int64 {
 		return 1
 	}
 	return id
+}
+
+func copyMessageType(message rpc.Message) string {
+	if message.Media != nil && message.Media.Type != "" {
+		return message.Media.Type
+	}
+	if strings.TrimSpace(message.Text) != "" {
+		return "text"
+	}
+	return "unknown"
 }
 
 func storeError(err error) error {

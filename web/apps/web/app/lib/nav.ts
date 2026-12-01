@@ -2,6 +2,7 @@ import type * as React from "react"
 import { matchPath } from "react-router"
 import {
   ChartNoAxesCombinedIcon,
+  ClipboardListIcon,
   FolderTreeIcon,
   GlobeIcon,
   LayoutDashboardIcon,
@@ -147,6 +148,15 @@ export const navItems: NavItem[] = [
     access: "automation",
     group: "operations",
     order: 70,
+    placement: "overflow",
+  }),
+  defineNavItem({
+    to: "/copy-queues",
+    label: "صف‌های کپی",
+    icon: ClipboardListIcon,
+    access: "channels",
+    group: "operations",
+    order: 75,
     placement: "overflow",
   }),
   defineNavItem({

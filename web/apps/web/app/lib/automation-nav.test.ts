@@ -40,6 +40,7 @@ test("the navigation lists every destination in its one order", () => {
       "/administrators",
       "/accounts",
       "/automation",
+      "/copy-queues",
       "/stats",
     ]
   )
@@ -67,6 +68,7 @@ test("navigation entries have stable route-derived ids and explicit display orde
       ["administrators", 50],
       ["accounts", 60],
       ["automation", 70],
+      ["copy-queues", 75],
       ["stats", 80],
     ]
   )
@@ -81,6 +83,7 @@ test("the bar keeps five first-class destinations and overflows the rest", () =>
       "primary",
       "primary",
       "primary",
+      "overflow",
       "overflow",
       "overflow",
       "overflow",
@@ -100,7 +103,7 @@ test("the bar keeps five first-class destinations and overflows the rest", () =>
   )
   assert.deepEqual(
     overflowNavItems(access).map((item) => item.to),
-    ["/accounts", "/automation", "/stats"]
+    ["/accounts", "/automation", "/copy-queues", "/stats"]
   )
   // The two lists together are the navigation, in its one order.
   assert.deepEqual(
@@ -130,6 +133,7 @@ test("automation is shown only with its access flag", () => {
       "/administrators",
       "/accounts",
       "/automation",
+      "/copy-queues",
       "/stats",
     ]
   )
@@ -152,6 +156,7 @@ test("automation is shown only with its access flag", () => {
       "/wordpress",
       "/administrators",
       "/accounts",
+      "/copy-queues",
       "/stats",
     ]
   )
@@ -165,7 +170,7 @@ test("automation is shown only with its access flag", () => {
       automation: false,
       stats: true,
     }).map((item) => item.to),
-    ["/accounts", "/stats"]
+    ["/accounts", "/copy-queues", "/stats"]
   )
 })
 
@@ -180,7 +185,7 @@ test("a summary that omits the flag grants nothing, as everywhere else", () => {
     overflowNavItems({ channels: true, categories: true, users: true }).map(
       (item) => item.to
     ),
-    ["/accounts", "/stats"]
+    ["/accounts", "/copy-queues", "/stats"]
   )
 })
 
@@ -248,7 +253,7 @@ test("navigation groups have stable order and omit groups with no visible items"
     [
       ["content", 10, ["/dashboard", "/categories", "/channels", "/wordpress"]],
       ["access", 20, ["/administrators", "/accounts"]],
-      ["operations", 30, ["/automation", "/stats"]],
+      ["operations", 30, ["/automation", "/copy-queues", "/stats"]],
     ]
   )
   assert.deepEqual(
@@ -258,8 +263,8 @@ test("navigation groups have stable order and omit groups with no visible items"
     ]),
     [
       ["content", ["/dashboard", "/wordpress"]],
-       ["access", ["/accounts"]],
-       ["operations", ["/stats"]],
+      ["access", ["/accounts"]],
+      ["operations", ["/stats"]],
     ],
     "the empty operations group is omitted without changing group order"
   )
@@ -285,6 +290,7 @@ test("navigation groups have stable order and omit groups with no visible items"
       ],
       [
         ["automation", 70],
+        ["copy-queues", 75],
         ["stats", 80],
       ],
     ],
@@ -396,6 +402,12 @@ test("the admin stats page resolves at /admin/stats", () => {
 // a direct navigation, which is the same as saying each must match a route: the
 // page is a single-page app and the server answers all of them with the shell.
 const REQUIRED_URLS: [string, string, Record<string, string>][] = [
+  ["/admin/copy-queues", "routes/_panel/copy-queues.tsx", {}],
+  [
+    "/admin/copy-queues/copy_123",
+    "routes/_panel/copy-queue-detail.tsx",
+    { operationId: "copy_123" },
+  ],
   ["/admin/automation", "routes/_panel/automation.tsx", {}],
   [
     "/admin/automation/webhooks/new",

@@ -7,6 +7,7 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -657,6 +658,18 @@ type Backend interface {
 	EditMessage(ctx context.Context, req EditRequest) (EditResult, error)
 }
 
+// CursorHistoryBackend reads channel history below an explicit Telegram
+// message-ID cursor, independent of worker-local page state.
+type CursorHistoryBackend interface {
+	MessagesBefore(ctx context.Context, channelID int64, beforeID, limit int) (MessagePage, error)
+}
+
+type MessageHistoryRequest struct {
+	ChannelID int64 `json:"channel_id"`
+	BeforeID  int   `json:"before_id"`
+	Limit     int   `json:"limit"`
+}
+
 // Pagination bounds shared by the worker and the gateway.
 const (
 	DefaultPage    = 1
@@ -851,6 +864,31 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case path == "/history":
+		if r.Method != http.MethodPost {
+			h.fail(w, NewError(CodeMethodNotAllowed, "method not allowed", 0))
+			return
+		}
+		backend, ok := h.backend.(CursorHistoryBackend)
+		if !ok {
+			h.fail(w, NewError(CodeMethodNotAllowed, "cursor history is unavailable", 0))
+			return
+		}
+		var req MessageHistoryRequest
+		if !h.decode(w, r, &req) {
+			return
+		}
+		if req.ChannelID <= 0 || req.BeforeID < 0 || req.Limit < 1 || req.Limit > MaxPerPage {
+			h.fail(w, NewError(CodeInvalidInput, "channel_id, before_id or limit is invalid", 0))
+			return
+		}
+		out, err := backend.MessagesBefore(r.Context(), req.ChannelID, req.BeforeID, req.Limit)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
 	case path == "/health":
 		if r.Method != http.MethodGet {
 			h.fail(w, NewError(CodeMethodNotAllowed, "method not allowed", 0))
@@ -1660,6 +1698,34 @@ func (c *Client) Channels(ctx context.Context, page, perPage int) (ChannelPage, 
 func (c *Client) Messages(ctx context.Context, channelID int64, page, perPage int) (MessagePage, error) {
 	path := withPaging("/channels/"+strconv.FormatInt(channelID, 10)+"/messages", page, perPage)
 	return c.messagePage(ctx, path)
+}
+
+// MessagesBefore reads a bounded history page below beforeID. beforeID=0 means
+// newest history; subsequent calls supply the last observed source ID.
+func (c *Client) MessagesBefore(ctx context.Context, channelID int64, beforeID, limit int) (MessagePage, error) {
+	if channelID <= 0 || beforeID < 0 || limit < 1 || limit > MaxPerPage {
+		return MessagePage{}, NewError(CodeInvalidInput, "channel_id, before_id or limit is invalid", 0)
+	}
+	body, err := json.Marshal(MessageHistoryRequest{ChannelID: channelID, BeforeID: beforeID, Limit: limit})
+	if err != nil {
+		return MessagePage{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://worker/history", bytes.NewReader(body))
+	if err != nil {
+		return MessagePage{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	var out MessagePage
+	err = c.do(req, &out)
+	for i := range out.Messages {
+		if out.Messages[i].Reactions == nil {
+			out.Messages[i].Reactions = []Reaction{}
+		}
+		if out.Messages[i].Entities == nil {
+			out.Messages[i].Entities = []Entity{}
+		}
+	}
+	return out, err
 }
 
 // Message fetches exactly one post.

@@ -1,5 +1,29 @@
 # Log (newest last)
 
+## 2026-12-01 — Implement durable Channel Copy pagination and queue dashboard
+
+- Implemented the user-approved
+  `.agents/handoffs/channel-copy-pagination-and-queue-dashboard.md`. History RPC
+  now carries an explicit before-ID; durable discovery checkpoints and validates
+  cursor progress, and bounded oldest-first processing preserves albums.
+- Added append-only migration 37 for cursor/item metadata and migration 38 for
+  archive state. Added owner-scoped queue APIs and summary/detail/item paging,
+  state-checked pause/resume/cancel, retry of confirmed failures only, and
+  non-destructive archive. Unknown delivery outcomes are never retried.
+- Added the Copy Queues navigation, list/detail pages, honest discovery progress,
+  controls, and terminal-aware polling. Updated OpenAPI and contract assertions.
+- PASS: focused channelcopy/worker/RPC tests; `go build ./...`; focused OpenAPI
+  contract; frontend Copy Queue API tests 4/4; automation/navigation suite
+  220/220; web production build; changed-Go gofmt and `git diff --check`.
+- Blocked: channelstore/gateway tests fail at compile on unrelated dirty
+  hardware-network tests referencing missing APIs. `npm run typecheck` has four
+  unrelated channel-information/Stats errors. Panel runner is 272/278 with six
+  unrelated channel-information/chat-layout/hardware assertions. `go vet ./...`
+  is blocked by hardware API drift and an unrelated runtime fake interface.
+  No clean-baseline comparison, browser interaction, or live Telegram run.
+- Handoff remains `VERIFYING`; no exactly-once or live-verification claim.
+  Embedded assets were not rebuilt; unrelated dirty work was preserved.
+
 ## 2026-12-01 — Implement v0.0.5 release preparation
 
 - Implemented the user-approved `.agents/handoffs/release-v0.0.5.md`.
@@ -5466,3 +5490,20 @@ webhook receiver; the panel in a browser.
   is `AWAITING_APPROVAL`; implementation requires explicit approval by name.
 - The worktree already contains unrelated publishing/database edits and dirty
   generated embedded-panel assets. Preserve them; no panel asset build was run.
+## 2026-12-01 — Channel copy pagination and queue dashboard preparation
+
+- Graphify reported 12,408 nodes / 57,031 edges / 32 communities. Its local
+  provenance is stale (`887910f` vs HEAD `384afb0`); queries were treated as a
+  map and conclusions verified against source.
+- Verified the range-copy flow already persists operation/item rows and uses the
+  SQLite automation queue. The defect is that channelcopy calls numbered pages,
+  while the Telegram worker translates later page numbers through a volatile,
+  shared per-channel cursor. Discovery does not detect repeated pages and can
+  interpret an empty response as genuine exhaustion.
+- Added `TestCopyDiscoveryDoesNotCompleteAfterRepeatedHistoryPage`; targeted
+  command fails on the intended assertion: repeated newest page then empty
+  response results in `completed`, total=2, copied=2. No production code changed.
+- Verified current operation API is source/channel-scoped and the UI has no
+  Copy Queues listing/details route. Handoff
+  `.agents/handoffs/channel-copy-pagination-and-queue-dashboard.md` is
+  `AWAITING_APPROVAL`; implementation requires explicit approval naming it.

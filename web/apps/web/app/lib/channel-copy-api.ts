@@ -31,22 +31,152 @@ export interface ChannelCopyAccepted {
 export interface ChannelCopyItem {
   source_message_id: number
   destination_message_id?: number
+  source_date?: string
+  message_type?: string
   status: string
+  attempt_count?: number
+  last_attempt_at?: string
+  copied_at?: string
   error_code?: string
+  error_message?: string
 }
 
 export interface ChannelCopyOperation {
   operation_id: string
   status: ChannelCopyStatus
   range: ChannelCopyRange
+  source_account_id?: string
+  source_local_channel_id?: number
+  source_channel_id?: number
+  source_channel_title?: string
+  destination_account_id?: string
+  destination_local_channel_id?: number
+  destination_channel_id?: number
+  destination_channel_title?: string
   snapshot_max_message_id: number
+  discovery_complete?: boolean
   total_items: number
   completed_items: number
   failed_items: number
   unknown_items: number
+  created_at?: string
+  updated_at?: string
+  completed_at?: string
+  archived_at?: string
   last_error_code?: string
   next_attempt_at?: string
   items?: ChannelCopyItem[]
+}
+
+export interface CopyQueueSummary {
+  total: number
+  pending: number
+  active: number
+  paused: number
+  completed: number
+  completed_with_errors: number
+  failed: number
+  cancelled: number
+}
+
+export interface CopyQueuePage {
+  jobs: ChannelCopyOperation[]
+  page: number
+  perPage: number
+  total: number
+  totalPages: number
+}
+
+export interface CopyQueueItemsPage {
+  items: ChannelCopyItem[]
+  page: number
+  perPage: number
+  total: number
+  totalPages: number
+}
+
+export async function listCopyJobs(
+  query: { page?: number; per_page?: number; status?: string; q?: string } = {},
+  options: { token?: string | null; signal?: AbortSignal } = {}
+): Promise<{
+  jobs: ChannelCopyOperation[]
+  meta: {
+    page?: number
+    per_page?: number
+    total?: number
+    total_pages?: number
+  }
+}> {
+  const { data, meta } = await apiRequest<ChannelCopyOperation[]>(
+    "GET",
+    "/copy-jobs",
+    { ...options, query }
+  )
+  return { jobs: data, meta }
+}
+
+export async function getCopyQueueSummary(
+  options: { token?: string | null; signal?: AbortSignal } = {}
+): Promise<CopyQueueSummary> {
+  const { data } = await apiRequest<CopyQueueSummary>(
+    "GET",
+    "/copy-jobs/summary",
+    options
+  )
+  return data
+}
+
+function copyJobPath(operationID: string): string {
+  if (!operationID.trim() || operationID.includes("/"))
+    throw new Error("شناسهٔ عملیات معتبر نیست.")
+  return `/copy-jobs/${encodeURIComponent(operationID)}`
+}
+
+export async function getCopyJob(
+  operationID: string,
+  options: { token?: string | null; signal?: AbortSignal } = {}
+): Promise<ChannelCopyOperation> {
+  const { data } = await apiRequest<ChannelCopyOperation>(
+    "GET",
+    copyJobPath(operationID),
+    options
+  )
+  return data
+}
+
+export async function listCopyJobItems(
+  operationID: string,
+  kind: "messages" | "errors" = "messages",
+  query: { page?: number; per_page?: number; status?: string } = {},
+  options: { token?: string | null; signal?: AbortSignal } = {}
+): Promise<{
+  items: ChannelCopyItem[]
+  meta: {
+    page?: number
+    per_page?: number
+    total?: number
+    total_pages?: number
+  }
+}> {
+  const { data, meta } = await apiRequest<ChannelCopyItem[]>(
+    "GET",
+    `${copyJobPath(operationID)}/${kind}`,
+    { ...options, query }
+  )
+  return { items: data, meta }
+}
+
+export async function controlCopyJob(
+  action: "pause" | "resume" | "cancel" | "retry" | "archive",
+  operationID: string,
+  options: { token?: string | null; signal?: AbortSignal } = {}
+): Promise<ChannelCopyOperation> {
+  const { data } = await apiRequest<ChannelCopyOperation>(
+    "POST",
+    `${copyJobPath(operationID)}/${action}`,
+    options
+  )
+  return data
 }
 
 function basePath(

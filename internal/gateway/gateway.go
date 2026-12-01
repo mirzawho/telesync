@@ -35,6 +35,7 @@ type Worker interface {
 	Profile(ctx context.Context) (rpc.Profile, error)
 	Channels(ctx context.Context, page, perPage int) (rpc.ChannelPage, error)
 	Messages(ctx context.Context, channelID int64, page, perPage int) (rpc.MessagePage, error)
+	MessagesBefore(ctx context.Context, channelID int64, beforeID, limit int) (rpc.MessagePage, error)
 	Message(ctx context.Context, channelID int64, messageID int) (rpc.MessagePage, error)
 	Media(ctx context.Context, channelID int64, messageID, photoIndex int, slice rpc.MediaSlice) (rpc.MediaStream, error)
 	// CustomEmoji fetches the bytes of one reaction custom emoji.
@@ -440,6 +441,11 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, requestID stri
 	case path == changePasswordPath:
 		s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 			s.changePassword(w, r, requestID)
+		})(w, r)
+		return
+	case underPath(path, copyJobsPrefix):
+		s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			s.copyJobs(w, r, requestID)
 		})(w, r)
 		return
 	case underPath(path, categoriesPrefix) || underPath(path, usersPrefix) ||

@@ -60,6 +60,7 @@ type ChannelCopyOperation struct {
 	Status                    ChannelCopyStatus
 	RunNumber                 int
 	DiscoveryComplete         bool
+	DiscoveryBeforeID         int
 	TotalItems                int
 	CompletedItems            int
 	FailedItems               int
@@ -70,6 +71,7 @@ type ChannelCopyOperation struct {
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
 	CompletedAt               *time.Time
+	ArchivedAt                *time.Time
 }
 
 // ChannelCopyItem is one persisted source message and, after confirmation, its
@@ -87,6 +89,11 @@ type ChannelCopyItem struct {
 	LastErrorMessage     string
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
+	SourceDate           time.Time
+	AttemptCount         int
+	LastAttemptAt        *time.Time
+	CopiedAt             *time.Time
+	MessageType          string
 }
 
 type ChannelCopyItemOutcome struct {
@@ -104,17 +111,36 @@ type ChannelCopyMapping struct {
 	Item      ChannelCopyItem
 }
 
+type ChannelCopyListFilter struct {
+	Status string
+	Query  string
+	Limit  int
+	Offset int
+}
+
+type ChannelCopySummary struct {
+	Total               int `json:"total"`
+	Pending             int `json:"pending"`
+	Active              int `json:"active"`
+	Paused              int `json:"paused"`
+	Completed           int `json:"completed"`
+	CompletedWithErrors int `json:"completed_with_errors"`
+	Failed              int `json:"failed"`
+	Cancelled           int `json:"cancelled"`
+}
+
 const channelCopyOperationColumns = `id, public_id, user_id, source_account_id,
 	source_local_channel_id, source_channel_id, destination_account_id,
 	destination_local_channel_id, destination_channel_id, range_json,
 	snapshot_max_message_id, idempotency_key, request_fingerprint, status,
 	run_number, discovery_complete, total_items, completed_items, failed_items,
 	unknown_items, last_error_code, last_error_message, next_attempt_at,
-	created_at, updated_at, completed_at`
+	created_at, updated_at, completed_at, discovery_before_id, archived_at`
 
 const channelCopyItemColumns = `id, operation_id, source_message_id,
 	destination_message_id, grouped_id, status, random_id, source_payload,
-	last_error_code, last_error_message, created_at, updated_at`
+	last_error_code, last_error_message, created_at, updated_at, source_date,
+	attempt_count, last_attempt_at, copied_at, message_type`
 
 type copyScanner interface {
 	Scan(...any) error
@@ -122,11 +148,11 @@ type copyScanner interface {
 
 func scanChannelCopyOperation(row copyScanner) (ChannelCopyOperation, error) {
 	var (
-		out                        ChannelCopyOperation
-		status                     string
-		discoveryComplete          int
-		nextAttemptAt, completedAt sql.NullString
-		createdAt, updatedAt       string
+		out                                    ChannelCopyOperation
+		status                                 string
+		discoveryComplete                      int
+		nextAttemptAt, completedAt, archivedAt sql.NullString
+		createdAt, updatedAt                   string
 	)
 	err := row.Scan(
 		&out.ID, &out.PublicID, &out.UserID, &out.SourceAccountID,
@@ -135,7 +161,7 @@ func scanChannelCopyOperation(row copyScanner) (ChannelCopyOperation, error) {
 		&out.SnapshotMaxMessageID, &out.IdempotencyKey, &out.RequestFingerprint, &status,
 		&out.RunNumber, &discoveryComplete, &out.TotalItems, &out.CompletedItems, &out.FailedItems,
 		&out.UnknownItems, &out.LastErrorCode, &out.LastErrorMessage, &nextAttemptAt,
-		&createdAt, &updatedAt, &completedAt,
+		&createdAt, &updatedAt, &completedAt, &out.DiscoveryBeforeID, &archivedAt,
 	)
 	if err != nil {
 		return ChannelCopyOperation{}, err
@@ -152,20 +178,35 @@ func scanChannelCopyOperation(row copyScanner) (ChannelCopyOperation, error) {
 		t := parseTime(completedAt.String)
 		out.CompletedAt = &t
 	}
+	if archivedAt.Valid {
+		t := parseTime(archivedAt.String)
+		out.ArchivedAt = &t
+	}
 	return out, nil
 }
 
 func scanChannelCopyItem(row copyScanner) (ChannelCopyItem, error) {
 	var out ChannelCopyItem
-	var status, createdAt, updatedAt string
+	var status, createdAt, updatedAt, sourceDate string
+	var lastAttemptAt, copiedAt sql.NullString
 	if err := row.Scan(&out.ID, &out.OperationID, &out.SourceMessageID,
 		&out.DestinationMessageID, &out.GroupedID, &status, &out.RandomID,
-		&out.SourcePayload, &out.LastErrorCode, &out.LastErrorMessage, &createdAt, &updatedAt); err != nil {
+		&out.SourcePayload, &out.LastErrorCode, &out.LastErrorMessage, &createdAt, &updatedAt,
+		&sourceDate, &out.AttemptCount, &lastAttemptAt, &copiedAt, &out.MessageType); err != nil {
 		return ChannelCopyItem{}, err
 	}
 	out.Status = ChannelCopyItemStatus(status)
 	out.CreatedAt = parseTime(createdAt)
 	out.UpdatedAt = parseTime(updatedAt)
+	out.SourceDate = parseTime(sourceDate)
+	if lastAttemptAt.Valid {
+		t := parseTime(lastAttemptAt.String)
+		out.LastAttemptAt = &t
+	}
+	if copiedAt.Valid {
+		t := parseTime(copiedAt.String)
+		out.CopiedAt = &t
+	}
 	return out, nil
 }
 
@@ -293,6 +334,92 @@ func (s *Store) ChannelCopyOperationFor(ctx context.Context, userID int64, publi
 		FROM channel_copy_operations WHERE user_id = ? AND public_id = ?`, userID, strings.TrimSpace(publicID))
 }
 
+// ListChannelCopyOperations returns only the caller's operations, newest first.
+func (s *Store) ListChannelCopyOperations(ctx context.Context, userID int64, filter ChannelCopyListFilter) ([]ChannelCopyOperation, int, error) {
+	if userID <= 0 || filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+		return nil, 0, ErrInvalidChannelCopyOperation
+	}
+	where := ` WHERE o.user_id = ? AND o.archived_at IS NULL AND (? = '' OR o.status = ?)
+		AND (? = '' OR o.public_id LIKE ? OR CAST(o.source_channel_id AS TEXT) LIKE ?
+		OR CAST(o.destination_channel_id AS TEXT) LIKE ?
+		OR EXISTS (SELECT 1 FROM managed_channels c
+			WHERE c.id IN (o.source_local_channel_id, o.destination_local_channel_id)
+			  AND lower(c.title) LIKE lower(?)))`
+	q := strings.TrimSpace(filter.Query)
+	search := "%" + q + "%"
+	args := []any{userID, filter.Status, filter.Status, q, search, search, search, search}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_copy_operations o`+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("channelstore: count channel copy operations: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+qualifiedChannelCopyColumns("o")+`
+		FROM channel_copy_operations o`+where+`
+		ORDER BY o.created_at DESC, o.id DESC LIMIT ? OFFSET ?`,
+		append(args, filter.Limit, filter.Offset)...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("channelstore: list channel copy operations: %w", err)
+	}
+	defer rows.Close()
+	var out []ChannelCopyOperation
+	for rows.Next() {
+		op, err := scanChannelCopyOperation(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("channelstore: scan channel copy operation: %w", err)
+		}
+		out = append(out, op)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("channelstore: read channel copy operations: %w", err)
+	}
+	return out, total, nil
+}
+
+func qualifiedChannelCopyColumns(alias string) string {
+	parts := strings.Split(channelCopyOperationColumns, ",")
+	for i := range parts {
+		parts[i] = alias + "." + strings.TrimSpace(parts[i])
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (s *Store) ChannelCopyOperationsSummary(ctx context.Context, userID int64) (ChannelCopySummary, error) {
+	var out ChannelCopySummary
+	if userID <= 0 {
+		return out, ErrInvalidChannelCopyOperation
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM channel_copy_operations
+		WHERE user_id = ? AND archived_at IS NULL GROUP BY status`, userID)
+	if err != nil {
+		return out, fmt.Errorf("channelstore: summarize channel copy operations: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			return out, fmt.Errorf("channelstore: scan channel copy summary: %w", err)
+		}
+		out.Total += count
+		switch status {
+		case "queued":
+			out.Pending += count
+		case "running", "retrying":
+			out.Active += count
+		case "paused":
+			out.Paused += count
+		case "completed":
+			out.Completed += count
+		case "partial_failure":
+			out.CompletedWithErrors += count
+		case "failed":
+			out.Failed += count
+		case "canceled":
+			out.Cancelled += count
+		}
+	}
+	return out, rows.Err()
+}
+
 // ChannelCopyOperation returns an operation by its opaque public ID.
 func (s *Store) ChannelCopyOperation(ctx context.Context, publicID string) (ChannelCopyOperation, bool, error) {
 	return channelCopyOperationQuery(ctx, s.db, `SELECT `+channelCopyOperationColumns+`
@@ -375,12 +502,17 @@ func (s *Store) AddChannelCopyItems(ctx context.Context, operationID int64, item
 			(item.Status != "" && item.Status != ChannelCopyItemPending) {
 			return ErrInvalidChannelCopyItem
 		}
+		sourceDate := ""
+		if !item.SourceDate.IsZero() {
+			sourceDate = formatTime(item.SourceDate.UTC())
+		}
 		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO channel_copy_items (
 			operation_id, source_message_id, destination_message_id, grouped_id, status,
-			random_id, source_payload, last_error_code, last_error_message, created_at, updated_at
-		) VALUES (?, ?, 0, ?, 'pending', ?, ?, '', '', ?, ?)`,
+			random_id, source_payload, last_error_code, last_error_message, created_at, updated_at,
+			source_date, attempt_count, last_attempt_at, copied_at, message_type
+		) VALUES (?, ?, 0, ?, 'pending', ?, ?, '', '', ?, ?, ?, 0, NULL, NULL, ?)`,
 			operationID, item.SourceMessageID, item.GroupedID, item.RandomID,
-			item.SourcePayload, now, now)
+			item.SourcePayload, now, now, sourceDate, item.MessageType)
 		if err != nil {
 			return fmt.Errorf("channelstore: persist channel copy message %d: %w", item.SourceMessageID, err)
 		}
@@ -413,6 +545,27 @@ func (s *Store) MarkChannelCopyDiscoveryComplete(ctx context.Context, operationI
 	return nil
 }
 
+// AdvanceChannelCopyDiscoveryCursor persists the last source message ID in a
+// discovered page. The compare-and-swap rejects stale or non-monotonic workers.
+func (s *Store) AdvanceChannelCopyDiscoveryCursor(ctx context.Context, operationID int64, currentID, nextID int) error {
+	if operationID <= 0 || currentID < 0 || nextID <= 0 ||
+		(currentID == 0 && nextID <= 0) || (currentID > 0 && nextID >= currentID) {
+		return ErrInvalidChannelCopyOperation
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE channel_copy_operations
+		SET discovery_before_id = ?, updated_at = ?
+		WHERE id = ? AND discovery_complete = 0 AND discovery_before_id = ?
+		  AND status NOT IN ('canceled', 'unknown', 'completed', 'partial_failure', 'failed')`,
+		nextID, formatTime(s.now()), operationID, currentID)
+	if err != nil {
+		return fmt.Errorf("channelstore: advance channel copy history cursor: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrChannelCopyOperationStateConflict
+	}
+	return nil
+}
+
 func (s *Store) ChannelCopyItems(ctx context.Context, operationID int64) ([]ChannelCopyItem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+channelCopyItemColumns+`
 		FROM channel_copy_items WHERE operation_id = ? ORDER BY source_message_id`, operationID)
@@ -432,6 +585,43 @@ func (s *Store) ChannelCopyItems(ctx context.Context, operationID int64) ([]Chan
 		return nil, fmt.Errorf("channelstore: read channel copy items: %w", err)
 	}
 	return out, nil
+}
+
+// ChannelCopyItemsPage returns one bounded source-ID-ordered slice.
+func (s *Store) ChannelCopyItemsPage(ctx context.Context, operationID int64, status string, limit, offset int) ([]ChannelCopyItem, int, error) {
+	if operationID <= 0 || limit < 1 || limit > 100 || offset < 0 {
+		return nil, 0, ErrInvalidChannelCopyItem
+	}
+	where := `operation_id = ? AND (? = '' OR status = ?)`
+	args := []any{operationID, status, status}
+	if status == "errors" {
+		where = `operation_id = ? AND status IN ('failed', 'unknown')`
+		args = []any{operationID}
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_copy_items WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("channelstore: count channel copy items: %w", err)
+	}
+	args = append(args, limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+channelCopyItemColumns+`
+		FROM channel_copy_items WHERE `+where+`
+		ORDER BY source_message_id LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("channelstore: page channel copy items: %w", err)
+	}
+	defer rows.Close()
+	var out []ChannelCopyItem
+	for rows.Next() {
+		item, err := scanChannelCopyItem(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("channelstore: scan channel copy item page: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("channelstore: read channel copy item page: %w", err)
+	}
+	return out, total, nil
 }
 
 func (s *Store) SetChannelCopyItemOutcomes(ctx context.Context, operationID int64, outcomes []ChannelCopyItemOutcome) error {
@@ -459,14 +649,22 @@ func (s *Store) SetChannelCopyItemOutcomes(ctx context.Context, operationID int6
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE channel_copy_items
 			SET destination_message_id = ?, status = ?, last_error_code = ?,
-			    last_error_message = ?, updated_at = ?
-			WHERE operation_id = ? AND source_message_id = ?`,
+			    last_error_message = ?, updated_at = ?,
+			    attempt_count = attempt_count + CASE WHEN ? = 'sending' THEN 1 ELSE 0 END,
+			last_attempt_at = CASE WHEN ? = 'sending' THEN ? ELSE last_attempt_at END,
+			    copied_at = CASE WHEN ? = 'sent' THEN ? ELSE copied_at END
+			WHERE operation_id = ? AND source_message_id = ?
+			  AND (? <> 'sending' OR status IN ('pending', 'retrying'))`,
 			out.DestinationMessageID, string(out.Status), out.ErrorCode, out.ErrorMessage,
-			now, operationID, out.SourceMessageID)
+			now, string(out.Status), string(out.Status), now, string(out.Status), now,
+			operationID, out.SourceMessageID, string(out.Status))
 		if err != nil {
 			return fmt.Errorf("channelstore: update channel copy message %d: %w", out.SourceMessageID, err)
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
+			if out.Status == ChannelCopyItemSending {
+				return ErrChannelCopyOperationStateConflict
+			}
 			return ErrInvalidChannelCopyItem
 		}
 	}
@@ -501,16 +699,34 @@ func (s *Store) SetChannelCopyOperationState(ctx context.Context, operationID in
 	if nextAttempt != nil {
 		next = formatTime(*nextAttempt)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE channel_copy_operations
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("channelstore: begin channel copy state transition: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var current string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM channel_copy_operations WHERE id = ?`, operationID).Scan(&current); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrChannelCopyOperationNotFound
+		}
+		return fmt.Errorf("channelstore: read channel copy state: %w", err)
+	}
+	if !validChannelCopyTransition(ChannelCopyStatus(current), status) {
+		return ErrChannelCopyOperationStateConflict
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE channel_copy_operations
 		SET status = ?, last_error_code = ?, last_error_message = ?, next_attempt_at = ?,
 		    updated_at = ?, completed_at = COALESCE(?, completed_at)
-		WHERE id = ?`, string(status), errorCode, errorMessage, next,
-		formatTime(now), completed, operationID)
+		WHERE id = ? AND status = ?`, string(status), errorCode, errorMessage, next,
+		formatTime(now), completed, operationID, current)
 	if err != nil {
 		return fmt.Errorf("channelstore: update channel copy state: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrChannelCopyOperationNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("channelstore: commit channel copy state: %w", err)
 	}
 	return nil
 }
@@ -521,6 +737,28 @@ func validChannelCopyStatus(status ChannelCopyStatus) bool {
 		ChannelCopyCompleted, ChannelCopyPartialFailure, ChannelCopyFailed,
 		ChannelCopyUnknown, ChannelCopyCanceled:
 		return true
+	default:
+		return false
+	}
+}
+
+func validChannelCopyTransition(from, to ChannelCopyStatus) bool {
+	if from == to {
+		return true
+	}
+	switch from {
+	case ChannelCopyQueued:
+		return to == ChannelCopyRunning || to == ChannelCopyPaused ||
+			to == ChannelCopyCanceled || to == ChannelCopyFailed || to == ChannelCopyRetrying
+	case ChannelCopyRunning:
+		return to == ChannelCopyRetrying || to == ChannelCopyPaused ||
+			to == ChannelCopyCanceled || to == ChannelCopyCompleted ||
+			to == ChannelCopyPartialFailure || to == ChannelCopyFailed || to == ChannelCopyUnknown
+	case ChannelCopyRetrying:
+		return to == ChannelCopyRunning || to == ChannelCopyPaused ||
+			to == ChannelCopyCanceled || to == ChannelCopyFailed
+	case ChannelCopyPaused:
+		return to == ChannelCopyQueued || to == ChannelCopyCanceled
 	default:
 		return false
 	}
@@ -558,6 +796,139 @@ func (s *Store) CancelChannelCopyOperation(ctx context.Context, userID int64, pu
 		SET status = 'canceled', completed_at = ?, updated_at = ?
 		WHERE user_id = ? AND public_id = ? AND status IN ('queued', 'running', 'retrying', 'paused')`,
 		ChannelCopyCanceled)
+}
+
+// RetryFailedChannelCopyItems resets only confirmed failed items. Unknown
+// outcomes remain terminal and are never resent by this action.
+func (s *Store) RetryFailedChannelCopyItems(ctx context.Context, userID int64, publicID string) (ChannelCopyOperation, bool, error) {
+	if userID <= 0 || strings.TrimSpace(publicID) == "" {
+		return ChannelCopyOperation{}, false, ErrInvalidChannelCopyOperation
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: begin channel copy retry: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	op, found, err := channelCopyOperationQuery(ctx, tx, `SELECT `+channelCopyOperationColumns+`
+		FROM channel_copy_operations WHERE user_id = ? AND public_id = ? AND archived_at IS NULL`,
+		userID, strings.TrimSpace(publicID))
+	if err != nil || !found {
+		return op, found, err
+	}
+	if !op.DiscoveryComplete || op.Status != ChannelCopyPartialFailure || op.FailedItems == 0 {
+		return op, true, ErrChannelCopyOperationStateConflict
+	}
+	now := formatTime(s.now())
+	if _, err := tx.ExecContext(ctx, `UPDATE channel_copy_items
+		SET status = 'pending', updated_at = ?
+		WHERE operation_id = ? AND status = 'failed'`, now, op.ID); err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: reset failed channel copy items: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE channel_copy_operations
+		SET status = 'queued', run_number = run_number + 1,
+		    failed_items = 0, last_error_code = '', last_error_message = '',
+		    next_attempt_at = NULL, completed_at = NULL, updated_at = ?
+		WHERE id = ? AND status = 'partial_failure' AND archived_at IS NULL`, now, op.ID); err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: queue failed channel copy items: %w", err)
+	}
+	op, found, err = channelCopyOperationQuery(ctx, tx, `SELECT `+channelCopyOperationColumns+`
+		FROM channel_copy_operations WHERE id = ?`, op.ID)
+	if err != nil || !found {
+		return ChannelCopyOperation{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: commit channel copy retry: %w", err)
+	}
+	return op, true, nil
+}
+
+// RestoreFailedChannelCopyRetry reverses the database side of a retry when
+// scheduling its durable queue job fails. The run-number guard prevents an old
+// enqueue failure from undoing a later retry.
+func (s *Store) RestoreFailedChannelCopyRetry(ctx context.Context, operationID int64, runNumber int) error {
+	if operationID <= 0 || runNumber <= 1 {
+		return ErrInvalidChannelCopyOperation
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("channelstore: begin channel copy retry restore: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := formatTime(s.now())
+	if _, err := tx.ExecContext(ctx, `UPDATE channel_copy_items
+		SET status = 'failed', updated_at = ?
+		WHERE operation_id = ? AND status = 'pending'`, now, operationID); err != nil {
+		return fmt.Errorf("channelstore: restore failed channel copy items: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE channel_copy_operations
+		SET status = 'partial_failure', failed_items =
+		    (SELECT COUNT(*) FROM channel_copy_items WHERE operation_id = ? AND status = 'failed'),
+		    last_error_code = 'copy_queue_unavailable',
+		    last_error_message = 'The failed messages could not be scheduled for retry.',
+		    completed_at = ?, updated_at = ?
+		WHERE id = ? AND run_number = ? AND status = 'queued'`,
+		operationID, now, now, operationID, runNumber)
+	if err != nil {
+		return fmt.Errorf("channelstore: restore channel copy operation: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrChannelCopyOperationStateConflict
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("channelstore: commit channel copy retry restore: %w", err)
+	}
+	return nil
+}
+
+// ArchiveChannelCopyOperation hides a terminal operation from queue lists but
+// retains its durable record and published-message mappings.
+func (s *Store) ArchiveChannelCopyOperation(ctx context.Context, userID int64, publicID string) (ChannelCopyOperation, bool, error) {
+	if userID <= 0 || strings.TrimSpace(publicID) == "" {
+		return ChannelCopyOperation{}, false, ErrInvalidChannelCopyOperation
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: begin channel copy archive: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	op, found, err := channelCopyOperationQuery(ctx, tx, `SELECT `+channelCopyOperationColumns+`
+		FROM channel_copy_operations WHERE user_id = ? AND public_id = ? AND archived_at IS NULL`,
+		userID, strings.TrimSpace(publicID))
+	if err != nil || !found {
+		return op, found, err
+	}
+	if !isTerminalChannelCopyStatus(op.Status) {
+		return op, true, ErrChannelCopyOperationStateConflict
+	}
+	now := formatTime(s.now())
+	res, err := tx.ExecContext(ctx, `UPDATE channel_copy_operations
+		SET archived_at = ?, updated_at = ?
+		WHERE id = ? AND user_id = ? AND archived_at IS NULL`, now, now, op.ID, userID)
+	if err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: archive channel copy operation: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ChannelCopyOperation{}, false, ErrChannelCopyOperationStateConflict
+	}
+	op, found, err = channelCopyOperationQuery(ctx, tx, `SELECT `+channelCopyOperationColumns+`
+		FROM channel_copy_operations WHERE id = ?`, op.ID)
+	if err != nil || !found {
+		return ChannelCopyOperation{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: commit channel copy archive: %w", err)
+	}
+	return op, true, nil
+}
+
+func isTerminalChannelCopyStatus(status ChannelCopyStatus) bool {
+	switch status {
+	case ChannelCopyCompleted, ChannelCopyPartialFailure, ChannelCopyFailed,
+		ChannelCopyUnknown, ChannelCopyCanceled:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Store) controlChannelCopyOperation(ctx context.Context, userID int64, publicID, update string,

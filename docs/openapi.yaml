@@ -3382,6 +3382,224 @@ paths:
         content:
           application/json:
             schema: *id001
+  /api/v1/copy-jobs:
+    get:
+      operationId: listChannelCopyJobs
+      tags:
+      - Account Telegram
+      summary: List the authenticated user's channel-copy jobs
+      description: Returns a paginated, owner-scoped list. Jobs whose source or destination channel is not visible to the caller are omitted.
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: per_page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum: [queued, running, retrying, paused, completed, partial_failure, failed, unknown, canceled]
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 200
+      responses:
+        '200':
+          description: The caller's visible copy jobs and pagination metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelCopyJobListEnvelope'
+        4XX:
+          description: Authentication, authorization, or invalid filter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/copy-jobs/summary:
+    get:
+      operationId: getChannelCopyQueueSummary
+      tags:
+      - Account Telegram
+      summary: Read the authenticated user's channel-copy queue summary
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          description: Owner-scoped operation counts by state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelCopySummaryEnvelope'
+        4XX:
+          description: Authentication or authorization error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/copy-jobs/{operation_id}:
+    get:
+      operationId: getChannelCopyJob
+      tags:
+      - Account Telegram
+      summary: Read an owned channel-copy job
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: operation_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Durable copy progress and channel identities.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelCopyJobEnvelope'
+        4XX:
+          description: Authentication, authorization, or operation not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/copy-jobs/{operation_id}/messages:
+    get:
+      operationId: listChannelCopyJobMessages
+      tags:
+      - Account Telegram
+      summary: List persisted messages for a copy job
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: operation_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: per_page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum: [pending, retrying, sending, sent, failed, unknown]
+      responses:
+        '200':
+          description: A bounded page of persisted message outcomes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelCopyItemListEnvelope'
+        4XX:
+          description: Authentication, authorization, or invalid filter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/copy-jobs/{operation_id}/errors:
+    get:
+      operationId: listChannelCopyJobErrors
+      tags:
+      - Account Telegram
+      summary: List failed or uncertain messages for a copy job
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: operation_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: per_page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum: [failed, unknown]
+      responses:
+        '200':
+          description: A bounded page of failed or uncertain message outcomes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelCopyItemListEnvelope'
+        4XX:
+          description: Authentication, authorization, or invalid filter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/copy-jobs/{operation_id}/{action}:
+    post:
+      operationId: controlChannelCopyJob
+      tags:
+      - Account Telegram
+      summary: Control, retry, or archive an owned channel-copy job
+      description: Requires content.publish permission. Retry resets only confirmed failed items; uncertain deliveries are not resent. Archive hides a terminal job from queue lists but retains its record and published messages.
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: operation_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: action
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [pause, resume, cancel, retry, archive]
+      responses:
+        '200':
+          description: Updated durable job state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelCopyJobEnvelope'
+        4XX:
+          description: Authentication, authorization, or invalid state transition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/telegram/accounts/{source_account_id}/channels/{source_channel_id}/messages/copy:
     post:
       operationId: createTelegramChannelHistoryCopy
@@ -4711,6 +4929,22 @@ components:
           - unknown
         error_code:
           type: string
+        error_message:
+          type: string
+        source_date:
+          type: string
+          format: date-time
+        message_type:
+          type: string
+        attempt_count:
+          type: integer
+          minimum: 0
+        last_attempt_at:
+          type: string
+          format: date-time
+        copied_at:
+          type: string
+          format: date-time
     TelegramChannelCopyOperation:
       type: object
       required:
@@ -4722,7 +4956,6 @@ components:
       - completed_items
       - failed_items
       - unknown_items
-      - items
       properties:
         operation_id:
           type: string
@@ -4740,9 +4973,43 @@ components:
           - canceled
         range:
           $ref: '#/components/schemas/TelegramChannelCopyRange'
+        source_account_id:
+          type: string
+        source_local_channel_id:
+          type: integer
+          format: int64
+        source_channel_id:
+          type: integer
+          format: int64
+        source_channel_title:
+          type: string
+        destination_account_id:
+          type: string
+        destination_local_channel_id:
+          type: integer
+          format: int64
+        destination_channel_id:
+          type: integer
+          format: int64
+        destination_channel_title:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        archived_at:
+          type: string
+          format: date-time
         snapshot_max_message_id:
           type: integer
           minimum: 0
+        discovery_complete:
+          type: boolean
         total_items:
           type: integer
           minimum: 0
@@ -4764,6 +5031,51 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TelegramChannelCopyItem'
+    ChannelCopySummary:
+      type: object
+      required: [total, pending, active, paused, completed, completed_with_errors, failed, cancelled]
+      properties:
+        total: {type: integer, minimum: 0}
+        pending: {type: integer, minimum: 0}
+        active: {type: integer, minimum: 0}
+        paused: {type: integer, minimum: 0}
+        completed: {type: integer, minimum: 0}
+        completed_with_errors: {type: integer, minimum: 0}
+        failed: {type: integer, minimum: 0}
+        cancelled: {type: integer, minimum: 0}
+    ChannelCopyJobListEnvelope:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/TelegramChannelCopyOperation'
+        meta:
+          type: object
+          additionalProperties: true
+    ChannelCopyJobEnvelope:
+      $ref: '#/components/schemas/TelegramChannelCopyOperationEnvelope'
+    ChannelCopySummaryEnvelope:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: '#/components/schemas/ChannelCopySummary'
+        meta:
+          type: object
+          additionalProperties: true
+    ChannelCopyItemListEnvelope:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/TelegramChannelCopyItem'
+        meta:
+          type: object
+          additionalProperties: true
     TelegramChannelCopyAcceptedEnvelope:
       type: object
       required:

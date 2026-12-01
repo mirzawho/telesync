@@ -82,6 +82,7 @@ type fakeBackend struct {
 
 	gotPage, gotPerPage int
 	gotChannel          int64
+	gotBeforeID         int
 	calls               int
 
 	gotMediaChannel int64
@@ -134,6 +135,29 @@ func (f *fakeBackend) Channels(_ context.Context, page, perPage int) (rpc.Channe
 func (f *fakeBackend) Messages(_ context.Context, channelID int64, page, perPage int) (rpc.MessagePage, error) {
 	f.gotChannel, f.gotPage, f.gotPerPage = channelID, page, perPage
 	return f.messages, f.msgErr
+}
+
+func (f *fakeBackend) MessagesBefore(_ context.Context, channelID int64, beforeID, limit int) (rpc.MessagePage, error) {
+	f.gotChannel, f.gotBeforeID, f.gotPerPage = channelID, beforeID, limit
+	return f.messages, f.msgErr
+}
+
+func TestCursorHistoryRPCUsesExplicitMessageID(t *testing.T) {
+	backend := &fakeBackend{messages: rpc.MessagePage{
+		Messages: []rpc.Message{{ID: 73}},
+		Page:     rpc.PageInfo{HasMore: true},
+	}}
+	request := httptest.NewRequest(http.MethodPost, "/history",
+		strings.NewReader(`{"channel_id":501,"before_id":88,"limit":25}`))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	rpc.NewHandler(backend).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("cursor history status = %d, body: %s", recorder.Code, recorder.Body.String())
+	}
+	if backend.gotChannel != 501 || backend.gotBeforeID != 88 || backend.gotPerPage != 25 {
+		t.Fatalf("cursor request = channel %d before %d limit %d", backend.gotChannel, backend.gotBeforeID, backend.gotPerPage)
+	}
 }
 
 func (f *fakeBackend) Message(_ context.Context, channelID int64, messageID int) (rpc.MessagePage, error) {

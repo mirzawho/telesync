@@ -1,5 +1,25 @@
 # Current state
 
+**Channel History Copy pagination + queue dashboard — VERIFYING 2026-12-01:**
+Implemented approved handoff `.agents/handoffs/channel-copy-pagination-and-queue-dashboard.md`.
+Worker/RPC history now accepts an explicit before-ID; discovery durably
+checkpoints and rejects stalled pages. Copy processing and queue item APIs use
+bounded pages, preserve albums, and retain unknown delivery outcomes without
+automatic resend. Added owner-scoped queue APIs, retry of confirmed failures,
+archive, OpenAPI contracts, and Persian Copy Queues list/detail routes with
+progress and bounded polling.
+
+Focused channelcopy/worker/RPC tests, all Go production builds, the focused
+OpenAPI test, frontend API tests (4/4), automation/navigation suite (220/220),
+web production build, changed-file gofmt, and `git diff --check` pass. Gateway
+and channelstore package tests cannot compile due unrelated dirty hardware
+network tests referencing missing APIs. Web typecheck reports four unrelated
+channel-information/Stats errors; panel suite is 272/278 with six unrelated
+channel-information/chat-layout/hardware assertions. `go vet ./...` is blocked
+by the same hardware API drift and an unrelated runtime fake interface mismatch.
+Live Telegram and browser verification remain unavailable. No embedded assets
+were rebuilt. Handoff remains VERIFYING; preserve unrelated dirty work.
+
 **v0.0.5 release preparation — VERIFYING 2026-12-01:** User-approved handoff
 `.agents/handoffs/release-v0.0.5.md` is implementing. The existing Make version
 target ran with `VERSION_ARG='v0.0.5 --no-tag'`; package and lockfile workspace

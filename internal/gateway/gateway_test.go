@@ -149,6 +149,14 @@ func (f *fakeWorker) Messages(_ context.Context, channelID int64, page, perPage 
 	return f.messages, f.msgE
 }
 
+func (f *fakeWorker) MessagesBefore(_ context.Context, channelID int64, beforeID, limit int) (rpc.MessagePage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.lastChan, f.lastPage, f.lastPer = channelID, beforeID, limit
+	return f.messages, f.msgE
+}
+
 func (f *fakeWorker) Message(_ context.Context, channelID int64, messageID int) (rpc.MessagePage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -398,15 +406,15 @@ func newEnvOn(t *testing.T, store *channelstore.Store, tokens *auth.Tokens,
 	}
 
 	cfg := gateway.Config{
-		Workers:        workers,
-		RequestTimeout: 2 * time.Second,
-		Now:            func() time.Time { return time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC) },
-		Users:          store,
-		Tokens:         tokens,
-		Channels:       store,
-		Accounts:       store,
+		Workers:         workers,
+		RequestTimeout:  2 * time.Second,
+		Now:             func() time.Time { return time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC) },
+		Users:           store,
+		Tokens:          tokens,
+		Channels:        store,
+		Accounts:        store,
 		AccountChannels: store,
-		Resolver:       gateway.NewStoreAccountResolver(store),
+		Resolver:        gateway.NewStoreAccountResolver(store),
 	}
 	cfg.Operator = operatorToken
 	for _, fn := range mutate {
@@ -1019,6 +1027,11 @@ func (b *blockingWorker) Channels(ctx context.Context, _, _ int) (rpc.ChannelPag
 }
 
 func (b *blockingWorker) Messages(ctx context.Context, _ int64, _, _ int) (rpc.MessagePage, error) {
+	<-ctx.Done()
+	return rpc.MessagePage{}, ctx.Err()
+}
+
+func (b *blockingWorker) MessagesBefore(ctx context.Context, _ int64, _, _ int) (rpc.MessagePage, error) {
 	<-ctx.Done()
 	return rpc.MessagePage{}, ctx.Err()
 }

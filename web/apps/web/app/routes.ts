@@ -17,6 +17,8 @@ export default [
     route("channels", "routes/_panel/channels.tsx", [
       route(":id/messages", "routes/_panel/channel-messages.tsx"),
     ]),
+    route("copy-queues", "routes/_panel/copy-queues.tsx"),
+    route("copy-queues/:operationId", "routes/_panel/copy-queue-detail.tsx"),
     route("channels/new", "routes/_panel/channel-create-legacy.tsx"),
     route("wordpress", "routes/_panel/wordpress.tsx"),
     route("administrators", "routes/_panel/administrators.tsx"),

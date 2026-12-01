@@ -214,6 +214,30 @@ func TestChannelCopyControlsAndStatusAreOwnerBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	statusURL := channelCopyPath(sourceAccount, sourceRow.ChannelID) + "/" + accepted.Data.OperationID
+	queueList := env.send(t, env.defaults.token, http.MethodGet, "/api/v1/copy-jobs?page=1&per_page=10", "")
+	queueListBody := readAll(t, queueList)
+	if queueList.StatusCode != http.StatusOK || !strings.Contains(queueListBody, accepted.Data.OperationID) {
+		t.Fatalf("copy queue list = %d; body: %s", queueList.StatusCode, queueListBody)
+	}
+	queueSummary := env.send(t, env.defaults.token, http.MethodGet, "/api/v1/copy-jobs/summary", "")
+	queueSummaryBody := readAll(t, queueSummary)
+	if queueSummary.StatusCode != http.StatusOK || !strings.Contains(queueSummaryBody, `"total":1`) {
+		t.Fatalf("copy queue summary = %d; body: %s", queueSummary.StatusCode, queueSummaryBody)
+	}
+	queueDetail := env.send(t, env.defaults.token, http.MethodGet, "/api/v1/copy-jobs/"+accepted.Data.OperationID, "")
+	queueDetailBody := readAll(t, queueDetail)
+	if queueDetail.StatusCode != http.StatusOK || !strings.Contains(queueDetailBody, `"operation_id":"`+accepted.Data.OperationID+`"`) {
+		t.Fatalf("copy queue detail = %d; body: %s", queueDetail.StatusCode, queueDetailBody)
+	}
+	invalidRetry := env.send(t, env.defaults.token, http.MethodPost, "/api/v1/copy-jobs/"+accepted.Data.OperationID+"/retry", "")
+	if invalidRetry.StatusCode != http.StatusConflict {
+		t.Errorf("retrying a queued copy status = %d, want 409", invalidRetry.StatusCode)
+	}
+	foreignList := env.send(t, other.token, http.MethodGet, "/api/v1/copy-jobs", "")
+	foreignListBody := readAll(t, foreignList)
+	if foreignList.StatusCode != http.StatusOK || strings.Contains(foreignListBody, accepted.Data.OperationID) {
+		t.Fatalf("other owner's copy queue = %d; body: %s", foreignList.StatusCode, foreignListBody)
+	}
 	status := env.send(t, env.defaults.token, http.MethodGet, statusURL, "")
 	statusBody := readAll(t, status)
 	if status.StatusCode != http.StatusOK {
@@ -237,5 +261,14 @@ func TestChannelCopyControlsAndStatusAreOwnerBound(t *testing.T) {
 	cancelBody := readAll(t, cancel)
 	if cancel.StatusCode != http.StatusOK || !strings.Contains(cancelBody, `"status":"canceled"`) {
 		t.Fatalf("cancel = %d; body: %s", cancel.StatusCode, cancelBody)
+	}
+	archive := env.send(t, env.defaults.token, http.MethodPost, "/api/v1/copy-jobs/"+accepted.Data.OperationID+"/archive", "")
+	archiveBody := readAll(t, archive)
+	if archive.StatusCode != http.StatusOK || !strings.Contains(archiveBody, `"archived_at"`) {
+		t.Fatalf("archive = %d; body: %s", archive.StatusCode, archiveBody)
+	}
+	archivedList := env.send(t, env.defaults.token, http.MethodGet, "/api/v1/copy-jobs", "")
+	if archivedList.StatusCode != http.StatusOK || strings.Contains(readAll(t, archivedList), accepted.Data.OperationID) {
+		t.Fatalf("archived copy remains in list: %d", archivedList.StatusCode)
 	}
 }

@@ -30,6 +30,12 @@ func TestOpenAPIContainsProtectedChannelCopyOperations(t *testing.T) {
 		{operation + "/pause", "post"},
 		{operation + "/resume", "post"},
 		{operation + "/cancel", "post"},
+		{"/api/v1/copy-jobs", "get"},
+		{"/api/v1/copy-jobs/summary", "get"},
+		{"/api/v1/copy-jobs/{operation_id}", "get"},
+		{"/api/v1/copy-jobs/{operation_id}/messages", "get"},
+		{"/api/v1/copy-jobs/{operation_id}/errors", "get"},
+		{"/api/v1/copy-jobs/{operation_id}/{action}", "post"},
 	} {
 		methods, ok := spec.Paths[route.path]
 		if !ok {

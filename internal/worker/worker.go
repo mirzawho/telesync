@@ -452,6 +452,34 @@ func (s *Service) Messages(ctx context.Context, channelID int64, page, perPage i
 	return rpc.MessagePage{Channel: channelDTO(channel), Messages: messages, Page: info}, nil
 }
 
+// MessagesBefore reads a bounded history page using a caller-owned Telegram
+// message-ID cursor. It is the durable pagination path used by background jobs;
+// unlike Messages it neither reads nor mutates the worker-local UI cursor.
+func (s *Service) MessagesBefore(ctx context.Context, channelID int64, beforeID, limit int) (rpc.MessagePage, error) {
+	if err := s.requireAuthorized(ctx); err != nil {
+		return rpc.MessagePage{}, err
+	}
+	if channelID <= 0 || beforeID < 0 || limit < 1 || limit > rpc.MaxPerPage {
+		return rpc.MessagePage{}, rpc.NewError(rpc.CodeInvalidInput, "channel_id, before_id or limit is invalid", 0)
+	}
+	channel, ok := s.channelByID(ctx, channelID)
+	if !ok {
+		return rpc.MessagePage{}, rpc.ErrChannelNotFound
+	}
+	hist, err := s.tg.History(ctx, channel, beforeID, limit)
+	if err != nil {
+		return rpc.MessagePage{}, err
+	}
+	messages := make([]rpc.Message, 0, len(hist.Messages))
+	for _, message := range hist.Messages {
+		messages = append(messages, s.messageDTO(channelID, message))
+	}
+	return rpc.MessagePage{
+		Channel: channelDTO(channel), Messages: messages,
+		Page: rpc.PageInfo{Page: 1, PerPage: limit, HasMore: hist.HasMore},
+	}, nil
+}
+
 // Message implements rpc.Backend: exactly one post, not a page.
 func (s *Service) Message(ctx context.Context, channelID int64, messageID int) (rpc.MessagePage, error) {
 	if err := s.requireAuthorized(ctx); err != nil {

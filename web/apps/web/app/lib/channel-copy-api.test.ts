@@ -3,8 +3,13 @@ import { test } from "node:test"
 
 import {
   cancelChannelHistoryCopy,
+  controlCopyJob,
   createChannelHistoryCopy,
+  getCopyJob,
+  getCopyQueueSummary,
   getChannelHistoryCopy,
+  listCopyJobItems,
+  listCopyJobs,
   pauseChannelHistoryCopy,
   resumeChannelHistoryCopy,
   type ChannelCopyRequest,
@@ -131,6 +136,50 @@ test("unsafe account and channel IDs are rejected before fetch", async () => {
     await assert.rejects(getChannelHistoryCopy("official", 501, operationID))
     await assert.rejects(getChannelHistoryCopy(accountID, "0", operationID))
     assert.equal(fetch.requests.length, 0)
+  } finally {
+    fetch.restore()
+  }
+})
+
+test("queue dashboard APIs use bounded owner-scoped collection and detail paths", async () => {
+  const fetch = installFetch([])
+  try {
+    await listCopyJobs({
+      page: 2,
+      per_page: 50,
+      status: "running",
+      q: "source",
+    })
+    await getCopyQueueSummary()
+    await getCopyJob(operationID)
+    await listCopyJobItems(operationID, "errors", { page: 1, per_page: 20 })
+    await controlCopyJob("pause", operationID)
+    await controlCopyJob("retry", operationID)
+    await controlCopyJob("archive", operationID)
+    assert.match(fetch.requests[0].url, /\/api\/v1\/copy-jobs\?/)
+    assert.match(fetch.requests[0].url, /page=2/)
+    assert.match(fetch.requests[0].url, /per_page=50/)
+    assert.match(fetch.requests[1].url, /\/api\/v1\/copy-jobs\/summary$/)
+    assert.equal(
+      fetch.requests[2].url,
+      `https://panel.test/api/v1/copy-jobs/${operationID}`
+    )
+    assert.match(
+      fetch.requests[3].url,
+      /\/api\/v1\/copy-jobs\/copy_123\/errors\?/
+    )
+    assert.equal(
+      fetch.requests[4].url,
+      `https://panel.test/api/v1/copy-jobs/${operationID}/pause`
+    )
+    assert.equal(
+      fetch.requests[5].url,
+      `https://panel.test/api/v1/copy-jobs/${operationID}/retry`
+    )
+    assert.equal(
+      fetch.requests[6].url,
+      `https://panel.test/api/v1/copy-jobs/${operationID}/archive`
+    )
   } finally {
     fetch.restore()
   }

@@ -541,6 +541,33 @@ func TestMessagesPageOlderHistory(t *testing.T) {
 	}
 }
 
+func TestMessagesBeforeUsesExplicitCursorWithoutWorkerPageState(t *testing.T) {
+	tg := &fakeTelegram{
+		status:  tgapi.Status{State: tgapi.StateReady, User: &tgapi.Account{ID: 1}},
+		dialogs: []tgapi.Channel{{ID: 500, Title: "chan"}},
+		hist: tgapi.HistoryPage{
+			Messages: []tgapi.Message{{ID: 80}, {ID: 74}},
+			HasMore:  true,
+		},
+	}
+	s := newService(t, tg)
+
+	page, err := s.MessagesBefore(context.Background(), 500, 90, 2)
+	if err != nil {
+		t.Fatalf("MessagesBefore: %v", err)
+	}
+	if len(page.Messages) != 2 || page.Messages[0].ID != 80 || page.Messages[1].ID != 74 ||
+		!page.Page.HasMore {
+		t.Fatalf("explicit history page = %+v", page)
+	}
+	tg.mu.Lock()
+	calls := append([][2]int(nil), tg.historyCalls...)
+	tg.mu.Unlock()
+	if len(calls) != 1 || calls[0] != [2]int{90, 2} {
+		t.Fatalf("Telegram history calls = %v, want explicit (90, 2)", calls)
+	}
+}
+
 func TestMessagesNeverMarkAsRead(t *testing.T) {
 	tg := &fakeTelegram{
 		status:  tgapi.Status{State: tgapi.StateReady, User: &tgapi.Account{ID: 1}},

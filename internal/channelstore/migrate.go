@@ -1603,6 +1603,35 @@ SELECT id, type, network_key, source_client_key, managed_channel_id,
 			`UPDATE workflow_publications SET outcome_recorded = 1 WHERE completed_at IS NOT NULL`,
 		},
 	},
+	{
+		version: 37,
+		name:    "channel_copy_durable_history_cursor",
+		stmts: []string{
+			`ALTER TABLE channel_copy_operations
+			 ADD COLUMN discovery_before_id INTEGER NOT NULL DEFAULT 0 CHECK (discovery_before_id >= 0)`,
+			`ALTER TABLE channel_copy_items
+			 ADD COLUMN source_date TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE channel_copy_items
+			 ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0)`,
+			`ALTER TABLE channel_copy_items
+			 ADD COLUMN last_attempt_at TEXT`,
+			`ALTER TABLE channel_copy_items
+			 ADD COLUMN copied_at TEXT`,
+			`ALTER TABLE channel_copy_items
+			 ADD COLUMN message_type TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX channel_copy_items_source_date_idx
+			 ON channel_copy_items (operation_id, source_date, source_message_id)`,
+		},
+	},
+	{
+		version: 38,
+		name:    "channel_copy_retry_and_archive",
+		stmts: []string{
+			`ALTER TABLE channel_copy_operations ADD COLUMN archived_at TEXT`,
+			`CREATE INDEX channel_copy_operations_owner_archive_idx
+			 ON channel_copy_operations (user_id, archived_at, created_at DESC)`,
+		},
+	},
 }
 
 // migrate brings the schema up to the latest version.
