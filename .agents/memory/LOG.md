@@ -1,5 +1,30 @@
 # Log (newest last)
 
+## 2026-12-01 — Implement safe Channel Copy unknown continuation
+
+- Implemented the approved
+  `.agents/handoffs/channel-copy-unknown-continuation.md` queue behavior.
+  Unknown publish outcomes and recovered in-flight sends now remain recorded
+  without stopping later pending items. Unknown operations can resume only after
+  discovery completes and only while pending items exist; existing sent,
+  failed, and unknown item records are not reset or resent.
+- Added the visible pending-only queue-detail action and explicit uncertainty
+  caveat; synchronized the OpenAPI resume description and contract assertion.
+  Document preparation/classification tests remain synthetic evidence only; no
+  document pipeline production change was made.
+- PASS: focused channelcopy suite, focused OpenAPI resume contract, document
+  preservation/classification tests, gotd document filename test, queue detail
+  UI tests (2/2), `go build ./...`, and `git diff --check`.
+- BLOCKED/FAIL: broad channelstore/gateway test compilation hits unrelated
+  missing hardware-network APIs; broad docs tests hit unrelated local-channel
+  and hardware contract mismatches; broad gotd tests hit an unrelated sticker
+  readback failure. Web typecheck has four unrelated channel-information/Stats
+  diagnostics; panel suite has unrelated existing channel-information,
+  chat-layout, and hardware failures. Exact document incident root cause still
+  requires sanitized worker/RPC/publish evidence.
+- No production database or live Telegram destination was changed or used.
+  Handoff remains BLOCKED solely on the document incident evidence criterion.
+
 ## 2026-12-01 — Implement durable Channel Copy pagination and queue dashboard
 
 - Implemented the user-approved
@@ -5507,3 +5532,27 @@ webhook receiver; the panel in a browser.
   Copy Queues listing/details route. Handoff
   `.agents/handoffs/channel-copy-pagination-and-queue-dashboard.md` is
   `AWAITING_APPROVAL`; implementation requires explicit approval naming it.
+
+## 2026-12-01 — Prepare safe Channel Copy continuation after unknown outcomes
+
+- Graphify reports 12,408 nodes, 57,031 edges, and 32 communities; saved
+  provenance is stale against HEAD. A targeted traversal was noisy, so source
+  paths and call behavior were verified directly. The attempted semantic graph
+  refresh could not process changed non-code files without a configured
+  backend; its incidental cache change was restored.
+- Confirmed `copyItemBatch` stops the queue after an unknown publish and
+  recovery of an in-flight item marks the whole operation unknown and returns.
+  The existing resume path accepts only paused operations, so an unknown
+  operation with later pending items cannot currently be resumed.
+- Added three queue tests for continuing after unknown/failed items, recovering
+  in-flight items while processing pending work, and resuming an existing
+  unknown operation without resending sent/unknown items. Focused tests compile
+  and fail on those missing behaviors (genuine Red).
+- Added document preservation assertions and deterministic source-read,
+  destination-refusal, and timeout classification tests; both focused publishing
+  tests pass. Existing gotd document-name test was found but not run.
+- The exact supplied document's underlying unknown cause remains unverified:
+  no worker/RPC/publish detail or live destination observation was provided.
+  No production code, database, or Telegram destination was changed or used.
+  Handoff `.agents/handoffs/channel-copy-unknown-continuation.md` is `BLOCKED`
+  until sanitized lower-level evidence is available for document diagnosis.

@@ -3746,9 +3746,11 @@ paths:
       operationId: resumeTelegramChannelHistoryCopy
       tags:
       - Account Telegram
-      summary: Resume a paused channel-history copy
-      description: Enqueues a new durable run for remaining items. Unknown deliveries are terminal and are
-        never resent automatically.
+      summary: Resume a paused or safely recoverable channel-history copy
+      description: Enqueues a new durable run for remaining items. An unknown
+        operation can resume only when discovery is complete and pending items
+        remain. Sent, failed, and unknown items are preserved; unknown deliveries
+        are never resent automatically and may already exist at the destination.
       parameters:
       - name: source_account_id
         in: path

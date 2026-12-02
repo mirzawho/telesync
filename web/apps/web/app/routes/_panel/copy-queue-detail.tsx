@@ -336,6 +336,13 @@ export default function CopyQueueDetailRoute({
           Math.round((operation.completed_items / operation.total_items) * 100)
         )
       : 0
+  const pendingItems = Math.max(
+    0,
+    operation.total_items -
+      operation.completed_items -
+      operation.failed_items -
+      operation.unknown_items
+  )
 
   return (
     <PageShell
@@ -379,6 +386,17 @@ export default function CopyQueueDetailRoute({
               disabled={busy}
             >
               ادامه
+            </Button>
+          ) : null}
+          {operation.status === "unknown" &&
+          operation.discovery_complete &&
+          pendingItems > 0 ? (
+            <Button
+              type="button"
+              onClick={() => submitControl("resume")}
+              disabled={busy}
+            >
+              ادامه پیام‌های در انتظار
             </Button>
           ) : null}
           {["queued", "running", "retrying", "paused"].includes(
@@ -425,6 +443,12 @@ export default function CopyQueueDetailRoute({
       {fetcher.data?.ok === false ? (
         <p role="alert" className="text-sm text-destructive">
           {fetcher.data.message}
+        </p>
+      ) : null}
+      {operation.status === "unknown" ? (
+        <p role="status" className="text-sm text-destructive">
+          برخی ارسال‌ها ممکن است در مقصد ثبت شده باشند؛ پیام‌های نامشخص دوباره
+          ارسال نمی‌شوند. ادامه فقط پیام‌های در انتظار را پردازش می‌کند.
         </p>
       ) : null}
       <section className="rounded-lg border bg-card p-4">

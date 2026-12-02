@@ -71,6 +71,7 @@ type Store interface {
 	StartChannelCopyOperation(ctx context.Context, operationID int64) (bool, error)
 	PauseChannelCopyOperation(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error)
 	ResumeChannelCopyOperation(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error)
+	RestoreUnknownChannelCopyResume(ctx context.Context, previous channelstore.ChannelCopyOperation, runNumber int) error
 	CancelChannelCopyOperation(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error)
 }
 
@@ -464,15 +465,26 @@ func (s *Service) Pause(ctx context.Context, userID int64, publicID string) (cha
 }
 
 func (s *Service) Resume(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error) {
+	before, beforeFound, err := s.store.ChannelCopyOperationFor(ctx, userID, publicID)
+	if err != nil || !beforeFound {
+		return before, beforeFound, err
+	}
 	op, found, err := s.store.ResumeChannelCopyOperation(ctx, userID, publicID)
+	if errors.Is(err, channelstore.ErrChannelCopyOperationStateConflict) {
+		return op, true, &Error{409, "copy_state_conflict", "Only a paused copy or an unknown copy with pending messages can be resumed."}
+	}
 	if err != nil || !found {
 		return op, found, err
 	}
 	if op.Status != channelstore.ChannelCopyQueued {
-		return op, true, &Error{409, "copy_state_conflict", "Only a paused copy can be resumed."}
+		return op, true, &Error{409, "copy_state_conflict", "Only a paused copy or an unknown copy with pending messages can be resumed."}
 	}
 	if err := s.enqueue(ctx, op); err != nil {
-		_, _, _ = s.store.PauseChannelCopyOperation(ctx, userID, publicID)
+		if before.Status == channelstore.ChannelCopyUnknown {
+			_ = s.store.RestoreUnknownChannelCopyResume(ctx, before, op.RunNumber)
+		} else {
+			_, _, _ = s.store.PauseChannelCopyOperation(ctx, userID, publicID)
+		}
 		return channelstore.ChannelCopyOperation{}, false, err
 	}
 	return op, true, nil
@@ -579,10 +591,6 @@ func (s *Service) Execute(ctx context.Context, job automation.Job) error {
 				Retryable: true,
 			}
 		}
-		_ = s.store.SetChannelCopyOperationState(ctx, op.ID, channelstore.ChannelCopyUnknown,
-			publishing.CodePublishUnknown,
-			"A prior destination delivery may have succeeded; this copy will not retry it automatically.", nil)
-		return nil
 	}
 	if err := s.copyItems(ctx, job, actor, op); err != nil {
 		return err
@@ -591,8 +599,7 @@ func (s *Service) Execute(ctx context.Context, job automation.Job) error {
 	if err != nil || !found {
 		return &automation.JobError{Code: "copy_store_error", Message: "The copy result could not be recorded.", Retryable: true}
 	}
-	if latest.Status == channelstore.ChannelCopyPaused || latest.Status == channelstore.ChannelCopyCanceled ||
-		latest.Status == channelstore.ChannelCopyUnknown {
+	if latest.Status == channelstore.ChannelCopyPaused || latest.Status == channelstore.ChannelCopyCanceled {
 		return nil
 	}
 	switch {
@@ -622,7 +629,7 @@ func (s *Service) discover(ctx context.Context, worker Worker, op channelstore.C
 			return err
 		}
 		if !found || current.Status == channelstore.ChannelCopyPaused ||
-			current.Status == channelstore.ChannelCopyCanceled || current.Status == channelstore.ChannelCopyUnknown {
+			current.Status == channelstore.ChannelCopyCanceled {
 			return errCopyInterrupted
 		}
 		page, err := worker.MessagesBefore(ctx, op.SourceChannelID, beforeID, pageSize)
@@ -790,9 +797,8 @@ func (s *Service) copyItemBatch(ctx context.Context, job automation.Job, actor p
 					publishing.CodePublishUnknown); err != nil {
 					return s.retryOperation(ctx, job, op, err, "copy_store_error")
 				}
-				_ = s.store.SetChannelCopyOperationState(ctx, op.ID, channelstore.ChannelCopyUnknown,
-					publishing.CodePublishUnknown, "A destination delivery may have succeeded; this copy will not retry it automatically.", nil)
-				return nil
+				i = groupEnd
+				continue
 			}
 			if retryablePublish(code) {
 				return s.retryOperation(ctx, job, op, publishErr, code, active)
@@ -810,9 +816,8 @@ func (s *Service) copyItemBatch(ctx context.Context, job automation.Job, actor p
 					publishing.CodePublishUnknown); err != nil {
 					return s.retryOperation(ctx, job, op, err, "copy_store_error")
 				}
-				_ = s.store.SetChannelCopyOperationState(ctx, op.ID, channelstore.ChannelCopyUnknown,
-					publishing.CodePublishUnknown, "The destination did not confirm every album message; this copy will not retry it automatically.", nil)
-				return nil
+				i = groupEnd
+				continue
 			}
 			for _, message := range result.Messages {
 				destinations = append(destinations, message.ID)
@@ -825,9 +830,8 @@ func (s *Service) copyItemBatch(ctx context.Context, job automation.Job, actor p
 				publishing.CodePublishUnknown); err != nil {
 				return s.retryOperation(ctx, job, op, err, "copy_store_error")
 			}
-			_ = s.store.SetChannelCopyOperationState(ctx, op.ID, channelstore.ChannelCopyUnknown,
-				publishing.CodePublishUnknown, "The destination confirmed the send without message IDs; this copy will not retry it automatically.", nil)
-			return nil
+			i = groupEnd
+			continue
 		}
 		if err := s.setGroupOutcome(ctx, op, active, destinations, channelstore.ChannelCopyItemSent, ""); err != nil {
 			return s.retryOperation(ctx, job, op, err, "copy_store_error")

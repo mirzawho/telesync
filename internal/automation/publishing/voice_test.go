@@ -491,6 +491,103 @@ func TestCaptionlessMediaWithUnknownCachedSizeNeedsNoAttachmentID(t *testing.T) 
 	}
 }
 
+func TestDocumentPublishingPreservesAttachmentAndCaption(t *testing.T) {
+	w := newWorld(t)
+	w.grant(t, channelstore.PermissionContentPublish, channelstore.PermissionChannelsView)
+	attachment := []byte("%PDF-1.7 original document bytes")
+	w.worker.page = rpc.MessagePage{
+		Channel: rpc.Channel{ID: 555},
+		Messages: []rpc.Message{{
+			ID: 9, Text: "source caption",
+			Entities: []rpc.Entity{{Type: "bold", Offset: 0, Length: 6}},
+			Media: &rpc.Media{
+				ID: "555:9", Type: "document", Filename: "report-original.pdf",
+				MimeType: "application/pdf", Size: int64(len(attachment)),
+			},
+		}},
+	}
+	w.worker.media = attachment
+	w.worker.mediaType = "application/pdf"
+	w.worker.mediaName = "report-original.pdf"
+	req := requestFor(w)
+	req.Content = publishing.RequestContent{
+		Text:     "edited caption",
+		Entities: []rpc.Entity{{Type: "italic", Offset: 7, Length: 7}},
+	}
+
+	if _, err := w.service.PublishTelegram(context.Background(), actorFor(t, w), "dest", req); err != nil {
+		t.Fatalf("PublishTelegram: %v", err)
+	}
+	if len(w.worker.sends) != 1 {
+		t.Fatalf("send calls = %d, want 1", len(w.worker.sends))
+	}
+	got := w.worker.sends[0]
+	if got.Text != "edited caption" || len(got.Entities) != 1 ||
+		got.Entities[0] != (rpc.Entity{Type: "italic", Offset: 7, Length: 7}) {
+		t.Fatalf("caption/entities = %q, %#v", got.Text, got.Entities)
+	}
+	if got.Media == nil || got.Media.Kind != "document" ||
+		got.Media.Name != "report-original.pdf" ||
+		got.Media.MimeType != "application/pdf" || !bytes.Equal(got.Media.Data, attachment) {
+		t.Fatalf("outgoing document = %+v; want original bytes, filename, and MIME type", got.Media)
+	}
+}
+
+func TestDocumentPublishFailuresDistinguishPreparationRefusalAndUnknown(t *testing.T) {
+	tests := []struct {
+		name         string
+		sourceErr    error
+		sendErr      error
+		wantCode     string
+		wantSendCall int
+	}{
+		{
+			name:      "source attachment read failure",
+			sourceErr: errors.New("source media read failed"),
+			wantCode:  publishing.CodePublishSourceMedia,
+		},
+		{
+			name:         "destination refusal",
+			sendErr:      rpc.NewError(rpc.CodeSendUnsupported, "document refused", 0),
+			wantCode:     publishing.CodePublishUnsupported,
+			wantSendCall: 1,
+		},
+		{
+			name:         "destination outcome uncertain",
+			sendErr:      rpc.ErrTimeout,
+			wantCode:     publishing.CodePublishUnknown,
+			wantSendCall: 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.grant(t, channelstore.PermissionContentPublish, channelstore.PermissionChannelsView)
+			w.worker.page = rpc.MessagePage{Channel: rpc.Channel{ID: 555}, Messages: []rpc.Message{{
+				ID: 9, Text: "caption",
+				Media: &rpc.Media{
+					ID: "555:9", Type: "document", Filename: "report.pdf",
+					MimeType: "application/pdf",
+				},
+			}}}
+			w.worker.media = []byte("document bytes")
+			w.worker.mediaType = "application/pdf"
+			w.worker.mediaName = "report.pdf"
+			w.worker.mediaErr = tc.sourceErr
+			w.worker.sendErr = tc.sendErr
+
+			_, err := w.service.PublishTelegram(context.Background(), actorFor(t, w), "dest", requestFor(w))
+			if err == nil || publishing.CodeOf(err) != tc.wantCode {
+				t.Fatalf("PublishTelegram error = %v, code = %q; want %q",
+					err, publishing.CodeOf(err), tc.wantCode)
+			}
+			if w.worker.sendCalls != tc.wantSendCall {
+				t.Fatalf("destination send calls = %d, want %d", w.worker.sendCalls, tc.wantSendCall)
+			}
+		})
+	}
+}
+
 func TestZeroByteMediaCannotBePublishedAsAnEmptyMessage(t *testing.T) {
 	w := newWorld(t)
 	w.grant(t, channelstore.PermissionContentPublish, channelstore.PermissionChannelsView)

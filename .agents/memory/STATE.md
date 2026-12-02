@@ -1,5 +1,34 @@
 # Current state
 
+**Channel Copy unknown-outcome continuation — BLOCKED on document incident evidence 2026-12-01:**
+Implemented approved handoff `.agents/handoffs/channel-copy-unknown-continuation.md`
+for queue behavior: unknown and confirmed-failed items no longer block later
+pending items; recovered in-flight sends are recorded unknown and only pending
+items continue; owners may resume an unknown operation only when discovery is
+complete and pending items remain. Sent, failed, and unknown outcomes/counters
+are preserved. The queue detail now exposes an explicit pending-only continuation
+with an uncertainty caveat; OpenAPI and contract assertions are updated.
+Focused channelcopy tests (including no-pending rejection), OpenAPI contract,
+document preservation/classification, gotd document filename, queue UI tests,
+`go build ./...`, and `git diff --check` pass. Broad Go tests, panel tests, and
+web typecheck remain obstructed by unrelated existing hardware/channel UI drift;
+see the handoff for exact failures. The incident's lower-level document cause
+remains unverified, so no document production code was changed and the handoff
+remains BLOCKED. No live send or production data change.
+
+**Channel Copy unknown-outcome continuation — BLOCKED 2026-12-01:**
+Source confirms two independent queue stops: a publish-unknown item marks the
+whole operation terminal and returns; recovery of an item left `sending` does
+the same. Added behavior-first tests for later-item continuation, in-flight
+recovery, and safe pending-only resumption of an existing unknown operation.
+The three queue tests produce genuine Red against unchanged production code.
+Document byte/name/MIME/kind/caption/entity preservation and source-error vs
+destination-refusal vs timeout classification tests pass, but do not establish
+the reported document incident's lower-level cause. No production code, database,
+or Telegram destination was changed or used. Handoff
+`.agents/handoffs/channel-copy-unknown-continuation.md` is `BLOCKED` pending
+sanitized worker/RPC/publish evidence for the document unknown.
+
 **Channel History Copy pagination + queue dashboard — VERIFYING 2026-12-01:**
 Implemented approved handoff `.agents/handoffs/channel-copy-pagination-and-queue-dashboard.md`.
 Worker/RPC history now accepts an explicit before-ID; discovery durably

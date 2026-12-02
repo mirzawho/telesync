@@ -31,6 +31,7 @@ const tests = [
   join(appDir, "app/lib/message-albums.test.ts"),
   join(appDir, "app/lib/channel-message-api.test.ts"),
   join(appDir, "app/lib/channel-copy-api.test.ts"),
+  join(appDir, "app/routes/_panel/copy-queue-detail.test.tsx"),
   join(appDir, "app/lib/channel-message-permissions.test.ts"),
   join(appDir, "app/lib/app-state.test.ts"),
   join(appDir, "app/lib/app-resources.test.ts"),

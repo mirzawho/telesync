@@ -784,11 +784,82 @@ func (s *Store) PauseChannelCopyOperation(ctx context.Context, userID int64, pub
 }
 
 func (s *Store) ResumeChannelCopyOperation(ctx context.Context, userID int64, publicID string) (ChannelCopyOperation, bool, error) {
-	return s.controlChannelCopyOperation(ctx, userID, publicID, `UPDATE channel_copy_operations
+	op, found, err := s.controlChannelCopyOperation(ctx, userID, publicID, `UPDATE channel_copy_operations
 		SET status = 'queued', run_number = run_number + 1, last_error_code = '',
 		    last_error_message = '', next_attempt_at = NULL, completed_at = NULL, updated_at = ?
 		WHERE user_id = ? AND public_id = ? AND status = 'paused'`,
 		ChannelCopyQueued)
+	if err != nil || !found || op.Status == ChannelCopyQueued {
+		return op, found, err
+	}
+	return s.resumeUnknownChannelCopyOperation(ctx, userID, publicID)
+}
+
+func (s *Store) resumeUnknownChannelCopyOperation(ctx context.Context, userID int64, publicID string) (ChannelCopyOperation, bool, error) {
+	if userID <= 0 || strings.TrimSpace(publicID) == "" {
+		return ChannelCopyOperation{}, false, ErrInvalidChannelCopyOperation
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: begin unknown channel copy resume: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	op, found, err := channelCopyOperationQuery(ctx, tx, `SELECT `+channelCopyOperationColumns+`
+		FROM channel_copy_operations WHERE user_id = ? AND public_id = ? AND archived_at IS NULL`,
+		userID, strings.TrimSpace(publicID))
+	if err != nil || !found {
+		return op, found, err
+	}
+	if op.Status != ChannelCopyUnknown || !op.DiscoveryComplete {
+		return op, true, ErrChannelCopyOperationStateConflict
+	}
+	now := formatTime(s.now())
+	res, err := tx.ExecContext(ctx, `UPDATE channel_copy_operations
+		SET status = 'queued', run_number = run_number + 1,
+		    next_attempt_at = NULL, completed_at = NULL, updated_at = ?
+		WHERE id = ? AND user_id = ? AND status = 'unknown'
+		  AND discovery_complete = 1
+		  AND EXISTS (SELECT 1 FROM channel_copy_items
+		              WHERE operation_id = ? AND status = 'pending')`,
+		now, op.ID, userID, op.ID)
+	if err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: queue pending unknown channel copy items: %w", err)
+	}
+	changed, _ := res.RowsAffected()
+	if changed == 0 {
+		return op, true, ErrChannelCopyOperationStateConflict
+	}
+	op, found, err = channelCopyOperationQuery(ctx, tx, `SELECT `+channelCopyOperationColumns+`
+		FROM channel_copy_operations WHERE id = ?`, op.ID)
+	if err != nil || !found {
+		return op, found, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ChannelCopyOperation{}, false, fmt.Errorf("channelstore: commit unknown channel copy resume: %w", err)
+	}
+	return op, true, nil
+}
+
+// RestoreUnknownChannelCopyResume returns a just-resumed operation to unknown
+// when durable enqueueing fails. The run-number guard prevents a stale enqueue
+// failure from undoing a later state transition.
+func (s *Store) RestoreUnknownChannelCopyResume(ctx context.Context, previous ChannelCopyOperation, runNumber int) error {
+	if previous.ID <= 0 || runNumber <= 1 || previous.Status != ChannelCopyUnknown {
+		return ErrInvalidChannelCopyOperation
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE channel_copy_operations
+		SET status = 'unknown', last_error_code = ?, last_error_message = ?,
+		    next_attempt_at = NULL, completed_at = ?, updated_at = ?
+		WHERE id = ? AND run_number = ? AND status = 'queued'`,
+		previous.LastErrorCode, previous.LastErrorMessage, nullableTimePtr(previous.CompletedAt),
+		formatTime(s.now()), previous.ID, runNumber)
+	if err != nil {
+		return fmt.Errorf("channelstore: restore unknown channel copy resume: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrChannelCopyOperationStateConflict
+	}
+	return nil
 }
 
 func (s *Store) CancelChannelCopyOperation(ctx context.Context, userID int64, publicID string) (ChannelCopyOperation, bool, error) {

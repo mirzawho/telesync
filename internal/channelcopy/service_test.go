@@ -79,11 +79,15 @@ func (r copyWorkers) Worker(accountID string) (channelcopy.Worker, bool) {
 type copyPublisher struct {
 	requests []publishing.Request
 	err      error
+	errors   map[int]error
 }
 
 func (p *copyPublisher) PublishTelegram(_ context.Context, _ publishing.Actor, _ string,
 	req publishing.Request) (publishing.TelegramResult, error) {
 	p.requests = append(p.requests, req)
+	if err := p.errors[req.Source.MessageID]; err != nil {
+		return publishing.TelegramResult{}, err
+	}
 	if p.err != nil {
 		return publishing.TelegramResult{}, p.err
 	}
@@ -615,6 +619,230 @@ func TestCopyUnknownDeliveryIsTerminalAndNotAutomaticallyRetried(t *testing.T) {
 	}
 }
 
+func TestCopyContinuesAfterUnknownOrFailedItem(t *testing.T) {
+	tests := []struct {
+		name        string
+		itemError   error
+		wantStatus  channelstore.ChannelCopyStatus
+		wantFailed  int
+		wantUnknown int
+	}{
+		{
+			name: "unknown",
+			itemError: &publishing.Error{
+				Status: 409, Code: publishing.CodePublishUnknown,
+				Message: "delivery outcome is unknown",
+			},
+			wantStatus:  channelstore.ChannelCopyUnknown,
+			wantUnknown: 1,
+		},
+		{
+			name: "confirmed failure",
+			itemError: &publishing.Error{
+				Status: 422, Code: publishing.CodePublishUnsupported,
+				Message: "content cannot be sent",
+			},
+			wantStatus: channelstore.ChannelCopyPartialFailure,
+			wantFailed: 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			photo := message(3, "")
+			photo.Media = &rpc.Media{ID: "101:3", Type: "photo", MimeType: "image/jpeg"}
+			document := message(2, "")
+			document.Media = &rpc.Media{
+				ID: "101:2", Type: "document", Filename: "report.pdf", MimeType: "application/pdf",
+			}
+			video := message(1, "")
+			video.Media = &rpc.Media{ID: "101:1", Type: "video", MimeType: "video/mp4"}
+			f := newCopyFixture(t, map[int]rpc.MessagePage{
+				1: {Messages: []rpc.Message{photo, document, video}},
+			})
+			f.publisher.errors = map[int]error{2: tc.itemError}
+			op, _, err := f.service.Accept(context.Background(), channelcopy.AcceptInput{
+				UserID: f.owner.ID, SourceAccountID: f.sourceAccount.ID,
+				SourceLocalChannelID: f.sourceChannel.ID, SourceChannelID: f.sourceChannel.ChannelID,
+				DestinationAccountID: f.destination.ID, DestinationLocalChannelID: f.destinationChan.ID,
+				DestinationChannelID: f.destinationChan.ChannelID,
+				Range:                channelcopy.Range{Kind: channelcopy.RangeMessageIDs, StartID: 1},
+				SourceWorker:         f.worker,
+			})
+			if err != nil {
+				t.Fatalf("Accept: %v", err)
+			}
+			if err := f.service.Execute(context.Background(), automation.Job{
+				EventID: op.PublicID + "#run-1", Kind: automation.JobTelegramChannelCopy,
+				TargetID: f.destinationChan.ChannelID,
+				Owner:    automation.Owner{OwnerUserID: f.owner.ID, AccountID: f.destination.ID},
+			}); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+
+			saved, found, err := f.store.ChannelCopyOperation(context.Background(), op.PublicID)
+			if err != nil || !found {
+				t.Fatalf("ChannelCopyOperation: found=%v err=%v", found, err)
+			}
+			items, err := f.store.ChannelCopyItems(context.Background(), op.ID)
+			if err != nil {
+				t.Fatalf("ChannelCopyItems: %v", err)
+			}
+			if len(f.publisher.requests) != 3 {
+				t.Fatalf("publisher calls = %d, want all 3 items attempted", len(f.publisher.requests))
+			}
+			for i, wantID := range []int{1, 2, 3} {
+				if got := f.publisher.requests[i].Source.MessageID; got != wantID {
+					t.Fatalf("request %d source ID = %d, want %d", i, got, wantID)
+				}
+			}
+			if saved.Status != tc.wantStatus || saved.CompletedItems != 2 ||
+				saved.FailedItems != tc.wantFailed || saved.UnknownItems != tc.wantUnknown {
+				t.Fatalf("final operation = %#v; want status=%q completed=2 failed=%d unknown=%d",
+					saved, tc.wantStatus, tc.wantFailed, tc.wantUnknown)
+			}
+			if len(items) != 3 || items[0].Status != channelstore.ChannelCopyItemSent ||
+				items[1].Status != map[bool]channelstore.ChannelCopyItemStatus{
+					true: channelstore.ChannelCopyItemUnknown, false: channelstore.ChannelCopyItemFailed,
+				}[tc.wantUnknown > 0] ||
+				items[2].Status != channelstore.ChannelCopyItemSent ||
+				items[0].MessageType != "video" || items[1].MessageType != "document" ||
+				items[2].MessageType != "photo" {
+				t.Fatalf("item outcomes = %#v", items)
+			}
+		})
+	}
+}
+
+func TestCopyCanResumePendingItemsFromAnUnknownOperationWithoutResending(t *testing.T) {
+	f := newCopyFixture(t, map[int]rpc.MessagePage{})
+	op, _, err := f.service.Accept(context.Background(), channelcopy.AcceptInput{
+		UserID: f.owner.ID, SourceAccountID: f.sourceAccount.ID,
+		SourceLocalChannelID: f.sourceChannel.ID, SourceChannelID: f.sourceChannel.ChannelID,
+		DestinationAccountID: f.destination.ID, DestinationLocalChannelID: f.destinationChan.ID,
+		DestinationChannelID: f.destinationChan.ChannelID,
+		Range:                channelcopy.Range{Kind: channelcopy.RangeMessageIDs, StartID: 1},
+		SourceWorker:         f.worker,
+	})
+	if err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	ctx := context.Background()
+	items := make([]channelstore.ChannelCopyItem, 0, 3)
+	for _, id := range []int{20, 21, 22} {
+		payload, err := json.Marshal(message(id, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, channelstore.ChannelCopyItem{
+			SourceMessageID: id, RandomID: int64(id * 100), SourcePayload: string(payload),
+		})
+	}
+	if err := f.store.AddChannelCopyItems(ctx, op.ID, items); err != nil {
+		t.Fatalf("AddChannelCopyItems: %v", err)
+	}
+	if err := f.store.MarkChannelCopyDiscoveryComplete(ctx, op.ID); err != nil {
+		t.Fatalf("MarkChannelCopyDiscoveryComplete: %v", err)
+	}
+	if _, err := f.store.StartChannelCopyOperation(ctx, op.ID); err != nil {
+		t.Fatalf("StartChannelCopyOperation: %v", err)
+	}
+	if err := f.store.SetChannelCopyItemOutcomes(ctx, op.ID, []channelstore.ChannelCopyItemOutcome{
+		{SourceMessageID: 20, DestinationMessageID: 1020, Status: channelstore.ChannelCopyItemSent},
+		{SourceMessageID: 21, Status: channelstore.ChannelCopyItemUnknown, ErrorCode: publishing.CodePublishUnknown},
+	}); err != nil {
+		t.Fatalf("SetChannelCopyItemOutcomes: %v", err)
+	}
+	if err := f.store.SetChannelCopyOperationState(ctx, op.ID, channelstore.ChannelCopyUnknown,
+		publishing.CodePublishUnknown, "One result is uncertain.", nil); err != nil {
+		t.Fatalf("SetChannelCopyOperationState: %v", err)
+	}
+
+	resumed, found, err := f.service.Resume(ctx, f.owner.ID, op.PublicID)
+	if err != nil || !found || resumed.Status != channelstore.ChannelCopyQueued ||
+		resumed.RunNumber != 2 || resumed.UnknownItems != 1 || resumed.CompletedItems != 1 {
+		t.Fatalf("Resume = %#v found=%v err=%v", resumed, found, err)
+	}
+	if err := f.service.Execute(ctx, automation.Job{
+		EventID: op.PublicID + "#run-2", Kind: automation.JobTelegramChannelCopy,
+		TargetID: f.destinationChan.ChannelID,
+		Owner:    automation.Owner{OwnerUserID: f.owner.ID, AccountID: f.destination.ID},
+	}); err != nil {
+		t.Fatalf("Execute resumed operation: %v", err)
+	}
+
+	saved, found, err := f.store.ChannelCopyOperation(ctx, op.PublicID)
+	if err != nil || !found {
+		t.Fatalf("ChannelCopyOperation: found=%v err=%v", found, err)
+	}
+	got, err := f.store.ChannelCopyItems(ctx, op.ID)
+	if err != nil {
+		t.Fatalf("ChannelCopyItems: %v", err)
+	}
+	if len(f.publisher.requests) != 1 || f.publisher.requests[0].Source.MessageID != 22 {
+		t.Fatalf("resumed sends = %#v; want pending item 22 only", f.publisher.requests)
+	}
+	if saved.Status != channelstore.ChannelCopyUnknown || saved.CompletedItems != 2 ||
+		saved.UnknownItems != 1 || saved.FailedItems != 0 ||
+		len(got) != 3 || got[0].Status != channelstore.ChannelCopyItemSent ||
+		got[1].Status != channelstore.ChannelCopyItemUnknown ||
+		got[2].Status != channelstore.ChannelCopyItemSent {
+		t.Fatalf("resumed operation = %#v items = %#v", saved, got)
+	}
+}
+
+func TestCopyCannotResumeUnknownOperationWithoutPendingItems(t *testing.T) {
+	f := newCopyFixture(t, map[int]rpc.MessagePage{
+		1: {Messages: []rpc.Message{message(1, "")}, Page: rpc.PageInfo{Page: 1}},
+	})
+	op, _, err := f.service.Accept(context.Background(), channelcopy.AcceptInput{
+		UserID: f.owner.ID, SourceAccountID: f.sourceAccount.ID,
+		SourceLocalChannelID: f.sourceChannel.ID, SourceChannelID: f.sourceChannel.ChannelID,
+		DestinationAccountID: f.destination.ID, DestinationLocalChannelID: f.destinationChan.ID,
+		DestinationChannelID: f.destinationChan.ChannelID,
+		Range:                channelcopy.Range{Kind: channelcopy.RangeMessageIDs, StartID: 1},
+		SourceWorker:         f.worker,
+	})
+	if err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	payload, err := json.Marshal(message(1, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := f.store.AddChannelCopyItems(ctx, op.ID, []channelstore.ChannelCopyItem{
+		{SourceMessageID: 1, RandomID: 1001, SourcePayload: string(payload)},
+	}); err != nil {
+		t.Fatalf("AddChannelCopyItems: %v", err)
+	}
+	if err := f.store.MarkChannelCopyDiscoveryComplete(ctx, op.ID); err != nil {
+		t.Fatalf("MarkChannelCopyDiscoveryComplete: %v", err)
+	}
+	if _, err := f.store.StartChannelCopyOperation(ctx, op.ID); err != nil {
+		t.Fatalf("StartChannelCopyOperation: %v", err)
+	}
+	if err := f.store.SetChannelCopyItemOutcomes(ctx, op.ID, []channelstore.ChannelCopyItemOutcome{
+		{SourceMessageID: 1, Status: channelstore.ChannelCopyItemUnknown, ErrorCode: publishing.CodePublishUnknown},
+	}); err != nil {
+		t.Fatalf("SetChannelCopyItemOutcomes: %v", err)
+	}
+	if err := f.store.SetChannelCopyOperationState(ctx, op.ID, channelstore.ChannelCopyUnknown,
+		publishing.CodePublishUnknown, "One result is uncertain.", nil); err != nil {
+		t.Fatalf("SetChannelCopyOperationState: %v", err)
+	}
+
+	_, found, err := f.service.Resume(ctx, f.owner.ID, op.PublicID)
+	var copyErr *channelcopy.Error
+	if !found || !errors.As(err, &copyErr) || copyErr.Status != 409 ||
+		copyErr.Code != "copy_state_conflict" {
+		t.Fatalf("Resume found=%v err=%v; want state conflict", found, err)
+	}
+	saved, found, err := f.store.ChannelCopyOperation(ctx, op.PublicID)
+	if err != nil || !found || saved.Status != channelstore.ChannelCopyUnknown || saved.RunNumber != op.RunNumber {
+		t.Fatalf("operation after rejected resume = %#v found=%v err=%v", saved, found, err)
+	}
+}
+
 func TestCopyRecoversAnInFlightItemAsUnknownWithoutResending(t *testing.T) {
 	f := newCopyFixture(t, map[int]rpc.MessagePage{
 		1: {Messages: []rpc.Message{message(1, "")}, Page: rpc.PageInfo{Page: 1}},
@@ -635,9 +863,14 @@ func TestCopyRecoversAnInFlightItemAsUnknownWithoutResending(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := f.store.AddChannelCopyItems(ctx, op.ID, []channelstore.ChannelCopyItem{{
-		SourceMessageID: 1, RandomID: 1001, SourcePayload: string(payload),
-	}}); err != nil {
+	payload2, err := json.Marshal(message(2, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.AddChannelCopyItems(ctx, op.ID, []channelstore.ChannelCopyItem{
+		{SourceMessageID: 1, RandomID: 1001, SourcePayload: string(payload)},
+		{SourceMessageID: 2, RandomID: 1002, SourcePayload: string(payload2)},
+	}); err != nil {
 		t.Fatalf("AddChannelCopyItems: %v", err)
 	}
 	if err := f.store.MarkChannelCopyDiscoveryComplete(ctx, op.ID); err != nil {
@@ -664,7 +897,10 @@ func TestCopyRecoversAnInFlightItemAsUnknownWithoutResending(t *testing.T) {
 		t.Fatalf("ChannelCopyItems: %v", err)
 	}
 	if saved.Status != channelstore.ChannelCopyUnknown || saved.UnknownItems != 1 ||
-		items[0].Status != channelstore.ChannelCopyItemUnknown || len(f.publisher.requests) != 0 {
+		len(items) != 2 ||
+		items[0].Status != channelstore.ChannelCopyItemUnknown ||
+		items[1].Status != channelstore.ChannelCopyItemSent ||
+		len(f.publisher.requests) != 1 || f.publisher.requests[0].Source.MessageID != 2 {
 		t.Fatalf("in-flight recovery operation=%#v item=%#v publisher_calls=%d",
 			saved, items[0], len(f.publisher.requests))
 	}

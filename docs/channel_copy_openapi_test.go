@@ -1,6 +1,7 @@
 package docs_test
 
 import (
+	"strings"
 	"testing"
 
 	apidocs "github.com/mirza/telesync/docs"
@@ -14,6 +15,8 @@ func TestOpenAPIContainsProtectedChannelCopyOperations(t *testing.T) {
 	var spec struct {
 		Paths map[string]map[string]struct {
 			OperationID string                `yaml:"operationId"`
+			Summary     string                `yaml:"summary"`
+			Description string                `yaml:"description"`
 			Security    []map[string][]string `yaml:"security"`
 		} `yaml:"paths"`
 	}
@@ -63,5 +66,11 @@ func TestOpenAPIContainsProtectedChannelCopyOperations(t *testing.T) {
 	}
 	if len(spec.Paths) == 0 {
 		t.Fatal("OpenAPI paths are empty")
+	}
+	resume := spec.Paths[operation+"/resume"]["post"]
+	for _, phrase := range []string{"unknown operation", "pending items", "never resent automatically"} {
+		if !strings.Contains(strings.ToLower(resume.Description), phrase) {
+			t.Errorf("resume description %q does not document %q", resume.Description, phrase)
+		}
 	}
 }
