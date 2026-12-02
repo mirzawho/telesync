@@ -193,7 +193,7 @@ func TestConcurrentWorkersClaimDisjointJobs(t *testing.T) {
 	}
 }
 
-func TestALeaseThatExpiresIsReclaimable(t *testing.T) {
+func TestALeaseThatExpiresIsQuarantined(t *testing.T) {
 	store, eventID, clock := jobStore(t)
 	enqueueJob(t, store, eventID, 1)
 
@@ -206,18 +206,12 @@ func TestALeaseThatExpiresIsReclaimable(t *testing.T) {
 	}
 
 	clock.Advance(2 * time.Minute)
-	second, ok := claim(t, store, "worker-b", clock)
-	if !ok {
-		t.Fatal("a job whose lease expired must be claimable again")
+	if _, ok := claim(t, store, "worker-b", clock); ok {
+		t.Fatal("a job whose lease expired must not be replayed")
 	}
-	if second.ID != first.ID {
-		t.Fatalf("claimed job %d, want the expired one %d", second.ID, first.ID)
-	}
-	if second.Attempt != 2 {
-		t.Fatalf("attempt = %d, want 2 after the reclaim", second.Attempt)
-	}
-	if second.LockedBy != "worker-b" {
-		t.Fatalf("locked_by = %q, want worker-b", second.LockedBy)
+	stored, found, err := store.AutomationJob(context.Background(), first.ID)
+	if err != nil || !found || stored.Status != automation.JobFailed || stored.LastErrorCode != "ownership_outcome_unknown" {
+		t.Fatalf("quarantine = %+v, found=%v err=%v", stored, found, err)
 	}
 }
 
@@ -227,11 +221,11 @@ func TestAJobAnExpiredLeaseGaveAwayCannotBeCompletedByItsOldHolder(t *testing.T)
 
 	first, _ := claim(t, store, "worker-a", clock)
 	clock.Advance(2 * time.Minute)
-	if _, ok := claim(t, store, "worker-b", clock); !ok {
-		t.Fatal("the expired lease must be reclaimable")
+	if _, ok := claim(t, store, "worker-b", clock); ok {
+		t.Fatal("the expired lease must not be replayed")
 	}
 
-	err := store.CompleteAutomationJob(context.Background(), first.ID, "worker-a")
+	err := store.CompleteAutomationJob(context.Background(), first.ClaimIdentity())
 	if !errors.Is(err, channelstore.ErrAutomationJobNotClaimed) {
 		t.Fatalf("err = %v, want ErrAutomationJobNotClaimed", err)
 	}
@@ -242,7 +236,7 @@ func TestAFailedAttemptReturnsTheJobToTheQueueAtTheRequestedTime(t *testing.T) {
 	enqueueJob(t, store, eventID, 1)
 	job, _ := claim(t, store, "worker-a", clock)
 
-	status, err := store.RecordAutomationJobFailure(context.Background(), job.ID, "worker-a",
+	status, err := store.RecordAutomationJobFailure(context.Background(), job.ClaimIdentity(),
 		automation.JobError{Code: "http_502", Message: "bad gateway", Retryable: true},
 		true, clock.Now().Add(time.Hour))
 	if err != nil {
@@ -277,7 +271,7 @@ func TestAJobThatStopsRetryingIsRecordedAsFailed(t *testing.T) {
 	job := enqueueJob(t, store, eventID, 1)
 	claimed, _ := claim(t, store, "worker-a", clock)
 
-	status, err := store.RecordAutomationJobFailure(context.Background(), claimed.ID, "worker-a",
+	status, err := store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
 		automation.JobError{Code: "http_400", Message: "bad request"}, false, time.Time{})
 	if err != nil {
 		t.Fatalf("record failure: %v", err)
@@ -308,7 +302,7 @@ func TestATerminallyFailedJobDoesNotBlockTheOnesBehindIt(t *testing.T) {
 	if claimed.ID != first.ID {
 		t.Fatalf("claimed job %d, want the first one %d", claimed.ID, first.ID)
 	}
-	if _, err := store.RecordAutomationJobFailure(context.Background(), claimed.ID, "worker-a",
+	if _, err := store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
 		automation.JobError{Code: "gone", Message: "webhook deleted"}, false, time.Time{}); err != nil {
 		t.Fatalf("record failure: %v", err)
 	}
@@ -338,7 +332,7 @@ func TestAnEarlierOutstandingJobBlocksTheOnesBehindIt(t *testing.T) {
 	// The earlier job is scheduled for a retry that is not due yet; the later
 	// one is still held back, because a job waiting for its retry keeps its
 	// place in line rather than being overtaken.
-	if _, err := store.RecordAutomationJobFailure(context.Background(), claimed.ID, "worker-a",
+	if _, err := store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
 		automation.JobError{Code: "http_500", Message: "boom"}, true, clock.Now().Add(time.Minute)); err != nil {
 		t.Fatalf("record failure: %v", err)
 	}
@@ -355,7 +349,7 @@ func TestAnEarlierOutstandingJobBlocksTheOnesBehindIt(t *testing.T) {
 	if again.ID != first.ID {
 		t.Fatalf("claimed job %d, want the earlier one %d", again.ID, first.ID)
 	}
-	if err := store.CompleteAutomationJob(context.Background(), again.ID, "worker-b"); err != nil {
+	if err := store.CompleteAutomationJob(context.Background(), again.ClaimIdentity()); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 	next, ok := claim(t, store, "worker-b", clock)
@@ -463,7 +457,7 @@ func TestCancellationDoesNotRewindWorkThatAlreadyFinished(t *testing.T) {
 	if !ok {
 		t.Fatal("a queued job must be claimable")
 	}
-	if err := store.CompleteAutomationJob(context.Background(), claimed.ID, "worker-a"); err != nil {
+	if err := store.CompleteAutomationJob(context.Background(), claimed.ClaimIdentity()); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 
@@ -481,7 +475,7 @@ func TestGracefulReleaseMakesTheJobImmediatelyClaimable(t *testing.T) {
 	enqueueJob(t, store, eventID, 1)
 	claimed, _ := claim(t, store, "worker-a", clock)
 
-	if err := store.ReleaseAutomationJob(context.Background(), claimed.ID, "worker-a"); err != nil {
+	if err := store.ReleaseAutomationJob(context.Background(), claimed.ClaimIdentity()); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	next, ok := claim(t, store, "worker-b", clock)
@@ -515,7 +509,7 @@ func TestReopeningAFailedJobGivesItAFreshBudget(t *testing.T) {
 	job := enqueueJob(t, store, insertJobEventN(t, store, 1), 1)
 
 	claimed, _ := claim(t, store, "worker-a", clock)
-	if _, err := store.RecordAutomationJobFailure(context.Background(), claimed.ID, "worker-a",
+	if _, err := store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
 		automation.JobError{Code: "http_410", Message: "gone"}, false, clock.Now()); err != nil {
 		t.Fatalf("record failure: %v", err)
 	}
@@ -560,7 +554,7 @@ func TestReopeningAFailedJobRequiresItsExactOwner(t *testing.T) {
 	store, _, clock := jobStore(t)
 	job := enqueueJob(t, store, insertJobEventN(t, store, 1), 1)
 	claimed, _ := claim(t, store, "worker-a", clock)
-	if _, err := store.RecordAutomationJobFailure(context.Background(), claimed.ID, "worker-a",
+	if _, err := store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
 		automation.JobError{Code: "temporary", Message: "retry"}, false, clock.Now()); err != nil {
 		t.Fatalf("record failure: %v", err)
 	}
@@ -589,7 +583,7 @@ func TestReopeningASucceededJobIsRefused(t *testing.T) {
 	job := enqueueJob(t, store, insertJobEventN(t, store, 1), 1)
 
 	claimed, _ := claim(t, store, "worker-a", clock)
-	if err := store.CompleteAutomationJob(context.Background(), claimed.ID, "worker-a"); err != nil {
+	if err := store.CompleteAutomationJob(context.Background(), claimed.ClaimIdentity()); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 

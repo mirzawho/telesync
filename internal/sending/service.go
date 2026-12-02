@@ -429,7 +429,10 @@ func (s *Service) Execute(ctx context.Context, job automation.Job) error {
 		messageID = int64(result.Message.ID)
 	}
 	if err := s.Operations.FinishSendOperation(ctx, op.ID, channelstore.SendSent, messageID, StageSendingMessage, "", ""); err != nil {
-		return &automation.JobError{Code: publishing.CodeStoreError, Message: err.Error(), Retryable: true}
+		// Telegram has already accepted the send. A storage failure cannot
+		// establish that replay is safe.
+		return &automation.JobError{Code: "ownership_outcome_unknown",
+			Message: "The destination accepted the send but its result could not be recorded."}
 	}
 	s.logf("sending: operation=%s account=%s attempt=%d outcome=sent",
 		op.PublicID, op.AccountID, job.Attempt)

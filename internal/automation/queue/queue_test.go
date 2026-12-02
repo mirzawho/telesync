@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -187,6 +188,224 @@ func testConfig() queue.Config {
 	}
 }
 
+// An executing long-running job must retain its claim as time advances; a
+// second runner must not be allowed to execute the same publication.
+func TestExecutingJobRenewsLeaseBeforeAnotherWorkerCanClaim(t *testing.T) {
+	h := newHarness(t)
+	job := h.enqueue(h.addEvent(501), automation.JobWorkflowRun, 501, 5)
+	lease := 300 * time.Millisecond
+	claimed, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "first", Lease: lease,
+	})
+	if err != nil || !ok || claimed.ID != job.ID {
+		t.Fatalf("initial claim: job=%d ok=%v err=%v", claimed.ID, ok, err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	runner := queue.New(h.store, automation.JobHandlers{
+		automation.JobWorkflowRun: func(ctx context.Context, _ automation.Job) error {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}, queue.Config{Lease: lease})
+	go func() { done <- runner.Execute(context.Background(), "first", claimed) }()
+	<-started
+	h.clock.Advance(lease / 2)
+	time.Sleep(2 * lease)
+	h.clock.Advance(lease / 2)
+	other, claimedAgain, claimErr := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "second", Lease: lease,
+	})
+	close(release)
+	runErr := <-done
+	if claimErr != nil {
+		t.Fatalf("second claim: %v", claimErr)
+	}
+	if claimedAgain {
+		t.Fatalf("active job %d was concurrently claimed by a second worker", other.ID)
+	}
+	if runErr != nil {
+		t.Fatalf("execute: %v", runErr)
+	}
+}
+
+// A process slot name can be reused after a crash. It must not be sufficient
+// to finish a newer execution that happened to receive the same name.
+func TestExpiredExecutionCannotCompleteReclaimedJobWithSameWorkerName(t *testing.T) {
+	h := newHarness(t)
+	job := h.enqueue(h.addEvent(502), automation.JobWorkflowRun, 502, 5)
+	req := channelstore.ClaimJobRequest{Worker: "reused-slot", Lease: time.Minute}
+	old, ok, err := h.store.ClaimAutomationJob(context.Background(), req)
+	if err != nil || !ok || old.ID != job.ID {
+		t.Fatalf("initial claim: job=%d ok=%v err=%v", old.ID, ok, err)
+	}
+	// This claim has not entered its handler, so a valid owner may hand it
+	// back without risking an external side effect.
+	if err := h.store.ReleaseAutomationJob(context.Background(), old.ClaimIdentity()); err != nil {
+		t.Fatalf("release unstarted claim: %v", err)
+	}
+	current, ok, err := h.store.ClaimAutomationJob(context.Background(), req)
+	if err != nil || !ok || current.ID != old.ID {
+		t.Fatalf("reclaim: job=%d ok=%v err=%v", current.ID, ok, err)
+	}
+	err = h.store.CompleteAutomationJob(context.Background(), old.ClaimIdentity())
+	if err == nil {
+		t.Fatal("an expired execution completed the newer claim using a reused worker name")
+	}
+	if err := h.store.CompleteAutomationJob(context.Background(), current.ClaimIdentity()); err != nil {
+		t.Fatalf("current execution could not complete: %v", err)
+	}
+}
+
+// Expiry itself ends ownership, even before a replacement worker claims the
+// row. A stale handler must not record a result in that window.
+func TestExpiredClaimCannotCompleteBeforeTakeover(t *testing.T) {
+	h := newHarness(t)
+	job := h.enqueue(h.addEvent(503), automation.JobWorkflowRun, 503, 5)
+	claimed, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "expired", Lease: time.Minute,
+	})
+	if err != nil || !ok || claimed.ID != job.ID {
+		t.Fatalf("initial claim: job=%d ok=%v err=%v", claimed.ID, ok, err)
+	}
+	h.clock.Advance(2 * time.Minute)
+	if err := h.store.CompleteAutomationJob(context.Background(), claimed.ClaimIdentity()); err == nil {
+		t.Fatal("expired claim completed a job before takeover")
+	}
+}
+
+func TestExpiredClaimCannotReleaseBeforeTakeover(t *testing.T) {
+	h := newHarness(t)
+	job := h.enqueue(h.addEvent(504), automation.JobWorkflowRun, 504, 5)
+	claimed, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "expired", Lease: time.Minute,
+	})
+	if err != nil || !ok || claimed.ID != job.ID {
+		t.Fatalf("initial claim: job=%d ok=%v err=%v", claimed.ID, ok, err)
+	}
+	h.clock.Advance(2 * time.Minute)
+	if err := h.store.ReleaseAutomationJob(context.Background(), claimed.ClaimIdentity()); err == nil {
+		t.Fatal("expired claim released a job before takeover")
+	}
+}
+
+func TestExpiredClaimCannotRecordFailureBeforeTakeover(t *testing.T) {
+	h := newHarness(t)
+	job := h.enqueue(h.addEvent(505), automation.JobWorkflowRun, 505, 5)
+	claimed, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "expired", Lease: time.Minute,
+	})
+	if err != nil || !ok || claimed.ID != job.ID {
+		t.Fatalf("initial claim: job=%d ok=%v err=%v", claimed.ID, ok, err)
+	}
+	h.clock.Advance(2 * time.Minute)
+	_, err = h.store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
+		automation.JobError{Code: "stale", Message: "expired", Retryable: true}, true, h.clock.Now())
+	if err == nil {
+		t.Fatal("expired claim recorded a failure before takeover")
+	}
+}
+
+// Once a claimed handler may have invoked an external service, expiry alone
+// cannot prove it is safe for another runner to invoke that handler again.
+func TestExpiredClaimDoesNotAutomaticallyReplayPotentialSideEffect(t *testing.T) {
+	h := newHarness(t)
+	job := h.enqueue(h.addEvent(506), automation.JobWorkflowRun, 506, 5)
+	claimed, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "first", Lease: time.Minute,
+	})
+	if err != nil || !ok || claimed.ID != job.ID {
+		t.Fatalf("initial claim: job=%d ok=%v err=%v", claimed.ID, ok, err)
+	}
+	h.clock.Advance(2 * time.Minute)
+	reclaimed, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "second", Lease: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	if ok {
+		t.Fatalf("potentially delivered job %d was automatically replayed", reclaimed.ID)
+	}
+}
+
+// These fields are the proposed claim contract, not the worker slot name.
+// Reflection keeps the preparation test compiling before the fields exist.
+func claimFence(t *testing.T, job channelstore.AutomationJob) (string, int64) {
+	t.Helper()
+	value := reflect.ValueOf(job)
+	token := value.FieldByName("LeaseToken")
+	generation := value.FieldByName("LeaseGeneration")
+	if !token.IsValid() || token.Kind() != reflect.String ||
+		!generation.IsValid() || generation.Kind() != reflect.Int64 {
+		t.Fatal("claim lacks LeaseToken string and LeaseGeneration int64")
+	}
+	return token.String(), generation.Int()
+}
+
+func TestClaimReturnsUniqueFence(t *testing.T) {
+	h := newHarness(t)
+	firstJob := h.enqueue(h.addEvent(507), automation.JobWorkflowRun, 507, 5)
+	secondJob := h.enqueue(h.addEvent(508), automation.JobWorkflowRun, 508, 5)
+	req := channelstore.ClaimJobRequest{Worker: "same-slot", Lease: time.Minute}
+	first, ok, err := h.store.ClaimAutomationJob(context.Background(), req)
+	if err != nil || !ok || first.ID != firstJob.ID {
+		t.Fatalf("first claim: id=%d ok=%v err=%v", first.ID, ok, err)
+	}
+	second, ok, err := h.store.ClaimAutomationJob(context.Background(), req)
+	if err != nil || !ok || second.ID != secondJob.ID {
+		t.Fatalf("second claim: id=%d ok=%v err=%v", second.ID, ok, err)
+	}
+	firstToken, firstGeneration := claimFence(t, first)
+	secondToken, secondGeneration := claimFence(t, second)
+	if firstToken == "" || secondToken == "" || firstToken == secondToken ||
+		firstGeneration <= 0 || secondGeneration <= 0 {
+		t.Fatal("claims did not receive distinct nonempty tokens and positive generations")
+	}
+}
+
+func TestLeaseLossCancelsRunningHandler(t *testing.T) {
+	h := newHarness(t)
+	job := h.enqueue(h.addEvent(509), automation.JobWorkflowRun, 509, 5)
+	lease := 120 * time.Millisecond
+	claimed, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{
+		Worker: "first", Lease: lease,
+	})
+	if err != nil || !ok || claimed.ID != job.ID {
+		t.Fatalf("initial claim: job=%d ok=%v err=%v", claimed.ID, ok, err)
+	}
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	parent, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	runner := queue.New(h.store, automation.JobHandlers{
+		automation.JobWorkflowRun: func(ctx context.Context, _ automation.Job) error {
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			return ctx.Err()
+		},
+	}, queue.Config{Lease: lease})
+	go func() { done <- runner.Execute(parent, "first", claimed) }()
+	<-started
+	h.clock.Advance(2 * lease)
+	select {
+	case <-cancelled:
+		cancel()
+		<-done
+	case <-time.After(4 * lease):
+		cancel()
+		<-done
+		t.Fatal("handler remained active after its lease expired")
+	}
+}
+
 // A job is durable the moment it is enqueued, and the same job enqueued twice
 // is one job: a fan-out replayed after a partial failure must not deliver
 // twice.
@@ -255,9 +474,8 @@ func TestTwoWorkersNeverClaimTheSameJob(t *testing.T) {
 	}
 }
 
-// A worker that dies holds a lease that must expire, or the job is stranded
-// forever. Reclaiming is safe because the handlers are idempotent by contract.
-func TestAnExpiredLeaseIsReclaimedByAnotherWorker(t *testing.T) {
+// An expired lease is not proof that the handler had no external effects.
+func TestAnExpiredLeaseIsQuarantined(t *testing.T) {
 	h := newHarness(t)
 	eventID := h.addEvent(1)
 	job := h.enqueue(eventID, automation.JobWorkflowRun, 1, 5)
@@ -280,17 +498,15 @@ func TestAnExpiredLeaseIsReclaimedByAnotherWorker(t *testing.T) {
 	}
 
 	h.clock.Advance(3 * time.Minute)
-	taken, ok, err := h.store.ClaimAutomationJob(context.Background(),
+	_, ok, err = h.store.ClaimAutomationJob(context.Background(),
 		channelstore.ClaimJobRequest{AccountID: h.owner.AccountID,
 			Worker: "other", Lease: time.Minute})
-	if err != nil || !ok {
-		t.Fatalf("reclaim after expiry: ok=%v err=%v", ok, err)
+	if err != nil || ok {
+		t.Fatalf("claim after expiry: ok=%v err=%v", ok, err)
 	}
-	if taken.ID != job.ID {
-		t.Fatalf("reclaimed job %d, want %d", taken.ID, job.ID)
-	}
-	if taken.Attempt != 2 {
-		t.Fatalf("attempt after reclaim = %d, want 2 so the budget is not reset", taken.Attempt)
+	quarantined := h.job(job.ID)
+	if quarantined.Status != automation.JobFailed || quarantined.LastErrorCode != "ownership_outcome_unknown" {
+		t.Fatalf("quarantine = %+v", quarantined)
 	}
 }
 
@@ -319,7 +535,7 @@ func TestASuccessfulJobIsCompleted(t *testing.T) {
 	if err := handler.handle(context.Background(), claimed.Job()); err != nil {
 		t.Fatalf("handle: %v", err)
 	}
-	if err := h.store.CompleteAutomationJob(context.Background(), claimed.ID, "w1"); err != nil {
+	if err := h.store.CompleteAutomationJob(context.Background(), claimed.ClaimIdentity()); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 
@@ -476,7 +692,7 @@ func TestARetryableFailureSchedulesAnotherAttempt(t *testing.T) {
 	}
 
 	jobErr := automation.JobError{Code: "http_502", Message: "bad gateway", Retryable: true}
-	status, err := h.store.RecordAutomationJobFailure(context.Background(), claimed.ID, "host/123/0",
+	status, err := h.store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
 		jobErr, true, h.clock.Now().Add(10*time.Second))
 	if err != nil {
 		t.Fatalf("record failure: %v", err)
@@ -524,7 +740,7 @@ func TestAPermanentFailureIsTerminal(t *testing.T) {
 		channelstore.ClaimJobRequest{AccountID: h.owner.AccountID,
 			Worker: "w1", Lease: time.Minute})
 	jobErr := automation.JobError{Code: "http_404", Message: "gone", Retryable: false}
-	status, err := h.store.RecordAutomationJobFailure(context.Background(), claimed.ID, "w1",
+	status, err := h.store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
 		jobErr, false, h.clock.Now())
 	if err != nil {
 		t.Fatalf("record failure: %v", err)
@@ -562,7 +778,7 @@ func TestTheAttemptBudgetStopsARetryableFailure(t *testing.T) {
 			t.Fatalf("claim %d spent attempt %d", attempt, claimed.Attempt)
 		}
 		retry := attempt < 3
-		if _, err := h.store.RecordAutomationJobFailure(context.Background(), claimed.ID, "w1",
+		if _, err := h.store.RecordAutomationJobFailure(context.Background(), claimed.ClaimIdentity(),
 			automation.JobError{Code: "boom", Message: "still failing", Retryable: true},
 			retry, h.clock.Now().Add(time.Second)); err != nil {
 			t.Fatalf("record failure %d: %v", attempt, err)
@@ -614,7 +830,7 @@ func TestAWorkflowsMessagesAreProcessedInOrder(t *testing.T) {
 		t.Fatalf("job %d ran while %d was still outstanding", jumped.ID, first.ID)
 	}
 
-	if err := h.store.CompleteAutomationJob(context.Background(), first.ID, "w1"); err != nil {
+	if err := h.store.CompleteAutomationJob(context.Background(), claimed.ClaimIdentity()); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 	next, ok, err := h.store.ClaimAutomationJob(context.Background(),
@@ -699,10 +915,10 @@ func TestMessageEditsSerializeOneTargetButLeaveOtherTargetsRunnable(t *testing.T
 	if err != nil || !ok || next.EventID != other.PublicID {
 		t.Fatalf("while first target is held, claim = %+v ok=%v err=%v; want unrelated target", next, ok, err)
 	}
-	if err := h.store.CompleteAutomationJob(ctx, claimed.ID, "w1"); err != nil {
+	if err := h.store.CompleteAutomationJob(ctx, claimed.ClaimIdentity()); err != nil {
 		t.Fatalf("complete first edit: %v", err)
 	}
-	if err := h.store.CompleteAutomationJob(ctx, next.ID, "w2"); err != nil {
+	if err := h.store.CompleteAutomationJob(ctx, next.ClaimIdentity()); err != nil {
 		t.Fatalf("complete unrelated edit: %v", err)
 	}
 	last, ok, err := h.store.ClaimAutomationJob(ctx, channelstore.ClaimJobRequest{AccountID: h.owner.AccountID,
@@ -765,7 +981,7 @@ func TestChannelCopyJobsAreBoundToDestinationAccountAndResumeGeneration(t *testi
 		first.EventID != op.PublicID+"#run-1" {
 		t.Fatalf("first copy job = %#v", first)
 	}
-	if err := h.store.CompleteAutomationJob(ctx, first.ID, "copy-worker-1"); err != nil {
+	if err := h.store.CompleteAutomationJob(ctx, first.ClaimIdentity()); err != nil {
 		t.Fatal(err)
 	}
 	second, ok, err := h.store.ClaimAutomationJob(ctx, channelstore.ClaimJobRequest{
@@ -789,7 +1005,7 @@ func TestAnUnhandledJobKindIsReleasedUntouched(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if err := h.store.ReleaseAutomationJob(context.Background(), claimed.ID, "webhooks-only"); err != nil {
+	if err := h.store.ReleaseAutomationJob(context.Background(), claimed.ClaimIdentity()); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 
@@ -851,10 +1067,9 @@ func TestRetryDelayGrowsAndIsCapped(t *testing.T) {
 	}
 }
 
-// An error the handler did not classify is treated as retryable: an
-// unclassified failure is not proof the remote side refused the request. It is
-// still bounded by the attempt budget.
-func TestAnUntypedErrorIsRetriedNotSwallowed(t *testing.T) {
+// An unclassified failure is not proof that the remote side refused the
+// request, so it must not automatically invoke the handler again.
+func TestAnUntypedErrorIsNotAutomaticallyRetried(t *testing.T) {
 	h := newHarness(t)
 	eventID := h.addEvent(1)
 	job := h.enqueue(eventID, automation.JobWebhookDelivery, 1, 2)
@@ -875,11 +1090,14 @@ func TestAnUntypedErrorIsRetriedNotSwallowed(t *testing.T) {
 	runner.Execute(context.Background(), "w1", claimed)
 
 	got := h.job(job.ID)
-	if got.Status != automation.JobRetryWait {
-		t.Fatalf("status = %q, want an untyped error to be retried", got.Status)
+	if got.Status != automation.JobFailed {
+		t.Fatalf("status = %q, want failed without automatic retry", got.Status)
 	}
 	if got.LastErrorCode == "" {
 		t.Fatal("the failure recorded no error code")
+	}
+	if _, ok, err := h.store.ClaimAutomationJob(context.Background(), channelstore.ClaimJobRequest{Worker: "w2", Lease: time.Minute}); err != nil || ok {
+		t.Fatalf("unclassified result was replayed: ok=%v err=%v", ok, err)
 	}
 }
 

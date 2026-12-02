@@ -418,6 +418,26 @@ func TestIAnOversizedAttachmentIsRefusedAndKeptNowhere(t *testing.T) {
 
 // --- delivery -----------------------------------------------------------
 
+type failSendResultStore struct{ sending.Operations }
+
+func (s failSendResultStore) FinishSendOperation(context.Context, int64, channelstore.SendStatus, int64, string, string, string) error {
+	return errors.New("injected result persistence failure")
+}
+
+func TestConfirmedSendWithUnrecordedResultIsNotRetryable(t *testing.T) {
+	h := newHarness(t)
+	got := h.accept(t, textSend("hello"))
+	h.service.Operations = failSendResultStore{Operations: h.store}
+	err := h.service.Execute(context.Background(), jobFor(got.Operation, 1))
+	var jobErr *automation.JobError
+	if !errors.As(err, &jobErr) || jobErr.Retryable || jobErr.Code != "ownership_outcome_unknown" {
+		t.Fatalf("error = %v, want non-retryable unknown outcome", err)
+	}
+	if len(h.worker.sends) != 1 {
+		t.Fatalf("sent %d messages, want one", len(h.worker.sends))
+	}
+}
+
 // Test J. The message goes out when a worker claims the job, not before. The
 // destination's message id is what the caller polls for and it is written down.
 func TestJTheBackgroundSendPostsTheMessageAndRecordsItsID(t *testing.T) {

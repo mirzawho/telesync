@@ -1,5 +1,83 @@
 # Current state
 
+**Queue lease fencing — VERIFYING 2026-12-02:** Implemented approved
+`.agents/handoffs/01-queue-lease-fencing.md`: additive migration 40; unique
+fenced claims, renewable leases, cancellation on lost ownership, conservative
+quarantine and reopen refusal; no automatic retry for unclassified errors or
+confirmed sends whose result cannot be persisted. Queue suite and race suite,
+isolated actual Go migration runner tests, copy/sending/publishing/webhook
+focused suites, production build and diff checks pass. Full Go tests/vet still
+hit pre-existing hardware/runtime test drift, OpenAPI/workflow fixture failures,
+and sticker readback failure. Domain writes and in-flight external side effects
+are not fenced; no live Telegram testing. Stop old binaries before migration.
+
+**Queue lease fencing — AWAITING_APPROVAL 2026-12-02:** The focused handoff
+`.agents/handoffs/01-queue-lease-fencing.md` now includes the six requested
+test contracts. Five preparation-only `leasefencing`-tagged queue tests cannot
+compile until the specified claim API exists; the actual Go migration upgrade
+test is Red at version 39, and an isolated Go migration rollback test passes.
+Eight untagged regressions remain Red, two existing queue tests pass, and
+`go build ./...` passes. Broad vet and full channelstore tests encounter
+pre-existing unrelated hardware/runtime test API drift. Explicit approval naming
+the focused handoff is required before production changes.
+
+Full `go test ./...` also failed on the expected eight queue Reds, existing
+OpenAPI and workflow fixture failures, hardware/runtime compilation drift and
+a gotd sticker readback failure. These were not treated as passing checks.
+
+**Focused queue-fencing preparation — incomplete 2026-12-02:** The two-column
+additive migration was tested on an isolated populated v39 database; rollback,
+row/schema preservation and integrity checks succeeded in a Python SQLite
+simulation. The proposed conservative policy quarantines all expired claims,
+and does not claim to fence domain writes or independently initiated sends.
+Eight targeted queue tests fail; one is missing-API contract evidence. Further
+renewal, quarantine and migration tests remain before handoff readiness.
+
+**Incremental queue-fencing preparation — BLOCKED 2026-12-02:** The monolithic
+media work is split into five handoffs. Focused handoff
+`.agents/handoffs/01-queue-lease-fencing.md` has five real-SQLite Red
+regressions; existing concurrent claim and enqueue tests pass. Additive claim
+columns avoid the future queue rebuild, but stale domain writes and external
+side-effect recovery are not fenced by queue-row tokens. The existing
+publishing store can reclaim an in-flight reservation after 24 hours with
+duplicate risk. Per-kind recovery and atomic domain-fencing contracts and
+tests remain unfinished; no production code or Telegram data was changed.
+
+**Media transfer Phase 1 queue rebuild — incomplete 2026-12-02:** An isolated
+queue-only SQL candidate preserved six same-kind rows spanning all statuses,
+prior queue-related trigger/index names, and passed SQLite integrity checks.
+The ownership trigger, combined migration, real-related-record preservation,
+trigger behavior and rollback remain unverified. See the handoff checkpoint.
+
+**Durable media transfer preparation — BLOCKED 2026-12-02:**
+Initial discovery and one genuine Red test are recorded in
+`.agents/handoffs/durable-media-transfers.md`. The real SQLite regression shows
+an executing automation job can be claimed again after its unrenewed lease
+expires. Existing focused RPC/copy/publishing/queue suites passed before the
+new test; the new test fails as intended. The Graphify index is stale, full
+entry-point/topology discovery and the remaining acceptance tests are incomplete.
+User approved the handoff, but implementation preflight stopped because the
+handoff is incomplete under the mandatory workflow; the Red reproduced. No
+production code or Telegram data changed; message 3427 remains unknown.
+
+Preparation continued: `.agents/handoffs/durable-media-transfers-design.md`
+records verified local-worker topology and proposed fencing, permit, storage,
+state-machine and recovery contracts. Two SQLite lease/ABA regressions fail as
+intended. Code graph refreshed to HEAD; SQL and semantic extraction remain
+incomplete. Exact schema/DTO/continuation contracts and comprehensive Red
+coverage remain open, so implementation readiness is not established.
+
+Further preparation added proposed private RPC/data-plane and configuration
+contracts plus a third Red proving an expired claim can complete before takeover.
+Three queue regressions fail as intended; two existing claim/enqueue tests pass.
+Exact migration SQL and comprehensive written boundary tests remain incomplete.
+
+Ordered continuation started Phase 1: documented additive lease columns and
+four draft transfer tables; executed those fragments against an isolated real
+schema-39 database with clean SQLite integrity and foreign-key checks. This is
+not a complete migration: queue-table rebuild, checkpoint/quota structures and
+transactional CAS and populated-upgrade tests remain. Later phases not started.
+
 **Channel Copy publishing diagnostics — VERIFYING 2026-12-02:**
 Implemented approved handoff `.agents/handoffs/channel-copy-publishing-diagnostics.md`.
 Publishing errors now retain original causes behind sanitized caller messages;

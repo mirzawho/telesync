@@ -5605,3 +5605,57 @@ webhook receiver; the panel in a browser.
   No production code, database, or Telegram destination was changed or used.
   Handoff `.agents/handoffs/channel-copy-unknown-continuation.md` is `BLOCKED`
   until sanitized lower-level evidence is available for document diagnosis.
+# 2026-12-02 — Durable media transfer preparation
+
+Implemented approved queue lease/fencing handoff; targeted queue, queue race,
+isolated Go migration runner and focused copy/sending/publishing/webhook suites
+passed. Broad Go tests/vet remain blocked by existing unrelated failures;
+handoff is VERIFYING, not DONE. No production database or Telegram was touched.
+
+Prepared six focused queue lease/migration test contracts. Tagged queue tests
+need the not-yet-existing API; isolated actual Go migration upgrade test is Red
+at version 39 and rollback test passes. Eight existing regression assertions
+remain Red. Focused handoff now awaits explicit named approval; broad vet is
+blocked by unrelated existing test API drift.
+
+Full `go test ./...` failed on expected queue Reds and unrelated existing
+hardware/runtime compilation, OpenAPI, workflow fixture and sticker tests.
+
+For focused queue handoff, validated additive columns on isolated populated v39
+and tested rollback; documented conservative expired-claim quarantine. Added
+queue replay, identity-contract and lease-loss cancellation Red tests. Eight
+targeted tests fail as expected; remaining focused tests and approval are open.
+
+Split media work into five handoffs; prepared focused queue-fencing candidate
+and added expiry tests for release and failure. Five Red assertions failed
+as expected and two existing claim/enqueue tests passed. Discovered that
+domain writes and 24-hour publish takeover need explicit safety contracts;
+focused handoff remains BLOCKED pending local preparation.
+
+Prepared and isolated-tested a queue-only rebuild candidate against six
+same-kind version-39 jobs; prior trigger/index names and row data were retained.
+Full migration, ownership trigger, related-record and rollback tests remain.
+
+Started ordered Phase 1: validated partial lease-column and transfer-table SQL
+on an isolated actual v39 database; foreign-key and integrity checks clean.
+Full migration and populated upgrade validation remain in the handoff checkpoint.
+
+Extended the proposal with chunk/RPC and default settings, added an expired
+claim completion Red, and ran a preflight audit. Three Red queue assertions
+fail as intended, two existing queue tests pass; schema SQL and acceptance tests
+remain incomplete. No production changes.
+
+Continued preparation: refreshed the code graph, documented deployment and a
+proposed publication permit/fencing/recovery design, and added an ABA lease
+regression. Both targeted queue regressions fail against unchanged production.
+The companion handoff lists remaining contract and test gaps; do not claim
+implementation readiness.
+
+The user approved the handoff. Implementation preflight reproduced the Red but
+is BLOCKED because required discovery, design contracts and tests are incomplete.
+
+Recorded initial cross-cutting findings and a genuine failing SQLite lease
+regression in `.agents/handoffs/durable-media-transfers.md`. Existing focused
+RPC, channel-copy, publishing and automation-queue suites passed before the new
+test. Graphify is stale; full discovery and comprehensive tests remain open.
+No production code or live Telegram data changed.

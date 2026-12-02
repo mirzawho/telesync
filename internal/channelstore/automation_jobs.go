@@ -2,7 +2,9 @@ package channelstore
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -49,6 +51,8 @@ type AutomationJob struct {
 	LockedBy    string
 	// LockedUntil is nil when nothing holds the job.
 	LockedUntil      *time.Time
+	LeaseToken       string `json:"-"`
+	LeaseGeneration  int64
 	LastErrorCode    string
 	LastErrorMessage string
 	CreatedAt        time.Time
@@ -85,7 +89,12 @@ func (j AutomationJob) Job() automation.Job {
 		AvailableAt: j.AvailableAt,
 		CreatedAt:   j.CreatedAt,
 		Owner:       j.Owner(),
+		Claim:       j.ClaimIdentity(),
 	}
+}
+
+func (j AutomationJob) ClaimIdentity() automation.ClaimIdentity {
+	return automation.ClaimIdentity{JobID: j.ID, Token: j.LeaseToken, Generation: j.LeaseGeneration}
 }
 
 // automationJobColumns is the one list of a job row's columns. The owner
@@ -94,7 +103,7 @@ func (j AutomationJob) Job() automation.Job {
 const automationJobColumns = `id, event_id, job_type, target_id, status,
 	attempt_count, max_attempts, available_at, locked_by, locked_until,
 	last_error_code, last_error_message, created_at, updated_at, completed_at,
-	owner_user_id, account_id, paused`
+	owner_user_id, account_id, paused, lease_token, lease_generation`
 
 func scanAutomationJob(row scanner) (AutomationJob, error) {
 	var (
@@ -113,7 +122,7 @@ func scanAutomationJob(row scanner) (AutomationJob, error) {
 	if err := row.Scan(&out.ID, &out.EventID, &kind, &out.TargetID, &status,
 		&out.Attempt, &out.MaxAttempts, &availableAt, &out.LockedBy, &lockedUntil,
 		&out.LastErrorCode, &out.LastErrorMessage, &createdAt, &updatedAt, &completedAt,
-		&ownerID, &accountID, &paused); err != nil {
+		&ownerID, &accountID, &paused, &out.LeaseToken, &out.LeaseGeneration); err != nil {
 		return AutomationJob{}, err
 	}
 	if ownerID.Valid {
@@ -381,11 +390,26 @@ func (s *Store) ClaimAutomationJob(ctx context.Context, req ClaimJobRequest) (Au
 }
 
 func (s *Store) tryClaimAutomationJob(ctx context.Context, worker, accountID, nowStamp, untilStamp string) (AutomationJob, bool, error) {
+	var tokenBytes [16]byte
+	if _, err := rand.Read(tokenBytes[:]); err != nil {
+		return AutomationJob{}, false, fmt.Errorf("channelstore: create claim token: %w", err)
+	}
+	token := hex.EncodeToString(tokenBytes[:])
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AutomationJob{}, false, fmt.Errorf("channelstore: claim automation job: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `UPDATE automation_jobs
+SET status = 'failed', locked_by = '', locked_until = NULL, lease_token = '',
+    last_error_code = 'ownership_outcome_unknown',
+    last_error_message = 'The previous execution may have produced an external side effect.',
+    updated_at = ?, completed_at = ?
+WHERE status = 'processing' AND (lease_token = '' OR locked_until IS NULL OR locked_until <= ?)`,
+		nowStamp, nowStamp, nowStamp)
+	if err != nil {
+		return AutomationJob{}, false, fmt.Errorf("channelstore: quarantine expired jobs: %w", err)
+	}
 
 	var (
 		id       int64
@@ -397,6 +421,9 @@ SELECT id, job_type, target_id FROM automation_jobs
 WHERE `+claimableSelect+`
 ORDER BY id LIMIT 1`, accountID, accountID, nowStamp, nowStamp).Scan(&id, &kind, &targetID)
 	if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.Commit(); err != nil {
+			return AutomationJob{}, false, err
+		}
 		return AutomationJob{}, false, nil
 	}
 	if err != nil {
@@ -406,14 +433,19 @@ ORDER BY id LIMIT 1`, accountID, accountID, nowStamp, nowStamp).Scan(&id, &kind,
 	res, err := tx.ExecContext(ctx, `
 UPDATE automation_jobs
 SET status = ?, locked_by = ?, locked_until = ?,
-	attempt_count = attempt_count + 1, updated_at = ?
-WHERE id = ? AND `+claimableGuard,
-		string(automation.JobProcessing), worker, untilStamp, nowStamp,
+	attempt_count = attempt_count + 1, updated_at = ?,
+	lease_token = ?, lease_generation = lease_generation + 1
+WHERE lease_generation < 9223372036854775807 AND id = ? AND `+claimableGuard,
+		string(automation.JobProcessing), worker, untilStamp, nowStamp, token,
 		id, accountID, accountID, nowStamp, nowStamp, kind, targetID, id)
 	if err != nil {
 		return AutomationJob{}, false, fmt.Errorf("channelstore: claim automation job %d: %w", id, err)
 	}
-	if written, err := res.RowsAffected(); err != nil || written == 0 {
+	written, err := res.RowsAffected()
+	if err != nil {
+		return AutomationJob{}, false, fmt.Errorf("channelstore: claim automation job %d: %w", id, err)
+	}
+	if written == 0 {
 		// Another worker took it between the read and the write. The caller
 		// retries: reporting an empty queue here would be a lie.
 		return AutomationJob{}, false, nil
@@ -431,20 +463,25 @@ WHERE id = ? AND `+claimableGuard,
 }
 
 // CompleteAutomationJob records that the claim's work finished.
-func (s *Store) CompleteAutomationJob(ctx context.Context, id int64, worker string) error {
+func (s *Store) CompleteAutomationJob(ctx context.Context, claim automation.ClaimIdentity) error {
 	now := s.automationNow()
 	res, err := s.db.ExecContext(ctx, `
 UPDATE automation_jobs
-SET status = ?, locked_by = '', locked_until = NULL,
+SET status = ?, locked_by = '', locked_until = NULL, lease_token = '',
 	last_error_code = '', last_error_message = '',
 	updated_at = ?, completed_at = ?
-WHERE id = ? AND status = 'processing' AND locked_by = ?`,
-		string(automation.JobSucceeded), formatAutomationTime(now), formatAutomationTime(now), id, worker)
+WHERE id = ? AND status = 'processing' AND lease_token = ? AND lease_token <> ''
+  AND lease_generation = ? AND locked_until > ?`,
+		string(automation.JobSucceeded), formatAutomationTime(now), formatAutomationTime(now), claim.JobID, claim.Token, claim.Generation, formatAutomationTime(now))
 	if err != nil {
-		return fmt.Errorf("channelstore: complete automation job %d: %w", id, err)
+		return fmt.Errorf("channelstore: complete automation job %d: %w", claim.JobID, err)
 	}
-	if written, err := res.RowsAffected(); err != nil || written == 0 {
-		return fmt.Errorf("%w: job %d", ErrAutomationJobNotClaimed, id)
+	written, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("channelstore: complete automation job %d: %w", claim.JobID, err)
+	}
+	if written == 0 {
+		return fmt.Errorf("%w: job %d", ErrAutomationJobNotClaimed, claim.JobID)
 	}
 	return nil
 }
@@ -455,7 +492,7 @@ WHERE id = ? AND status = 'processing' AND locked_by = ?`,
 // at nextAttempt; otherwise it is terminally failed and its error stays on the
 // row for the UI to explain. The caller owns that policy; this method only
 // writes what it is told.
-func (s *Store) RecordAutomationJobFailure(ctx context.Context, id int64, worker string,
+func (s *Store) RecordAutomationJobFailure(ctx context.Context, claim automation.ClaimIdentity,
 	jobErr automation.JobError, retry bool, nextAttempt time.Time) (automation.JobStatus, error) {
 	now := s.automationNow()
 	status := automation.JobFailed
@@ -466,17 +503,22 @@ func (s *Store) RecordAutomationJobFailure(ctx context.Context, id int64, worker
 	}
 	res, err := s.db.ExecContext(ctx, `
 UPDATE automation_jobs
-SET status = ?, locked_by = '', locked_until = NULL,
+SET status = ?, locked_by = '', locked_until = NULL, lease_token = '',
 	last_error_code = ?, last_error_message = ?,
 	available_at = ?, updated_at = ?, completed_at = ?
-WHERE id = ? AND status = 'processing' AND locked_by = ?`,
+WHERE id = ? AND status = 'processing' AND lease_token = ? AND lease_token <> ''
+  AND lease_generation = ? AND locked_until > ?`,
 		string(status), jobErr.Code, boundedError(jobErr.Message),
-		formatAutomationTime(nextAttempt), formatAutomationTime(now), completed, id, worker)
+		formatAutomationTime(nextAttempt), formatAutomationTime(now), completed, claim.JobID, claim.Token, claim.Generation, formatAutomationTime(now))
 	if err != nil {
-		return "", fmt.Errorf("channelstore: record automation job failure %d: %w", id, err)
+		return "", fmt.Errorf("channelstore: record automation job failure %d: %w", claim.JobID, err)
 	}
-	if written, err := res.RowsAffected(); err != nil || written == 0 {
-		return "", fmt.Errorf("%w: job %d", ErrAutomationJobNotClaimed, id)
+	written, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("channelstore: record automation job failure %d: %w", claim.JobID, err)
+	}
+	if written == 0 {
+		return "", fmt.Errorf("%w: job %d", ErrAutomationJobNotClaimed, claim.JobID)
 	}
 	return status, nil
 }
@@ -499,20 +541,58 @@ func boundedError(msg string) string {
 // the job is immediately claimable again rather than waiting out its lease. The
 // attempt it spent stays spent, because the queue cannot know how far the
 // handler got and pretending otherwise would let a broken job retry forever.
-func (s *Store) ReleaseAutomationJob(ctx context.Context, id int64, worker string) error {
+func (s *Store) ReleaseAutomationJob(ctx context.Context, claim automation.ClaimIdentity) error {
 	now := s.automationNow()
 	res, err := s.db.ExecContext(ctx, `
 UPDATE automation_jobs
-SET status = ?, locked_by = '', locked_until = NULL, updated_at = ?
-WHERE id = ? AND status = 'processing' AND locked_by = ?`,
-		string(automation.JobPending), formatAutomationTime(now), id, worker)
+SET status = ?, locked_by = '', locked_until = NULL, lease_token = '', updated_at = ?
+WHERE id = ? AND status = 'processing' AND lease_token = ? AND lease_token <> ''
+  AND lease_generation = ? AND locked_until > ?`,
+		string(automation.JobPending), formatAutomationTime(now), claim.JobID, claim.Token, claim.Generation, formatAutomationTime(now))
 	if err != nil {
-		return fmt.Errorf("channelstore: release automation job %d: %w", id, err)
+		return fmt.Errorf("channelstore: release automation job %d: %w", claim.JobID, err)
 	}
-	if written, err := res.RowsAffected(); err != nil || written == 0 {
-		return fmt.Errorf("%w: job %d", ErrAutomationJobNotClaimed, id)
+	written, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("channelstore: release automation job %d: %w", claim.JobID, err)
+	}
+	if written == 0 {
+		return fmt.Errorf("%w: job %d", ErrAutomationJobNotClaimed, claim.JobID)
 	}
 	return nil
+}
+
+func (s *Store) RenewAutomationJob(ctx context.Context, claim automation.ClaimIdentity, lease time.Duration) error {
+	if lease <= 0 {
+		return fmt.Errorf("%w: lease must be positive", ErrInvalidAutomationJob)
+	}
+	now := s.automationNow()
+	res, err := s.db.ExecContext(ctx, `UPDATE automation_jobs SET locked_until = ?, updated_at = ?
+WHERE id = ? AND status = 'processing' AND lease_token = ? AND lease_token <> ''
+AND lease_generation = ? AND locked_until > ?`, formatAutomationTime(now.Add(lease)),
+		formatAutomationTime(now), claim.JobID, claim.Token, claim.Generation, formatAutomationTime(now))
+	if err != nil {
+		return fmt.Errorf("channelstore: renew job %d: %w", claim.JobID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrAutomationJobNotClaimed
+	}
+	return nil
+}
+
+func (s *Store) ValidateAutomationJobClaim(ctx context.Context, claim automation.ClaimIdentity) error {
+	var exists int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM automation_jobs WHERE id = ? AND status = 'processing'
+AND lease_token = ? AND lease_token <> '' AND lease_generation = ? AND locked_until > ?`,
+		claim.JobID, claim.Token, claim.Generation, formatAutomationTime(s.automationNow())).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAutomationJobNotClaimed
+	}
+	return err
 }
 
 // CancelAutomationJob stops a job that has not finished and returns the state
@@ -522,7 +602,7 @@ func (s *Store) CancelAutomationJob(ctx context.Context, id int64) (automation.J
 	now := s.automationNow()
 	if _, err := s.db.ExecContext(ctx, `
 UPDATE automation_jobs
-SET status = ?, locked_by = '', locked_until = NULL, updated_at = ?, completed_at = ?
+SET status = ?, locked_by = '', locked_until = NULL, lease_token = '', updated_at = ?, completed_at = ?
 WHERE id = ? AND status IN ('pending', 'retry_wait', 'processing')`,
 		string(automation.JobCancelled), formatAutomationTime(now), formatAutomationTime(now), id); err != nil {
 		return "", fmt.Errorf("channelstore: cancel automation job %d: %w", id, err)
@@ -591,22 +671,33 @@ func (s *Store) ReopenAutomationJob(ctx context.Context, req ReopenJobRequest) (
 		return AutomationJob{}, false, fmt.Errorf(
 			"%w: job %d is running", automation.ErrConflict, existing.ID)
 	}
+	if existing.LastErrorCode == "ownership_outcome_unknown" {
+		return AutomationJob{}, false, fmt.Errorf("%w: job %d requires reconciliation", automation.ErrConflict, existing.ID)
+	}
 
 	maxAttempts := req.MaxAttempts
 	if maxAttempts <= 0 {
 		maxAttempts = existing.MaxAttempts
 	}
 	now := s.automationNow()
-	if _, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 UPDATE automation_jobs
 SET status = ?, attempt_count = 0, max_attempts = ?, available_at = ?,
-	locked_by = '', locked_until = NULL,
+	locked_by = '', locked_until = NULL, lease_token = '',
 	last_error_code = '', last_error_message = '',
 	updated_at = ?, completed_at = NULL
-WHERE id = ?`,
+WHERE id = ? AND status NOT IN ('processing', 'succeeded') AND last_error_code <> 'ownership_outcome_unknown'`,
 		string(automation.JobPending), maxAttempts, formatAutomationTime(now),
-		formatAutomationTime(now), existing.ID); err != nil {
+		formatAutomationTime(now), existing.ID)
+	if err != nil {
 		return AutomationJob{}, false, fmt.Errorf("channelstore: reopen automation job %d: %w", existing.ID, err)
+	}
+	written, err := res.RowsAffected()
+	if err != nil {
+		return AutomationJob{}, false, err
+	}
+	if written != 1 {
+		return AutomationJob{}, false, fmt.Errorf("%w: job %d cannot be reopened", automation.ErrConflict, existing.ID)
 	}
 	return s.AutomationJob(ctx, existing.ID)
 }

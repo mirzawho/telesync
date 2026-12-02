@@ -190,6 +190,12 @@ func (o Owner) Bound() bool {
 }
 
 // Job is one claimed unit of background work.
+type ClaimIdentity struct {
+	JobID      int64
+	Token      string `json:"-"`
+	Generation int64
+}
+
 type Job struct {
 	ID          int64
 	EventID     string
@@ -202,6 +208,7 @@ type Job struct {
 	// Owner is who this job runs for. A handler acts through Owner.AccountID and
 	// through no other account, whatever else it happens to be able to reach.
 	Owner Owner
+	Claim ClaimIdentity `json:"-"`
 }
 
 // JobError is what a handler returns when a job did not complete. It carries
@@ -229,8 +236,7 @@ func (e *JobError) Error() string {
 
 // JobHandler executes one claimed job. A nil return means the work is done; a
 // *JobError decides whether the queue schedules another attempt. Any other
-// error is treated as retryable, because an unclassified failure is not proof
-// that the remote side rejected the request.
+// error is not automatically retried because the remote outcome is unknown.
 type JobHandler func(ctx context.Context, job Job) error
 
 // JobHandlers maps each job kind to the code that executes it. The queue owns

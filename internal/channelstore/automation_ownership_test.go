@@ -321,7 +321,7 @@ func TestOneSharedClaimantClaimsJobsForBothAccounts(t *testing.T) {
 			t.Fatalf("shared claim %d: ok=%v err=%v", i+1, ok, err)
 		}
 		seen[job.AccountID] = job.OwnerUserID
-		if err := store.CompleteAutomationJob(ctx, job.ID, "host/123/0"); err != nil {
+		if err := store.CompleteAutomationJob(ctx, job.ClaimIdentity()); err != nil {
 			t.Fatalf("complete job %d: %v", job.ID, err)
 		}
 	}
@@ -444,7 +444,7 @@ func TestSharedClaimSkipsDisconnectedAccountAndResumesAfterReconnect(t *testing.
 		t.Fatalf("claim with A disconnected: job=%+v ok=%v err=%v; want B job %d",
 			claimed, ok, err, jobB.ID)
 	}
-	if err := store.CompleteAutomationJob(ctx, claimed.ID, "host/123/0"); err != nil {
+	if err := store.CompleteAutomationJob(ctx, claimed.ClaimIdentity()); err != nil {
 		t.Fatalf("complete B job: %v", err)
 	}
 	if _, ok, err := store.ClaimAutomationJob(ctx, channelstore.ClaimJobRequest{
@@ -498,7 +498,7 @@ func TestJobRetriesKeepTheirOriginalOwnerAndAccount(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if _, err := store.RecordAutomationJobFailure(ctx, claimed.ID, "w",
+	if _, err := store.RecordAutomationJobFailure(ctx, claimed.ClaimIdentity(),
 		automation.JobError{Code: "temp", Message: "boom", Retryable: true}, true, time.Now().UTC()); err != nil {
 		t.Fatalf("record failure: %v", err)
 	}
@@ -520,7 +520,7 @@ func TestJobRetriesKeepTheirOriginalOwnerAndAccount(t *testing.T) {
 	// Work that is still running is not reopenable — it is in flight, and
 	// handing it a second life is how one message gets published twice. The
 	// operator retry is offered against a job that has stopped.
-	if _, err := store.RecordAutomationJobFailure(ctx, again.ID, "w",
+	if _, err := store.RecordAutomationJobFailure(ctx, again.ClaimIdentity(),
 		automation.JobError{Code: "temp", Message: "boom", Retryable: true}, false, time.Now().UTC()); err != nil {
 		t.Fatalf("record failure: %v", err)
 	}

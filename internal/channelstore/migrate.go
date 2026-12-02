@@ -1655,6 +1655,14 @@ SELECT id, type, network_key, source_client_key, managed_channel_id,
 			 ON channel_copy_attempt_diagnostics (trace_id)`,
 		},
 	},
+	{
+		version: 40,
+		name:    "automation_job_claim_fencing",
+		stmts: []string{
+			`ALTER TABLE automation_jobs ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0 CHECK (lease_generation >= 0)`,
+			`ALTER TABLE automation_jobs ADD COLUMN lease_token TEXT NOT NULL DEFAULT '' CHECK (lease_token = '' OR (length(lease_token) = 32 AND lease_token NOT GLOB '*[^0-9a-f]*'))`,
+		},
+	},
 }
 
 // migrate brings the schema up to the latest version.

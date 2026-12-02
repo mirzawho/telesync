@@ -25,10 +25,11 @@ import (
 // database.
 type Store interface {
 	ClaimAutomationJob(ctx context.Context, req channelstore.ClaimJobRequest) (channelstore.AutomationJob, bool, error)
-	CompleteAutomationJob(ctx context.Context, id int64, worker string) error
-	RecordAutomationJobFailure(ctx context.Context, id int64, worker string,
+	RenewAutomationJob(ctx context.Context, claim automation.ClaimIdentity, lease time.Duration) error
+	CompleteAutomationJob(ctx context.Context, claim automation.ClaimIdentity) error
+	RecordAutomationJobFailure(ctx context.Context, claim automation.ClaimIdentity,
 		jobErr automation.JobError, retry bool, nextAttempt time.Time) (automation.JobStatus, error)
-	ReleaseAutomationJob(ctx context.Context, id int64, worker string) error
+	ReleaseAutomationJob(ctx context.Context, claim automation.ClaimIdentity) error
 	EnqueueAutomationJob(ctx context.Context, req channelstore.EnqueueJobRequest) (channelstore.AutomationJob, bool, error)
 	ReopenAutomationJob(ctx context.Context, req channelstore.ReopenJobRequest) (channelstore.AutomationJob, bool, error)
 }
@@ -162,7 +163,7 @@ func (r *Runner) work(ctx context.Context, worker string) {
 		}
 		ran, err := r.step(ctx, worker)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return
 			}
 			r.logf("queue: worker=%s claim failed: %v", worker, err)
@@ -196,31 +197,77 @@ func (r *Runner) step(ctx context.Context, worker string) (bool, error) {
 // caller must get the same result policy, or "what happens when a handler
 // fails" would have two answers.
 func (r *Runner) Execute(ctx context.Context, worker string, job channelstore.AutomationJob) error {
+	claim := job.ClaimIdentity()
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped := make(chan struct{})
+	stopRenew := make(chan struct{})
+	lost := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		interval := r.cfg.Lease / 3
+		if interval <= 0 {
+			interval = time.Nanosecond
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-stopRenew:
+				return
+			case <-ticker.C:
+				if err := r.store.RenewAutomationJob(runCtx, claim, r.cfg.Lease); err != nil {
+					if runCtx.Err() == nil {
+						close(lost)
+						cancel()
+					}
+					return
+				}
+			}
+		}
+	}()
+	var stopOnce sync.Once
+	stopRenewer := func() { stopOnce.Do(func() { close(stopRenew); <-stopped }) }
+	defer stopRenewer()
 	handler, known := r.handlers[job.Kind]
 	if !known {
 		// Not this process's kind. Put it back untouched so a process that does
 		// own it can take it, and say so rather than burning an attempt.
-		if err := r.store.ReleaseAutomationJob(ctx, job.ID, worker); err != nil {
+		if err := r.store.ReleaseAutomationJob(ctx, claim); err != nil {
 			r.logf("queue: worker=%s release job %d: %v", worker, job.ID, err)
 		}
 		return nil
 	}
 
 	if r.cfg.PublishInterval > 0 {
-		if !sleepCtx(ctx, r.cfg.PublishInterval) {
+		if !sleepCtx(runCtx, r.cfg.PublishInterval) {
 			// Shutdown arrived before the job ran: hand it back rather than
 			// spend an attempt on work that never started.
-			if err := r.store.ReleaseAutomationJob(ctx, job.ID, worker); err != nil {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			if err := r.store.ReleaseAutomationJob(cleanup, claim); err != nil {
 				r.logf("queue: worker=%s release job %d: %v", worker, job.ID, err)
 			}
-			return ctx.Err()
+			return runCtx.Err()
 		}
 	}
 
-	runErr := handler(ctx, job.Job())
+	runErr := handler(runCtx, job.Job())
+	stopRenewer()
+	select {
+	case <-lost:
+		return channelstore.ErrAutomationJobNotClaimed
+	default:
+	}
+	if runCtx.Err() != nil {
+		return runCtx.Err()
+	}
 	if runErr == nil {
-		if err := r.store.CompleteAutomationJob(ctx, job.ID, worker); err != nil {
+		if err := r.store.CompleteAutomationJob(runCtx, claim); err != nil {
 			r.logf("queue: worker=%s complete job %d: %v", worker, job.ID, err)
+			return err
 		}
 		return nil
 	}
@@ -231,10 +278,8 @@ func (r *Runner) Execute(ctx context.Context, worker string, job channelstore.Au
 // finishFailure records a handler's failure and decides whether there will be
 // another attempt.
 //
-// The policy is deliberately conservative about ambiguity: an error the handler
-// did not classify is treated as retryable, because an unclassified failure is
-// not proof the remote side refused. It is bounded by the attempt budget, so
-// being generous about one retry cannot become an infinite loop.
+// An unclassified failure is not proof that the remote side refused the
+// operation, so only explicitly classified failures may be retried.
 func (r *Runner) finishFailure(ctx context.Context, worker string, job channelstore.AutomationJob, runErr error) {
 	jobErr := automation.JobError{}
 	var typed *automation.JobError
@@ -247,14 +292,9 @@ func (r *Runner) finishFailure(ctx context.Context, worker string, job channelst
 	if jobErr.Message == "" {
 		jobErr.Message = runErr.Error()
 	}
-	if typed == nil {
-		// Untyped: assume the call may have taken effect and try again.
-		jobErr.Retryable = true
-	}
-
 	retry := jobErr.Retryable && job.Attempt < job.MaxAttempts
 	next := r.nextAttempt(job.Attempt, jobErr.RetryAfter)
-	if _, err := r.store.RecordAutomationJobFailure(ctx, job.ID, worker, jobErr, retry, next); err != nil {
+	if _, err := r.store.RecordAutomationJobFailure(ctx, job.ClaimIdentity(), jobErr, retry, next); err != nil {
 		r.logf("queue: worker=%s record failure job %d: %v", worker, job.ID, err)
 	}
 	if retry {
