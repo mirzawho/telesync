@@ -122,7 +122,7 @@ func (s *Service) PublishTelegram(ctx context.Context, a Actor, clientKey string
 		result, sendErr := albumWorker.SendAlbum(ctx, album)
 		if sendErr != nil {
 			status, failure := classifySend(sendErr, true)
-			s.finishPublish(ctx, operation, status, "", failure.Code)
+			s.finishPublish(ctx, operation, status, "", failure.PublishingError().Code)
 			return TelegramResult{}, withRetryAfter(failure, sendErr)
 		}
 		if len(result.Messages) != len(album.Items) || result.GroupedID == "" {
@@ -167,12 +167,13 @@ func (s *Service) PublishTelegram(ctx context.Context, a Actor, clientKey string
 	result, sendErr := destination.SendMessage(ctx, send)
 	if sendErr != nil {
 		status, failure := classifySend(sendErr, send.Media != nil)
-		if send.Media != nil && send.Media.Kind == "sticker" && failure.Code == CodePublishUnsupported {
-			failure.Code = CodePublishStickerUnsupported
-			failure.Status = http.StatusUnprocessableEntity
-			failure.Message = messageFor(sendErr, failure.Code)
+		publicFailure := failure.PublishingError()
+		if send.Media != nil && send.Media.Kind == "sticker" && publicFailure.Code == CodePublishUnsupported {
+			publicFailure.Code = CodePublishStickerUnsupported
+			publicFailure.Status = http.StatusUnprocessableEntity
+			publicFailure.Message = messageFor(sendErr, publicFailure.Code)
 		}
-		s.finishPublish(ctx, operation, status, "", failure.Code)
+		s.finishPublish(ctx, operation, status, "", publicFailure.Code)
 		return TelegramResult{}, withRetryAfter(failure, sendErr)
 	}
 

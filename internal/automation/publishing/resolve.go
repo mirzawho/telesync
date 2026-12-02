@@ -60,7 +60,8 @@ func (s *Service) resolvePublishSource(ctx context.Context, a Actor, req Request
 	}
 	row, found, err := s.Channels.GetByID(ctx, req.Source.LocalChannelID)
 	if err != nil {
-		return sourceMessage{}, &Error{http.StatusInternalServerError, CodeStoreError, err.Error()}
+		return sourceMessage{}, preserveCauseAt(&Error{http.StatusInternalServerError, CodeStoreError,
+			"The source channel could not be loaded."}, err, "channel_store_read")
 	}
 	if !found {
 		return sourceMessage{}, &Error{http.StatusNotFound, CodePublishSourceMissing,
@@ -78,19 +79,19 @@ func (s *Service) resolvePublishSource(ctx context.Context, a Actor, req Request
 	page, err := worker.Message(ctx, row.ChannelID, req.Source.MessageID)
 	if err != nil {
 		if errors.Is(err, rpc.ErrChannelNotFound) {
-			return sourceMessage{}, &Error{http.StatusNotFound, CodePublishSourceMessageMissing,
-				"The source message was not found on its source connection."}
+			return sourceMessage{}, preserveCauseAt(&Error{http.StatusNotFound, CodePublishSourceMessageMissing,
+				"The source message was not found on its source connection."}, err, "source_message_fetch")
 		}
 		if errors.Is(err, rpc.ErrUnavailable) || errors.Is(err, rpc.ErrNotConnected) {
-			return sourceMessage{}, &Error{http.StatusServiceUnavailable, CodeWorkerUnavail,
-				"The source connection is unavailable."}
+			return sourceMessage{}, preserveCauseAt(&Error{http.StatusServiceUnavailable, CodeWorkerUnavail,
+				"The source connection is unavailable."}, err, "source_message_fetch")
 		}
 		if errors.Is(err, rpc.ErrTimeout) {
-			return sourceMessage{}, &Error{http.StatusGatewayTimeout, CodePublishSourceMedia,
-				"The source connection timed out while resolving the source message."}
+			return sourceMessage{}, preserveCauseAt(&Error{http.StatusGatewayTimeout, CodePublishSourceMedia,
+				"The source connection timed out while resolving the source message."}, err, "source_message_fetch")
 		}
-		return sourceMessage{}, &Error{http.StatusBadGateway, CodePublishSourceMedia,
-			"The source message could not be resolved."}
+		return sourceMessage{}, preserveCauseAt(&Error{http.StatusBadGateway, CodePublishSourceMedia,
+			"The source message could not be resolved."}, err, "source_message_fetch")
 	}
 	if len(page.Messages) != 1 {
 		return sourceMessage{}, &Error{http.StatusNotFound, CodePublishSourceMessageMissing,

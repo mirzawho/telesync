@@ -65,6 +65,70 @@ type retryAfterError struct {
 	delay time.Duration
 }
 
+// classifiedError keeps the caller-safe publishing response separate from the
+// original technical failure. The cause is available to internal diagnostics
+// through the Go error chain and is never used as the user-facing message.
+type classifiedError struct {
+	failure *Error
+	cause   error
+	stage   string
+}
+
+func (e *classifiedError) Error() string {
+	if e == nil || e.failure == nil {
+		return ""
+	}
+	return e.failure.Error()
+}
+
+func (e *classifiedError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	if e.failure == nil {
+		if e.cause == nil {
+			return nil
+		}
+		return []error{e.cause}
+	}
+	if e.cause == nil {
+		return []error{e.failure}
+	}
+	return []error{e.failure, e.cause}
+}
+
+func (e *classifiedError) Cause() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
+func (e *classifiedError) FailureStage() string {
+	if e == nil {
+		return ""
+	}
+	return e.stage
+}
+
+func (e *classifiedError) PublishingError() *Error {
+	if e == nil {
+		return nil
+	}
+	return e.failure
+}
+
+func preserveCause(failure *Error, cause error) error {
+	return preserveCauseAt(failure, cause, "")
+}
+
+func preserveCauseAt(failure *Error, cause error, stage string) error {
+	if cause == nil {
+		return failure
+	}
+	return &classifiedError{failure: failure, cause: cause, stage: stage}
+}
+
 func (e *retryAfterError) Error() string {
 	if e == nil || e.cause == nil {
 		return ""
@@ -86,7 +150,7 @@ func (e *retryAfterError) RetryAfter() time.Duration {
 	return e.delay
 }
 
-func withRetryAfter(failure *Error, cause error) error {
+func withRetryAfter(failure error, cause error) error {
 	var delay time.Duration
 	var flood interface{ FloodSeconds() int }
 	if errors.As(cause, &flood) && flood.FloodSeconds() > 0 {
@@ -232,10 +296,6 @@ func messageFor(err error, code string) string {
 	if code == CodePublishStickerUnsupported {
 		return "The destination cannot publish this sticker as a native Telegram sticker."
 	}
-	var coded *rpc.Error
-	if errors.As(err, &coded) && coded.Message != "" {
-		return coded.Message
-	}
 	return "The message could not be published."
 }
 
@@ -244,7 +304,7 @@ func messageFor(err error, code string) string {
 //
 // A failure Telegram (or a WordPress site) answered is a failure; one we never
 // heard back from is unknown, and is never retried behind the caller's back.
-func classifySend(sendErr error, mediaSent bool) (channelstore.PublishStatus, *Error) {
+func classifySend(sendErr error, mediaSent bool) (channelstore.PublishStatus, *classifiedError) {
 	status := channelstore.PublishFailed
 	code := CodePublishFailed
 	var flood interface{ FloodSeconds() int }
@@ -289,9 +349,10 @@ func classifySend(sendErr error, mediaSent bool) (channelstore.PublishStatus, *E
 		// with the stage it names.
 		code = CodePublishMediaUpload
 	}
-	return status, &Error{
+	failure := &Error{
 		Status:  statusOf(sendErr, code),
 		Code:    code,
 		Message: messageFor(sendErr, code),
 	}
+	return status, &classifiedError{failure: failure, cause: sendErr}
 }

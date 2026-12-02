@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,13 +79,15 @@ func (r copyWorkers) Worker(accountID string) (channelcopy.Worker, bool) {
 
 type copyPublisher struct {
 	requests []publishing.Request
+	traceIDs []string
 	err      error
 	errors   map[int]error
 }
 
-func (p *copyPublisher) PublishTelegram(_ context.Context, _ publishing.Actor, _ string,
+func (p *copyPublisher) PublishTelegram(ctx context.Context, _ publishing.Actor, _ string,
 	req publishing.Request) (publishing.TelegramResult, error) {
 	p.requests = append(p.requests, req)
+	p.traceIDs = append(p.traceIDs, rpc.PublishingTraceID(ctx))
 	if err := p.errors[req.Source.MessageID]; err != nil {
 		return publishing.TelegramResult{}, err
 	}
@@ -710,6 +713,78 @@ func TestCopyContinuesAfterUnknownOrFailedItem(t *testing.T) {
 				t.Fatalf("item outcomes = %#v", items)
 			}
 		})
+	}
+}
+
+func TestUnknownCopyItemExposesPersistedAttemptDiagnostics(t *testing.T) {
+	document := message(3427, "caption")
+	document.Media = &rpc.Media{
+		ID: "101:3427", Type: "document", Filename: "report.pdf",
+		MimeType: "application/pdf", Size: 4096,
+	}
+	f := newCopyFixture(t, map[int]rpc.MessagePage{
+		1: {Messages: []rpc.Message{document}},
+	})
+	f.publisher.errors = map[int]error{
+		3427: &publishing.Error{
+			Status: 409, Code: publishing.CodePublishUnknown,
+			Message: "The destination result is uncertain.",
+		},
+	}
+	op, _, err := f.service.Accept(context.Background(), channelcopy.AcceptInput{
+		UserID: f.owner.ID, SourceAccountID: f.sourceAccount.ID,
+		SourceLocalChannelID: f.sourceChannel.ID, SourceChannelID: f.sourceChannel.ChannelID,
+		DestinationAccountID: f.destination.ID, DestinationLocalChannelID: f.destinationChan.ID,
+		DestinationChannelID: f.destinationChan.ChannelID,
+		Range:                channelcopy.Range{Kind: channelcopy.RangeMessageIDs, StartID: 3427},
+		SourceWorker:         f.worker,
+	})
+	if err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	if err := f.service.Execute(context.Background(), automation.Job{
+		EventID: op.PublicID + "#run-1", Kind: automation.JobTelegramChannelCopy,
+		TargetID: f.destinationChan.ChannelID,
+		Owner:    automation.Owner{OwnerUserID: f.owner.ID, AccountID: f.destination.ID},
+	}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	items, _, found, err := f.service.Items(context.Background(), f.owner.ID, op.PublicID, "errors", 20, 0)
+	if err != nil || !found || len(items) != 1 {
+		t.Fatalf("Items = %#v, found=%v err=%v", items, found, err)
+	}
+	payload, err := json.Marshal(items[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Diagnostics map[string]any `json:"diagnostics"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Diagnostics == nil {
+		t.Fatalf("unknown copy item has no persisted attempt diagnostics: %s", payload)
+	}
+	if traceID, _ := decoded.Diagnostics["trace_id"].(string); traceID == "" {
+		t.Fatalf("diagnostics have no attempt trace_id: %s", payload)
+	}
+	if outcome, _ := decoded.Diagnostics["delivery_outcome"].(string); outcome != "unknown" {
+		t.Fatalf("delivery_outcome = %q, want unknown; diagnostics=%s", outcome, payload)
+	}
+	if strings.Contains(string(payload), "report.pdf") {
+		t.Fatalf("diagnostics exposed the private document filename: %s", payload)
+	}
+	history, found, err := f.service.AttemptDiagnostics(context.Background(), f.owner.ID, op.PublicID, 3427, 20)
+	if err != nil || !found || len(history) != 1 {
+		t.Fatalf("AttemptDiagnostics = %#v, found=%v err=%v", history, found, err)
+	}
+	if history[0].TraceID != decoded.Diagnostics["trace_id"] {
+		t.Fatalf("history trace_id = %q, item trace_id = %v", history[0].TraceID, decoded.Diagnostics["trace_id"])
+	}
+	if len(f.publisher.traceIDs) != 1 || f.publisher.traceIDs[0] != history[0].TraceID {
+		t.Fatalf("publisher trace IDs = %v, want persisted %q", f.publisher.traceIDs, history[0].TraceID)
 	}
 }
 

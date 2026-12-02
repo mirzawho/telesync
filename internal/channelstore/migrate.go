@@ -1632,6 +1632,29 @@ SELECT id, type, network_key, source_client_key, managed_channel_id,
 			 ON channel_copy_operations (user_id, archived_at, created_at DESC)`,
 		},
 	},
+	{
+		version: 39,
+		name:    "channel_copy_publishing_attempt_diagnostics",
+		stmts: []string{
+			`CREATE TABLE channel_copy_attempt_diagnostics (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				operation_id INTEGER NOT NULL REFERENCES channel_copy_operations(id) ON DELETE CASCADE,
+				source_message_id INTEGER NOT NULL CHECK (source_message_id > 0),
+				attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+				trace_id TEXT NOT NULL,
+				started_at TEXT NOT NULL,
+				completed_at TEXT,
+				diagnostics_json TEXT NOT NULL,
+				UNIQUE (operation_id, source_message_id, attempt_number)
+			)`,
+			`CREATE INDEX channel_copy_attempt_diagnostics_item_idx
+			 ON channel_copy_attempt_diagnostics (operation_id, source_message_id, attempt_number DESC)`,
+			`CREATE INDEX channel_copy_attempt_diagnostics_started_idx
+			 ON channel_copy_attempt_diagnostics (started_at)`,
+			`CREATE INDEX channel_copy_attempt_diagnostics_trace_idx
+			 ON channel_copy_attempt_diagnostics (trace_id)`,
+		},
+	},
 }
 
 // migrate brings the schema up to the latest version.

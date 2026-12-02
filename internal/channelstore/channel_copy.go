@@ -104,6 +104,19 @@ type ChannelCopyItemOutcome struct {
 	ErrorMessage         string
 }
 
+// ChannelCopyAttemptDiagnostic is a bounded, sanitized snapshot for one
+// publication attempt. DiagnosticsJSON is produced by the publishing caller;
+// this store keeps it opaque and never stores message or media contents.
+type ChannelCopyAttemptDiagnostic struct {
+	OperationID     int64
+	SourceMessageID int
+	AttemptNumber   int
+	TraceID         string
+	StartedAt       time.Time
+	CompletedAt     *time.Time
+	DiagnosticsJSON string
+}
+
 // ChannelCopyMapping joins a persisted source message to the destination message
 // created by one completed copy item.
 type ChannelCopyMapping struct {
@@ -622,6 +635,87 @@ func (s *Store) ChannelCopyItemsPage(ctx context.Context, operationID int64, sta
 		return nil, 0, fmt.Errorf("channelstore: read channel copy item page: %w", err)
 	}
 	return out, total, nil
+}
+
+// SaveChannelCopyAttemptDiagnostic inserts or updates one attempt snapshot.
+// Oldest diagnostics are pruned opportunistically after each write: details
+// older than 90 days and rows beyond the 100,000-row hard cap are removed.
+func (s *Store) SaveChannelCopyAttemptDiagnostic(ctx context.Context, diagnostic ChannelCopyAttemptDiagnostic) error {
+	if diagnostic.OperationID <= 0 || diagnostic.SourceMessageID <= 0 ||
+		diagnostic.AttemptNumber <= 0 || strings.TrimSpace(diagnostic.TraceID) == "" ||
+		len(diagnostic.DiagnosticsJSON) == 0 || len(diagnostic.DiagnosticsJSON) > 64<<10 {
+		return ErrInvalidChannelCopyItem
+	}
+	var completed any
+	if diagnostic.CompletedAt != nil {
+		completed = formatTime(*diagnostic.CompletedAt)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO channel_copy_attempt_diagnostics
+		(operation_id, source_message_id, attempt_number, trace_id, started_at, completed_at, diagnostics_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(operation_id, source_message_id, attempt_number) DO UPDATE SET
+			trace_id = excluded.trace_id, started_at = excluded.started_at,
+			completed_at = excluded.completed_at, diagnostics_json = excluded.diagnostics_json`,
+		diagnostic.OperationID, diagnostic.SourceMessageID, diagnostic.AttemptNumber,
+		diagnostic.TraceID, formatTime(diagnostic.StartedAt), completed, diagnostic.DiagnosticsJSON)
+	if err != nil {
+		return fmt.Errorf("channelstore: save copy attempt diagnostics: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM channel_copy_attempt_diagnostics
+		WHERE started_at < ? OR id NOT IN (
+			SELECT id FROM channel_copy_attempt_diagnostics ORDER BY id DESC LIMIT 100000
+		)`, formatTime(s.now().Add(-90*24*time.Hour))); err != nil {
+		return fmt.Errorf("channelstore: prune copy attempt diagnostics: %w", err)
+	}
+	return nil
+}
+
+// ChannelCopyAttemptDiagnostics returns a bounded history for one item.
+func (s *Store) ChannelCopyAttemptDiagnostics(ctx context.Context, operationID int64,
+	sourceMessageID, limit int) ([]ChannelCopyAttemptDiagnostic, error) {
+	if operationID <= 0 || sourceMessageID <= 0 || limit < 1 || limit > 20 {
+		return nil, ErrInvalidChannelCopyItem
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT operation_id, source_message_id, attempt_number,
+		trace_id, started_at, completed_at, diagnostics_json
+		FROM channel_copy_attempt_diagnostics
+		WHERE operation_id = ? AND source_message_id = ?
+		ORDER BY attempt_number DESC LIMIT ?`, operationID, sourceMessageID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("channelstore: list copy attempt diagnostics: %w", err)
+	}
+	defer rows.Close()
+	var out []ChannelCopyAttemptDiagnostic
+	for rows.Next() {
+		var item ChannelCopyAttemptDiagnostic
+		var started string
+		var completed sql.NullString
+		if err := rows.Scan(&item.OperationID, &item.SourceMessageID, &item.AttemptNumber,
+			&item.TraceID, &started, &completed, &item.DiagnosticsJSON); err != nil {
+			return nil, fmt.Errorf("channelstore: scan copy attempt diagnostics: %w", err)
+		}
+		item.StartedAt = parseTime(started)
+		if completed.Valid {
+			t := parseTime(completed.String)
+			item.CompletedAt = &t
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("channelstore: read copy attempt diagnostics: %w", err)
+	}
+	return out, nil
+}
+
+// LatestChannelCopyAttemptDiagnostic reads the latest item attempt, if one
+// exists. Historical items without diagnostics remain valid and return found=false.
+func (s *Store) LatestChannelCopyAttemptDiagnostic(ctx context.Context, operationID int64,
+	sourceMessageID int) (ChannelCopyAttemptDiagnostic, bool, error) {
+	rows, err := s.ChannelCopyAttemptDiagnostics(ctx, operationID, sourceMessageID, 1)
+	if err != nil || len(rows) == 0 {
+		return ChannelCopyAttemptDiagnostic{}, false, err
+	}
+	return rows[0], true, nil
 }
 
 func (s *Store) SetChannelCopyItemOutcomes(ctx context.Context, operationID int64, outcomes []ChannelCopyItemOutcome) error {

@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -275,6 +278,7 @@ func (c *Client) DeleteMessage(ctx context.Context, req DeleteMessageRequest) (D
 // holding the JSON body and, when present, a "media" part holding the bytes.
 
 func (c *Client) postMultipart(ctx context.Context, path string, body any, media *SendMedia, dst any) error {
+	encodeStarted := time.Now()
 	if media != nil && len(media.Data) > MaxSendMediaBytes {
 		return fmt.Errorf("%w: %d bytes exceeds the %d byte limit",
 			ErrMediaTooLarge, len(media.Data), MaxSendMediaBytes)
@@ -304,16 +308,60 @@ func (c *Client) postMultipart(ctx context.Context, path string, body any, media
 	if err := w.Close(); err != nil {
 		return err
 	}
+	if traceID := PublishingTraceID(ctx); traceID != "" {
+		slog.Info("publishing.rpc.multipart.encoded",
+			"trace_id", traceID, "stage", "destination_rpc_encode",
+			"duration_ms", time.Since(encodeStarted).Milliseconds(),
+			"encoded_bytes", buf.Len(), "media_bytes", mediaSize(media))
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://worker"+path, &buf)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
+	if traceID := PublishingTraceID(ctx); traceID != "" {
+		req.Header.Set(PublishingTraceHeader, traceID)
+	}
 	return c.do(req, dst)
 }
 
 // do performs one request and decodes the answer.
 func (c *Client) do(req *http.Request, dst any) error {
+	if traceID := PublishingTraceID(req.Context()); traceID != "" {
+		req.Header.Set(PublishingTraceHeader, traceID)
+		req.Header.Set(PublishingRPCTimeoutHeader, strconv.FormatInt(c.timeout.Milliseconds(), 10))
+		stage := requestStage(req.URL.Path)
+		deadline, hasDeadline := req.Context().Deadline()
+		remainingMS := int64(-1)
+		if hasDeadline {
+			remainingMS = time.Until(deadline).Milliseconds()
+		}
+		started := time.Now()
+		slog.Info("publishing.rpc.worker_request.started",
+			"trace_id", traceID, "stage", stage,
+			"configured_timeout_ms", c.timeout.Milliseconds(),
+			"effective_http_timeout_ms", c.http.Timeout.Milliseconds(),
+			"response_header_timeout_ms", c.timeout.Milliseconds(),
+			"parent_deadline", deadlineOrEmpty(deadline, hasDeadline),
+			"parent_remaining_ms", remainingMS)
+		err := c.doRequest(req, dst)
+		origin := "none"
+		if err != nil {
+			origin = "undetermined"
+			if ctxErr := req.Context().Err(); ctxErr != nil {
+				origin = errorKind(ctxErr)
+			}
+		}
+		slog.Info("publishing.rpc.worker_request.completed",
+			"trace_id", traceID, "stage", stage,
+			"duration_ms", time.Since(started).Milliseconds(), "outcome", errorOutcome(err),
+			"error_type", fmt.Sprintf("%T", err), "timeout_origin", origin)
+		return err
+	}
+	return c.doRequest(req, dst)
+}
+
+func (c *Client) doRequest(req *http.Request, dst any) error {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return requestError(req.Context(), err)
@@ -334,6 +382,40 @@ func (c *Client) do(req *http.Request, dst any) error {
 		return fmt.Errorf("decode worker response: %w", err)
 	}
 	return nil
+}
+
+func requestStage(path string) string {
+	switch {
+	case strings.HasSuffix(path, "/media"):
+		return "source_media_download"
+	case strings.Contains(path, "/messages/"):
+		return "source_message_fetch"
+	case path == "/messages":
+		return "destination_rpc_request"
+	default:
+		return "worker_rpc_request"
+	}
+}
+
+func mediaSize(media *SendMedia) int {
+	if media == nil {
+		return 0
+	}
+	return len(media.Data)
+}
+
+func deadlineOrEmpty(deadline time.Time, present bool) string {
+	if !present {
+		return ""
+	}
+	return deadline.UTC().Format(time.RFC3339Nano)
+}
+
+func errorOutcome(err error) string {
+	if err == nil {
+		return "completed"
+	}
+	return "failed"
 }
 
 // requestError maps a failed HTTP round trip onto the worker's error contract.

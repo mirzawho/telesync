@@ -109,15 +109,16 @@ type fakeBackend struct {
 	leaveE   error
 	gotOp    string
 
-	send      rpc.SendResult
-	sendE     error
-	gotSend   rpc.SendRequest
-	edit      rpc.EditResult
-	editE     error
-	gotEdit   rpc.EditRequest
-	deleted   rpc.DeleteMessageResult
-	deleteE   error
-	gotDelete rpc.DeleteMessageRequest
+	send       rpc.SendResult
+	sendE      error
+	gotSend    rpc.SendRequest
+	gotTraceID string
+	edit       rpc.EditResult
+	editE      error
+	gotEdit    rpc.EditRequest
+	deleted    rpc.DeleteMessageResult
+	deleteE    error
+	gotDelete  rpc.DeleteMessageRequest
 }
 
 func (f *fakeBackend) Health(context.Context) rpc.Health { return f.health }
@@ -244,9 +245,26 @@ func (f *fakeBackend) Leave(_ context.Context, ref rpc.ChannelRef) (rpc.LeaveRes
 	return f.leave, f.leaveE
 }
 
-func (f *fakeBackend) SendMessage(_ context.Context, req rpc.SendRequest) (rpc.SendResult, error) {
+func (f *fakeBackend) SendMessage(ctx context.Context, req rpc.SendRequest) (rpc.SendResult, error) {
 	f.gotSend = req
+	f.gotTraceID = rpc.PublishingTraceID(ctx)
 	return f.send, f.sendE
+}
+
+func TestPublishingTraceIDCrossesWorkerRPCBoundary(t *testing.T) {
+	backend := &fakeBackend{send: rpc.SendResult{Message: &rpc.Message{ID: 77}}}
+	client := rpcClient(t, backend, 0)
+	const traceID = "0123456789abcdef0123456789abcdef"
+
+	_, err := client.SendMessage(rpc.WithPublishingTraceID(context.Background(), traceID), rpc.SendRequest{
+		ChannelID: 500, Text: "diagnostic trace",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if backend.gotTraceID != traceID {
+		t.Fatalf("worker trace_id = %q, want %q", backend.gotTraceID, traceID)
+	}
 }
 
 func (f *fakeBackend) DeleteMessage(_ context.Context, req rpc.DeleteMessageRequest) (rpc.DeleteMessageResult, error) {

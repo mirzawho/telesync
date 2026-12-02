@@ -5,6 +5,7 @@ import {
   cancelChannelHistoryCopy,
   controlCopyJob,
   createChannelHistoryCopy,
+  getCopyItemDiagnostics,
   getCopyJob,
   getCopyQueueSummary,
   getChannelHistoryCopy,
@@ -179,6 +180,24 @@ test("queue dashboard APIs use bounded owner-scoped collection and detail paths"
     assert.equal(
       fetch.requests[6].url,
       `https://panel.test/api/v1/copy-jobs/${operationID}/archive`
+    )
+  } finally {
+    fetch.restore()
+  }
+})
+
+test("copy item diagnostic history uses the bounded item-scoped endpoint", async () => {
+  const fetch = installFetch([])
+  try {
+    await getCopyItemDiagnostics(operationID, 3427, { token: "token" })
+    assert.equal(
+      fetch.requests[0].url,
+      `https://panel.test/api/v1/copy-jobs/${operationID}/messages/3427/diagnostics?limit=20`
+    )
+    assert.equal(fetch.requests[0].init.method, "GET")
+    assert.equal(
+      new Headers(fetch.requests[0].init.headers).get("Authorization"),
+      "Bearer token"
     )
   } finally {
     fetch.restore()

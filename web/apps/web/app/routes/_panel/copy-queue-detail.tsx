@@ -22,6 +22,7 @@ import { requireSession, LOGIN_REDIRECT_TO } from "@/lib/session"
 import { requestURL, strip } from "@/path"
 import {
   controlCopyJob,
+  getCopyItemDiagnostics,
   getCopyJob,
   listCopyJobItems,
   type ChannelCopyItem,
@@ -149,6 +150,24 @@ export async function clientAction({ request, params }: Route.ActionArgs) {
   const { token } = await requireSession(request)
   const form = await request.formData()
   const action = String(form.get("intent") ?? "")
+  if (action === "diagnostics") {
+    const sourceMessageID = Number(form.get("source_message_id"))
+    if (!Number.isInteger(sourceMessageID) || sourceMessageID <= 0)
+      return { ok: false, message: "شناسهٔ پیام معتبر نیست." }
+    try {
+      const diagnostics = await getCopyItemDiagnostics(
+        params.operationId ?? "",
+        sourceMessageID,
+        { token, signal: request.signal }
+      )
+      return { ok: true, intent: "diagnostics", sourceMessageID, diagnostics }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : "خواندن سابقهٔ عیب‌یابی ناموفق بود.",
+      }
+    }
+  }
   if (
     action !== "pause" &&
     action !== "resume" &&
@@ -191,6 +210,7 @@ export default function CopyQueueDetailRoute({
   const data = loaderData as LoaderData
   const [params, setParams] = useSearchParams()
   const fetcher = useFetcher<typeof clientAction>()
+  const diagnosticsFetcher = useFetcher<typeof clientAction>()
   const revalidator = useRevalidator()
   const navigate = useNavigate()
   const [confirmAction, setConfirmAction] = React.useState<
@@ -270,12 +290,104 @@ export default function CopyQueueDetailRoute({
       id: "error",
       header: "خطا",
       cell: (item) => (
-        <span
-          className="block max-w-64 truncate text-destructive"
-          title={item.error_message}
-        >
-          {item.error_message || item.error_code || "—"}
-        </span>
+        <div className="max-w-80 text-destructive">
+          <span title={item.error_message}>
+            {item.error_message || item.error_code || "—"}
+          </span>
+          {item.status === "failed" || item.status === "unknown" ? (
+            <details className="mt-2 text-admin-caption text-foreground">
+              <summary className="cursor-pointer">جزئیات عیب‌یابی</summary>
+              {item.diagnostics ? (
+                <div className="mt-2 space-y-2 rounded-md border p-3">
+                  <p>وضعیت تحویل: {statusLabel(item.diagnostics.delivery_outcome)}</p>
+                  <p>مرحلهٔ آخر: {item.diagnostics.last_observed_stage || "نامشخص"}</p>
+                  <p>مرحلهٔ خطا: {item.diagnostics.failed_stage || "ثبت نشده"}</p>
+                  <p>
+                    خطای فنی: {item.diagnostics.underlying_error_code || "نامشخص"}
+                    {item.diagnostics.underlying_error_message
+                      ? ` · ${item.diagnostics.underlying_error_message}`
+                      : ""}
+                  </p>
+                  <p>
+                    مدت: {item.diagnostics.duration_ms == null
+                      ? "نامشخص"
+                      : `${faDigits(item.diagnostics.duration_ms)} ms`}
+                  </p>
+                  <p dir="ltr" className="break-all">
+                    Trace ID: {item.diagnostics.trace_id}
+                  </p>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void navigator.clipboard.writeText(item.diagnostics!.trace_id)}
+                    >
+                      کپی Trace ID
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void navigator.clipboard.writeText(JSON.stringify(item.diagnostics, null, 2))}
+                    >
+                      کپی جزئیات
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={diagnosticsFetcher.state !== "idle"}
+                      onClick={() =>
+                        diagnosticsFetcher.submit(
+                          {
+                            intent: "diagnostics",
+                            source_message_id: String(item.source_message_id),
+                          },
+                          { method: "post" }
+                        )
+                      }
+                    >
+                      سابقهٔ تلاش‌ها
+                    </Button>
+                  </div>
+                  {diagnosticsFetcher.data?.ok &&
+                  diagnosticsFetcher.data.intent === "diagnostics" &&
+                  diagnosticsFetcher.data.sourceMessageID === item.source_message_id ? (
+                    diagnosticsFetcher.data.diagnostics.length > 1 ? (
+                      <ol className="list-inside list-decimal space-y-1">
+                        {diagnosticsFetcher.data.diagnostics.map((attempt) => (
+                          <li key={`${attempt.trace_id}-${attempt.attempt}`} dir="ltr">
+                            {attempt.attempt}: {attempt.delivery_outcome} · {attempt.failed_stage || "مرحلهٔ خطا نامشخص"} · {attempt.trace_id}
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p>سابقهٔ تلاش دیگری برای این پیام ثبت نشده است.</p>
+                    )
+                  ) : null}
+                  <ol className="list-inside list-decimal space-y-1">
+                    {item.diagnostics.stages.map((stage, index) => (
+                      <li key={`${stage.name}-${index}`}>
+                        {stage.name} · {stage.outcome}
+                        {stage.duration_ms == null
+                          ? " · زمان نامشخص"
+                          : ` · ${faDigits(stage.duration_ms)} ms`}
+                      </li>
+                    ))}
+                  </ol>
+                  {item.diagnostics.delivery_outcome === "unknown" ? (
+                    <p role="status" className="text-destructive">
+                      نتیجهٔ مقصد نامشخص است؛ این پیام خودکار دوباره ارسال نمی‌شود.
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="mt-2">جزئیات عیب‌یابی برای این تلاش تاریخی در دسترس نیست.</p>
+              )}
+            </details>
+          ) : null}
+        </div>
       ),
     },
   ]

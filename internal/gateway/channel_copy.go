@@ -414,7 +414,8 @@ func (s *Server) copyJobs(w http.ResponseWriter, r *http.Request, requestID stri
 	}
 
 	operationID := segments[0]
-	if len(segments) > 2 {
+	if len(segments) > 4 || (len(segments) > 2 &&
+		!(len(segments) == 4 && segments[1] == "messages" && segments[3] == "diagnostics")) {
 		s.notFound(w, requestID)
 		return
 	}
@@ -436,6 +437,41 @@ func (s *Server) copyJobs(w http.ResponseWriter, r *http.Request, requestID stri
 			return
 		}
 		writeJSON(w, http.StatusOK, envelope{Data: s.copyJobDTO(ctx, view), Meta: metaFor(requestID, s.cfg.Now())})
+		return
+	}
+	if len(segments) == 4 && segments[3] == "diagnostics" {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			s.fail(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "Reading publishing diagnostics requires GET.", requestID)
+			return
+		}
+		sourceMessageID, parseErr := strconv.Atoi(segments[2])
+		if parseErr != nil || sourceMessageID <= 0 {
+			s.notFound(w, requestID)
+			return
+		}
+		limit := 10
+		if values, ok := r.URL.Query()["limit"]; ok {
+			if len(values) != 1 {
+				s.fail(w, http.StatusBadRequest, CodeInvalidInput, "limit must be given exactly once.", requestID)
+				return
+			}
+			limit, parseErr = strconv.Atoi(values[0])
+			if parseErr != nil || limit < 1 || limit > 20 {
+				s.fail(w, http.StatusBadRequest, CodeInvalidInput, "limit must be between 1 and 20.", requestID)
+				return
+			}
+		}
+		attempts, found, err := s.cfg.ChannelCopies.AttemptDiagnostics(ctx, owner, operationID, sourceMessageID, limit)
+		if err != nil {
+			s.channelCopyFailure(w, err, requestID)
+			return
+		}
+		if !found {
+			s.notFound(w, requestID)
+			return
+		}
+		writeJSON(w, http.StatusOK, envelope{Data: attempts, Meta: metaFor(requestID, s.cfg.Now())})
 		return
 	}
 

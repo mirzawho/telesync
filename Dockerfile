@@ -29,6 +29,7 @@ FROM golang:1.27-bookworm AS build
 WORKDIR /src
 
 ARG VERSION=""
+ARG REVISION=unknown
 
 # Dependencies first so layer caching works across source-only changes.
 COPY go.mod go.sum ./
@@ -58,7 +59,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build \
         -p ${BUILD_PARALLELISM} \
         -trimpath \
-        -ldflags="-s -w -X main.buildVersion=${BUILD_VERSION}" \
+        -ldflags="-s -w -X main.buildVersion=${BUILD_VERSION} -X main.buildRevision=${REVISION}" \
         -o /out/telesync ./cmd/telesync
 RUN mkdir -p /out/data
 

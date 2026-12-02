@@ -74,8 +74,8 @@ func (s *Service) buildSend(ctx context.Context, source sourceMessage, req Reque
 	if err != nil {
 		if errors.Is(err, rpc.ErrMediaTooLarge) {
 			s.logSourceMedia(source, err)
-			return rpc.SendRequest{}, &Error{http.StatusRequestEntityTooLarge, CodePublishMediaTooLarge,
-				"The attachment is too large to send."}
+			return rpc.SendRequest{}, preserveCauseAt(&Error{http.StatusRequestEntityTooLarge, CodePublishMediaTooLarge,
+				"The attachment is too large to send."}, err, "source_media_buffer")
 		}
 		return rpc.SendRequest{}, s.sourceMediaFailure(source, err)
 	}
@@ -227,8 +227,8 @@ func sendKind(m *rpc.Media) string {
 // only ever produced by a genuine source read.
 func (s *Service) sourceMediaFailure(source sourceMessage, err error) error {
 	s.logSourceMedia(source, err)
-	return &Error{http.StatusBadGateway, CodePublishSourceMedia,
-		"The source attachment could not be read; publish without media or retry."}
+	return preserveCauseAt(&Error{http.StatusBadGateway, CodePublishSourceMedia,
+		"The source attachment could not be read; publish without media or retry."}, err, "source_media_download")
 }
 
 // logSourceMedia records the failing stage and safe source identifiers. It

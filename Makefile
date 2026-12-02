@@ -38,7 +38,8 @@ PKG     := ./cmd/telesync
 GOFLAGS :=
 GO      ?= go
 APP_VERSION := $(shell node web/scripts/version.mjs 2>/dev/null)
-VERSION_LDFLAGS := -X main.buildVersion=$(if $(APP_VERSION),$(APP_VERSION),development)
+APP_REVISION := $(shell git rev-parse --short HEAD 2>/dev/null)
+VERSION_LDFLAGS := -X main.buildVersion=$(if $(APP_VERSION),$(APP_VERSION),development) -X main.buildRevision=$(if $(APP_REVISION),$(APP_REVISION),unknown)
 
 .PHONY: all build release run admin check verify fmt vet test test-race cover panel version test-panel web-install web-typecheck web-test docker clean help
 

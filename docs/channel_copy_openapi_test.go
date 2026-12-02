@@ -37,6 +37,7 @@ func TestOpenAPIContainsProtectedChannelCopyOperations(t *testing.T) {
 		{"/api/v1/copy-jobs/summary", "get"},
 		{"/api/v1/copy-jobs/{operation_id}", "get"},
 		{"/api/v1/copy-jobs/{operation_id}/messages", "get"},
+		{"/api/v1/copy-jobs/{operation_id}/messages/{source_message_id}/diagnostics", "get"},
 		{"/api/v1/copy-jobs/{operation_id}/errors", "get"},
 		{"/api/v1/copy-jobs/{operation_id}/{action}", "post"},
 	} {

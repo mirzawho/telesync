@@ -39,8 +39,44 @@ export interface ChannelCopyItem {
   copied_at?: string
   error_code?: string
   error_message?: string
+  diagnostics?: PublishingAttemptDiagnostics
 }
 
+export interface PublishingAttemptDiagnostics {
+  trace_id: string
+  attempt: number
+  delivery_outcome: "not_attempted" | "not_sent" | "sent" | "unknown" | string
+  failed_stage: string | null
+  last_observed_stage: string
+  error_origin: string | null
+  underlying_error_code: string | null
+  underlying_error_type: string | null
+  underlying_error_message: string | null
+  started_at: string
+  completed_at: string | null
+  duration_ms: number | null
+  stages: Array<{
+    name: string
+    started_at: string
+    completed_at: string | null
+    duration_ms: number | null
+    outcome: string
+  }>
+  media: {
+    type: string
+    mime_type?: string
+    declared_size_bytes: number | null
+    downloaded_bytes: number | null
+    uploaded_bytes: number | null
+  }
+  delivery: {
+    publish_invocation_started: boolean | null
+    publish_request_transmitted: boolean | null
+    telegram_response_received: boolean | null
+    telegram_acknowledged: boolean | null
+    destination_message_id: number | null
+  }
+}
 export interface ChannelCopyOperation {
   operation_id: string
   status: ChannelCopyStatus
@@ -66,6 +102,19 @@ export interface ChannelCopyOperation {
   last_error_code?: string
   next_attempt_at?: string
   items?: ChannelCopyItem[]
+}
+
+export async function getCopyItemDiagnostics(
+  operationID: string,
+  sourceMessageID: number,
+  options: { token?: string | null; signal?: AbortSignal } = {}
+): Promise<PublishingAttemptDiagnostics[]> {
+  const { data } = await apiRequest<PublishingAttemptDiagnostics[]>(
+    "GET",
+    `${copyJobPath(operationID)}/messages/${sourceMessageID}/diagnostics`,
+    { ...options, query: { limit: 20 } }
+  )
+  return data
 }
 
 export interface CopyQueueSummary {

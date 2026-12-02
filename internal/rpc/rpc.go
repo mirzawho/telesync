@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -25,6 +26,41 @@ import (
 
 // Worker lifecycle states reported by the worker itself.
 type WorkerState string
+
+const (
+	PublishingTraceHeader      = "X-Telesync-Publishing-Trace-ID"
+	PublishingRPCTimeoutHeader = "X-Telesync-RPC-Timeout-Millis"
+)
+
+type traceIDContextKey struct{}
+
+// WithPublishingTraceID carries a validated publishing attempt identifier
+// through worker RPC calls. Invalid values are ignored rather than forwarded.
+func WithPublishingTraceID(ctx context.Context, traceID string) context.Context {
+	if !validTraceID(traceID) {
+		return ctx
+	}
+	return context.WithValue(ctx, traceIDContextKey{}, traceID)
+}
+
+// PublishingTraceID returns the validated publishing attempt identifier, if any.
+func PublishingTraceID(ctx context.Context) string {
+	traceID, _ := ctx.Value(traceIDContextKey{}).(string)
+	return traceID
+}
+
+func validTraceID(traceID string) bool {
+	if len(traceID) < 16 || len(traceID) > 64 {
+		return false
+	}
+	for _, r := range traceID {
+		if !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') &&
+			!(r >= '0' && r <= '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
+}
 
 const (
 	StateStarting     WorkerState = "starting"
@@ -858,6 +894,9 @@ type handler struct {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if traceID := r.Header.Get(PublishingTraceHeader); validTraceID(traceID) {
+		r = r.WithContext(WithPublishingTraceID(r.Context(), traceID))
+	}
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	if path == "" {
 		path = "/"
@@ -1016,7 +1055,21 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		started := time.Now()
+		traceID := PublishingTraceID(r.Context())
+		publishingEvent(traceID, "publishing.worker.request.received",
+			"stage", "destination_worker_request", "media_type", mediaType(req.Media),
+			"configured_rpc_timeout_ms", requestTimeoutMillis(r))
 		out, err := h.backend.SendMessage(r.Context(), req)
+		outcome := "completed"
+		if err != nil {
+			outcome = "failed"
+		}
+		publishingEvent(traceID, "publishing.worker.request.completed",
+			"stage", "destination_worker_request", "outcome", outcome,
+			"duration_ms", time.Since(started).Milliseconds(), "error_type", fmt.Sprintf("%T", err),
+			"context_error", errorKind(r.Context().Err()),
+			"configured_rpc_timeout_ms", requestTimeoutMillis(r))
 		if err != nil {
 			h.fail(w, err)
 			return
@@ -1094,7 +1147,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.fail(w, NewError(CodeMethodNotAllowed, "method not allowed", 0))
 				return
 			}
+			started := time.Now()
+			publishingEvent(PublishingTraceID(r.Context()), "publishing.worker.source_message_fetch.started",
+				"stage", "source_message_fetch",
+				"source_message_id", messageID)
 			out, err := h.backend.Message(r.Context(), channelID, messageID)
+			publishingEvent(PublishingTraceID(r.Context()), "publishing.worker.source_message_fetch.completed",
+				"stage", "source_message_fetch",
+				"source_message_id", messageID, "duration_ms", time.Since(started).Milliseconds(),
+				"outcome", errorOutcome(err), "error_type", fmt.Sprintf("%T", err))
 			if err != nil {
 				h.fail(w, err)
 				return
@@ -1120,12 +1181,22 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.fail(w, sliceErr)
 				return
 			}
+			started := time.Now()
+			publishingEvent(PublishingTraceID(r.Context()), "publishing.worker.source_media_resolve.started",
+				"stage", "source_media_resolve",
+				"source_message_id", messageID, "configured_rpc_timeout_ms", requestTimeoutMillis(r))
 			out, err := h.backend.Media(r.Context(), channelID, messageID, photoIndex, slice)
+			publishingEvent(PublishingTraceID(r.Context()), "publishing.worker.source_media_resolve.completed",
+				"stage", "source_media_resolve",
+				"source_message_id", messageID, "duration_ms", time.Since(started).Milliseconds(),
+				"outcome", errorOutcome(err), "error_type", fmt.Sprintf("%T", err),
+				"declared_bytes_known", err == nil && out.Size > 0,
+				"declared_bytes", out.Size, "mime_type", out.MimeType)
 			if err != nil {
 				h.fail(w, err)
 				return
 			}
-			writeMediaStream(w, out)
+			writeMediaStream(w, out, r.Context())
 			return
 		}
 		if r.Method != http.MethodGet {
@@ -1144,6 +1215,42 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+func mediaType(media *SendMedia) string {
+	if media == nil {
+		return "none"
+	}
+	return media.Kind
+}
+
+func requestTimeoutMillis(r *http.Request) int64 {
+	value, err := strconv.ParseInt(r.Header.Get(PublishingRPCTimeoutHeader), 10, 64)
+	if err != nil || value < 0 || value > int64((10*time.Minute)/time.Millisecond) {
+		return -1
+	}
+	return value
+}
+
+func errorKind(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return ""
+	}
+}
+
+func publishingEvent(traceID, event string, attributes ...any) {
+	if traceID == "" {
+		return
+	}
+	args := make([]any, 0, len(attributes)+2)
+	args = append(args, "trace_id", traceID)
+	args = append(args, attributes...)
+	slog.Info(event, args...)
 }
 
 func (h *handler) decodeCreateChannel(w http.ResponseWriter, r *http.Request) (CreateChannelRequest, bool) {
@@ -1331,10 +1438,22 @@ func parseMediaSlice(q url.Values) (MediaSlice, error) {
 // document: a 60 MB attachment must reach the caller without ever being held
 // in one buffer. The facts the URL cannot carry travel as response headers, and
 // nothing else about the worker does.
-func writeMediaStream(w http.ResponseWriter, stream MediaStream) {
+func writeMediaStream(w http.ResponseWriter, stream MediaStream, ctx context.Context) {
 	// A long transfer must outlive the server's per-request write deadline.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	defer stream.Body.Close()
+	started := time.Now()
+	counter := &countingWriter{}
+	traceID := PublishingTraceID(ctx)
+	publishingEvent(traceID, "publishing.worker.media_download.started",
+		"stage", "source_media_download", "declared_bytes", stream.Size,
+		"mime_type", stream.MimeType)
+	defer func() {
+		publishingEvent(traceID, "publishing.worker.media_download.completed",
+			"stage", "source_media_download",
+			"duration_ms", time.Since(started).Milliseconds(), "downloaded_bytes", counter.n,
+			"context_error", errorKind(ctx.Err()))
+	}()
 
 	contentType := stream.MimeType
 	if contentType == "" {
@@ -1354,7 +1473,14 @@ func writeMediaStream(w http.ResponseWriter, stream MediaStream) {
 	// being given — the type, the length, where the slice starts — without
 	// waiting for the attachment to arrive.
 	http.NewResponseController(w).Flush()
-	_, _ = io.Copy(w, stream.Body)
+	_, _ = io.Copy(io.MultiWriter(w, counter), stream.Body)
+}
+
+type countingWriter struct{ n int64 }
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.n += int64(len(p))
+	return len(p), nil
 }
 
 // decodeSend reads the multipart body of a send request: one "request" part
@@ -1363,7 +1489,19 @@ func writeMediaStream(w http.ResponseWriter, stream MediaStream) {
 //
 // The body is bounded by MaxSendMediaBytes so a single send cannot exhaust the
 // worker's memory. The bytes never enter the JSON document.
-func (h *handler) decodeSend(w http.ResponseWriter, r *http.Request) (SendRequest, bool) {
+func (h *handler) decodeSend(w http.ResponseWriter, r *http.Request) (result SendRequest, ok bool) {
+	started := time.Now()
+	defer func() {
+		mediaBytes := 0
+		if result.Media != nil {
+			mediaBytes = len(result.Media.Data)
+		}
+		publishingEvent(PublishingTraceID(r.Context()), "publishing.worker.multipart_decode.completed",
+			"stage", "destination_rpc_decode",
+			"duration_ms", time.Since(started).Milliseconds(),
+			"outcome", map[bool]string{true: "completed", false: "failed"}[ok],
+			"media_bytes_known", result.Media != nil, "media_bytes", mediaBytes)
+	}()
 	if r.Method != http.MethodPost {
 		h.fail(w, NewError(CodeMethodNotAllowed, "method not allowed", 0))
 		return SendRequest{}, false
@@ -1783,10 +1921,26 @@ func (c *Client) Media(ctx context.Context, channelID int64, messageID, photoInd
 	if err != nil {
 		return MediaStream{}, err
 	}
+	traceID := PublishingTraceID(ctx)
+	if traceID != "" {
+		req.Header.Set(PublishingTraceHeader, traceID)
+		req.Header.Set(PublishingRPCTimeoutHeader, strconv.FormatInt(c.timeout.Milliseconds(), 10))
+		publishingEvent(traceID, "publishing.rpc.source_media_request.started",
+			"stage", "source_media_download", "configured_timeout_ms", c.timeout.Milliseconds(),
+			"effective_http_timeout_ms", c.stream.Timeout.Milliseconds(),
+			"response_header_timeout_ms", c.timeout.Milliseconds())
+	}
+	requestStarted := time.Now()
 	resp, err := c.stream.Do(req)
 	if err != nil {
+		publishingEvent(traceID, "publishing.rpc.source_media_request.failed",
+			"stage", "source_media_download", "duration_ms", time.Since(requestStarted).Milliseconds(),
+			"error_type", fmt.Sprintf("%T", err), "context_error", errorKind(ctx.Err()))
 		return MediaStream{}, requestError(ctx, err)
 	}
+	publishingEvent(traceID, "publishing.rpc.source_media_request.received",
+		"stage", "source_media_download", "duration_ms", time.Since(requestStarted).Milliseconds(),
+		"declared_bytes", resp.Header.Get(HeaderMediaSize), "mime_type", resp.Header.Get("Content-Type"))
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -1813,8 +1967,43 @@ func (c *Client) Media(ctx context.Context, channelID int64, messageID, photoInd
 		Size:     size,
 		Offset:   offset,
 		Length:   length,
-		Body:     resp.Body,
+		Body: &tracedMediaBody{
+			body: resp.Body, traceID: traceID, started: time.Now(), ctx: ctx, expected: length,
+		},
 	}, nil
+}
+
+type tracedMediaBody struct {
+	body     io.ReadCloser
+	traceID  string
+	started  time.Time
+	ctx      context.Context
+	read     int64
+	expected int64
+	readErr  error
+}
+
+func (b *tracedMediaBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	b.read += int64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.readErr = err
+	}
+	return n, err
+}
+
+func (b *tracedMediaBody) Close() error {
+	err := b.body.Close()
+	outcome := "completed"
+	if b.readErr != nil || err != nil || b.ctx.Err() != nil || (b.expected > 0 && b.read != b.expected) {
+		outcome = "failed_or_canceled"
+	}
+	publishingEvent(b.traceID, "publishing.rpc.source_media_buffer.completed",
+		"stage", "source_media_buffer", "duration_ms", time.Since(b.started).Milliseconds(),
+		"downloaded_bytes", b.read, "outcome", outcome,
+		"expected_bytes", b.expected, "expected_bytes_known", b.expected > 0,
+		"read_error_type", fmt.Sprintf("%T", b.readErr), "context_error", errorKind(b.ctx.Err()))
+	return err
 }
 
 func withPaging(path string, page, perPage int) string {

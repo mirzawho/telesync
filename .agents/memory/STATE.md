@@ -1,5 +1,42 @@
 # Current state
 
+**Channel Copy publishing diagnostics — VERIFYING 2026-12-02:**
+Implemented approved handoff `.agents/handoffs/channel-copy-publishing-diagnostics.md`.
+Publishing errors now retain original causes behind sanitized caller messages;
+queue item attempts get opaque trace IDs carried across RPC and publishing
+stages; bounded, 90-day/100,000-row attempt diagnostics are persisted by
+migration 39 and exposed through owner-scoped copy-item history plus the RTL
+detail UI. Added a safe isolated-destination reproduction procedure and build
+revision output. Focused publishing/channelcopy/RPC/CLI tests, all production
+builds, focused OpenAPI contracts, copy API tests (5/5), queue diagnostics UI
+tests (4/4), and `git diff --check` pass.
+
+Broad validation remains blocked: full Go tests/vet fail to compile on
+pre-existing hardware-network API drift and a runtime fake missing
+`MessagesBefore`; the full gotd suite has a sticker readback failure; web
+typecheck reports unrelated channel-information/hardware-stats errors. Migration
+retention and gateway authorization tests are not separately verified because
+their package suites hit the existing compile drift. No live Telegram
+reproduction occurred; message 3427's cause and delivery outcome remain unknown.
+Do not resend or automatically retry unknown outcomes. Handoff remains
+`VERIFYING`; no production queue/database/destination was modified.
+
+**Channel Copy document incident investigation — root cause unconfirmed 2026-12-02:**
+Inspected source at `f111247` (`origin/main` matches) and recent copy commits.
+`c3fabca` implemented durable copy queueing; `f111247` changed queue continuation,
+unknown-item recovery/UI/OpenAPI and added synthetic publishing-preservation and
+classification tests. Neither commit changed document upload/publish production
+code or reproduced source message 3427. The source shows an important diagnostic
+path: destination worker RPC calls use configured `api.request_timeout` (default
+30s); an RPC timeout/unavailability maps to publish unknown, and the
+classification error drops its underlying cause. Queue persistence then stores
+only `publish_outcome_unknown` plus fixed generic text. The 38.265s interval is
+consistent with a 30s send-RPC deadline plus preceding download/setup and
+finalization, but no stage timings/runtime config/logs were available, so this
+is not a confirmed incident cause. Source metadata, original Telegram error,
+and actual destination presence remain unknown; do not retry or resend.
+No source implementation, database, Telegram state, or queue record was changed.
+
 **Channel Copy unknown-outcome continuation — BLOCKED on document incident evidence 2026-12-01:**
 Implemented approved handoff `.agents/handoffs/channel-copy-unknown-continuation.md`
 for queue behavior: unknown and confirmed-failed items no longer block later

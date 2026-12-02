@@ -17,6 +17,7 @@ import (
 // buildVersion is populated from web/apps/web/package.json by the Makefile or
 // from the release tag supplied to the Docker build.
 var buildVersion = "development"
+var buildRevision = "unknown"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -43,12 +44,13 @@ func main() {
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 
 	app := cli.New(cli.Deps{
-		Lookup:  os.Getenv,
-		Stdin:   os.Stdin,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-		Version: buildVersion,
-		Runtime: runtimeDeps(logger, logw),
+		Lookup:   os.Getenv,
+		Stdin:    os.Stdin,
+		Stdout:   os.Stdout,
+		Stderr:   os.Stderr,
+		Version:  buildVersion,
+		Revision: buildRevision,
+		Runtime:  runtimeDeps(logger, logw),
 	})
 	os.Exit(app.Run(ctx, os.Args[1:]))
 }

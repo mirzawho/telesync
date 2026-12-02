@@ -3521,6 +3521,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/copy-jobs/{operation_id}/messages/{source_message_id}/diagnostics:
+    get:
+      operationId: getChannelCopyItemPublishingDiagnostics
+      tags:
+      - Account Telegram
+      summary: Read bounded publishing-attempt diagnostics for one copy item
+      description: Returns at most 20 recent caller-persisted attempts. Historical attempts without diagnostics are omitted; unobserved values remain null.
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: operation_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: source_message_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 10
+      responses:
+        '200':
+          description: A bounded newest-first diagnostic history, possibly empty for historical items.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelCopyAttemptDiagnosticsEnvelope'
+        4XX:
+          description: Authentication, authorization, or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/copy-jobs/{operation_id}/errors:
     get:
       operationId: listChannelCopyJobErrors
@@ -4947,6 +4988,82 @@ components:
         copied_at:
           type: string
           format: date-time
+        diagnostics:
+          $ref: '#/components/schemas/ChannelCopyAttemptDiagnostics'
+    ChannelCopyAttemptDiagnosticsEnvelope:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/ChannelCopyAttemptDiagnostics'
+        meta:
+          type: object
+    ChannelCopyAttemptDiagnostics:
+      type: object
+      required: [trace_id, attempt, delivery_outcome, last_observed_stage, started_at, stages, media, delivery]
+      properties:
+        trace_id:
+          type: string
+          description: Opaque publishing attempt ID, not the API request ID.
+        attempt:
+          type: integer
+          minimum: 1
+        delivery_outcome:
+          type: string
+          enum: [not_attempted, not_sent, sent, unknown]
+        failed_stage:
+          type: [string, 'null']
+        last_observed_stage:
+          type: string
+        error_origin:
+          type: [string, 'null']
+        underlying_error_code:
+          type: [string, 'null']
+        underlying_error_type:
+          type: [string, 'null']
+        underlying_error_message:
+          type: [string, 'null']
+          description: Sanitized diagnostic text; raw internal error strings are not returned.
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        duration_ms:
+          type: [integer, 'null']
+          minimum: 0
+        stages:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            required: [name, started_at, outcome]
+            properties:
+              name: { type: string }
+              started_at: { type: string, format: date-time }
+              completed_at: { type: [string, 'null'], format: date-time }
+              duration_ms: { type: [integer, 'null'], minimum: 0 }
+              outcome: { type: string }
+        media:
+          type: object
+          properties:
+            type: { type: string }
+            mime_type: { type: string }
+            declared_size_bytes: { type: [integer, 'null'], minimum: 0 }
+            downloaded_bytes: { type: [integer, 'null'], minimum: 0 }
+            uploaded_bytes: { type: [integer, 'null'], minimum: 0 }
+        delivery:
+          type: object
+          properties:
+            publish_invocation_started: { type: [boolean, 'null'] }
+            publish_request_transmitted: { type: [boolean, 'null'] }
+            telegram_response_received: { type: [boolean, 'null'] }
+            telegram_acknowledged: { type: [boolean, 'null'] }
+            destination_message_id: { type: [integer, 'null'], minimum: 1 }
     TelegramChannelCopyOperation:
       type: object
       required:

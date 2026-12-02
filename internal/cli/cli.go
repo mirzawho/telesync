@@ -21,6 +21,8 @@ type Deps struct {
 	Lookup func(string) string
 	// Version is the application version embedded at build time.
 	Version string
+	// Revision is the source revision embedded at build time, when available.
+	Revision string
 	// Stdin is where interactive prompts read; nil means os.Stdin.
 	Stdin  io.Reader
 	Stdout io.Writer
@@ -113,7 +115,7 @@ Usage:
       Read a password from stdin and print an Argon2id hash of it.
 
   telesync version
-      Print the version embedded in this executable.
+      Print the application version and source revision embedded in this executable.
 
   telesync admin [--config <path>]
       Create an administrator account, or reset an existing one: it asks for
@@ -166,7 +168,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		if version == "" {
 			version = "development"
 		}
-		fmt.Fprintf(a.deps.Stdout, "telesync %s\n", version)
+		revision := a.deps.Revision
+		if revision == "" {
+			revision = "unknown"
+		}
+		fmt.Fprintf(a.deps.Stdout, "telesync %s revision=%s\n", version, revision)
 		return 0
 	case "config":
 		if len(args) > 1 && args[1] == "validate" {

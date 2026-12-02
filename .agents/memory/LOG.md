@@ -1,5 +1,54 @@
 # Log (newest last)
 
+## 2026-12-02 — Implement Channel Copy publishing diagnostics
+
+- Implemented the approved
+  `.agents/handoffs/channel-copy-publishing-diagnostics.md`: original error
+  causes survive publishing classification while caller messages stay sanitized;
+  attempt trace IDs cross queue, source/destination RPC, worker, and gotd logs.
+  Added migration 39 for bounded per-item attempt history, latest-summary/API
+  surfaces, RTL history/details, and a safe isolated-destination reproduction
+  procedure. Added build revision reporting. Delivery semantics, timeouts, and
+  media limits were not changed.
+- PASS: focused publishing/channelcopy/RPC/CLI Go suites; `go build ./...`;
+  focused OpenAPI validity/copy contract; frontend copy API diagnostics tests
+  (5/5); queue-detail diagnostics tests (4/4); and `git diff --check`.
+- BLOCKED/FAIL: `go test ./...` and `go vet ./...` encounter pre-existing
+  hardware-network API drift and a runtime fake-interface mismatch. The full
+  gotd suite has a sticker readback test failure; focused document diagnostics
+  passed earlier. Web typecheck has unrelated channel-information/hardware
+  errors. Store migration retention and diagnostics-route authorization are not
+  independently verified because the broader package suites do not compile.
+- No authorized live Telegram reproduction was performed. Message 3427's cause
+  and delivery outcome remain unknown; it was not resent and unknown outcomes
+  remain protected from automatic retry. No production queue/database was
+  changed. Handoff remains `VERIFYING`, not `DONE`.
+
+## 2026-12-02 — Investigate persistent Channel Copy document unknown
+
+- Verified `HEAD` and `origin/main` are `f111247` (`try to fix copy documents`),
+  following `c3fabca` (`fix copy channel queue`). The latter introduced the
+  durable queue; the former only changed unknown continuation/recovery/UI/API
+  behavior and added mocked/synthetic document preservation/error-classification
+  tests. Neither changed document publishing production code or exercised message
+  3427 through a live source-download/destination-upload/Telegram path.
+- The source maps a destination worker RPC timeout or unavailable response to
+  `publish_outcome_unknown`. The RPC client timeout is `api.request_timeout`,
+  whose source default is 30s and which is passed to account worker RPC clients.
+  `classifySend` returns an error containing only the replacement code/message,
+  not the original cause; channel-copy persistence replaces that with a second
+  generic item message. A nil/unrecognized Telegram send result can also become
+  unknown at destination-ID extraction. The supplied 38.265s interval is
+  compatible with a 30s RPC timeout plus earlier source/media work and queue
+  finalization, but does not identify which stage consumed time.
+- No repo log files or SQLite database artifacts were present; no deployment
+  revision/configuration, worker logs, per-stage durations, message metadata, or
+  destination history were available. Therefore original error, exact failed
+  stage, document properties, live deployment version, and actual delivery
+  outcome are unconfirmed. Do not resend the unknown item.
+- No implementation, schema, production database, Telegram state, or queue
+  record changed. Investigation remains open pending sanitized runtime evidence.
+
 ## 2026-12-01 — Implement safe Channel Copy unknown continuation
 
 - Implemented the approved

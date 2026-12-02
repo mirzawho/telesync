@@ -2,12 +2,14 @@ package channelcopy
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +68,9 @@ type Store interface {
 	AdvanceChannelCopyDiscoveryCursor(ctx context.Context, operationID int64, currentID, nextID int) error
 	MarkChannelCopyDiscoveryComplete(ctx context.Context, operationID int64) error
 	ChannelCopyItems(ctx context.Context, operationID int64) ([]channelstore.ChannelCopyItem, error)
+	SaveChannelCopyAttemptDiagnostic(ctx context.Context, diagnostic channelstore.ChannelCopyAttemptDiagnostic) error
+	LatestChannelCopyAttemptDiagnostic(ctx context.Context, operationID int64, sourceMessageID int) (channelstore.ChannelCopyAttemptDiagnostic, bool, error)
+	ChannelCopyAttemptDiagnostics(ctx context.Context, operationID int64, sourceMessageID, limit int) ([]channelstore.ChannelCopyAttemptDiagnostic, error)
 	SetChannelCopyItemOutcomes(ctx context.Context, operationID int64, outcomes []channelstore.ChannelCopyItemOutcome) error
 	SetChannelCopyOperationState(ctx context.Context, operationID int64, status channelstore.ChannelCopyStatus, errorCode, errorMessage string, nextAttempt *time.Time) error
 	StartChannelCopyOperation(ctx context.Context, operationID int64) (bool, error)
@@ -142,16 +147,59 @@ type OperationView struct {
 }
 
 type ItemView struct {
-	SourceMessageID      int        `json:"source_message_id"`
-	DestinationMessageID int        `json:"destination_message_id,omitempty"`
-	SourceDate           string     `json:"source_date,omitempty"`
-	MessageType          string     `json:"message_type,omitempty"`
-	Status               string     `json:"status"`
-	AttemptCount         int        `json:"attempt_count"`
-	LastAttemptAt        *time.Time `json:"last_attempt_at,omitempty"`
-	CopiedAt             *time.Time `json:"copied_at,omitempty"`
-	ErrorCode            string     `json:"error_code,omitempty"`
-	ErrorMessage         string     `json:"error_message,omitempty"`
+	SourceMessageID      int                 `json:"source_message_id"`
+	DestinationMessageID int                 `json:"destination_message_id,omitempty"`
+	SourceDate           string              `json:"source_date,omitempty"`
+	MessageType          string              `json:"message_type,omitempty"`
+	Status               string              `json:"status"`
+	AttemptCount         int                 `json:"attempt_count"`
+	LastAttemptAt        *time.Time          `json:"last_attempt_at,omitempty"`
+	CopiedAt             *time.Time          `json:"copied_at,omitempty"`
+	ErrorCode            string              `json:"error_code,omitempty"`
+	ErrorMessage         string              `json:"error_message,omitempty"`
+	Diagnostics          *AttemptDiagnostics `json:"diagnostics,omitempty"`
+}
+
+type AttemptDiagnostics struct {
+	TraceID           string             `json:"trace_id"`
+	Attempt           int                `json:"attempt"`
+	DeliveryOutcome   string             `json:"delivery_outcome"`
+	FailedStage       *string            `json:"failed_stage"`
+	LastObservedStage string             `json:"last_observed_stage"`
+	ErrorOrigin       *string            `json:"error_origin"`
+	ErrorCode         *string            `json:"underlying_error_code"`
+	ErrorType         *string            `json:"underlying_error_type"`
+	ErrorMessage      *string            `json:"underlying_error_message"`
+	StartedAt         time.Time          `json:"started_at"`
+	CompletedAt       *time.Time         `json:"completed_at"`
+	DurationMS        *int64             `json:"duration_ms"`
+	Stages            []DiagnosticStage  `json:"stages"`
+	Media             DiagnosticMedia    `json:"media"`
+	Delivery          DiagnosticDelivery `json:"delivery"`
+}
+
+type DiagnosticStage struct {
+	Name        string     `json:"name"`
+	StartedAt   time.Time  `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+	DurationMS  *int64     `json:"duration_ms"`
+	Outcome     string     `json:"outcome"`
+}
+
+type DiagnosticMedia struct {
+	Type              string `json:"type"`
+	MIMEType          string `json:"mime_type,omitempty"`
+	DeclaredSizeBytes *int64 `json:"declared_size_bytes"`
+	DownloadedBytes   *int64 `json:"downloaded_bytes"`
+	UploadedBytes     *int64 `json:"uploaded_bytes"`
+}
+
+type DiagnosticDelivery struct {
+	PublishInvocationStarted  *bool `json:"publish_invocation_started"`
+	PublishRequestTransmitted *bool `json:"publish_request_transmitted"`
+	TelegramResponseReceived  *bool `json:"telegram_response_received"`
+	TelegramAcknowledged      *bool `json:"telegram_acknowledged"`
+	DestinationMessageID      *int  `json:"destination_message_id"`
 }
 
 type Error struct {
@@ -445,12 +493,43 @@ func (s *Service) Items(ctx context.Context, userID int64, publicID, status stri
 			MessageType: item.MessageType, LastAttemptAt: item.LastAttemptAt, CopiedAt: item.CopiedAt,
 			ErrorCode: item.LastErrorCode, ErrorMessage: item.LastErrorMessage,
 		}
+		if diagnostic, found, err := s.store.LatestChannelCopyAttemptDiagnostic(ctx, op.ID, item.SourceMessageID); err != nil {
+			return nil, 0, true, err
+		} else if found {
+			var decoded AttemptDiagnostics
+			if err := json.Unmarshal([]byte(diagnostic.DiagnosticsJSON), &decoded); err == nil {
+				view.Diagnostics = &decoded
+			}
+		}
 		if !item.SourceDate.IsZero() {
 			view.SourceDate = item.SourceDate.UTC().Format(time.RFC3339)
 		}
 		out = append(out, view)
 	}
 	return out, total, true, nil
+}
+
+// AttemptDiagnostics returns the newest bounded diagnostic history for an
+// owned copy item. Missing historical records are represented by an empty list.
+func (s *Service) AttemptDiagnostics(ctx context.Context, userID int64, publicID string,
+	sourceMessageID, limit int) ([]AttemptDiagnostics, bool, error) {
+	op, found, err := s.store.ChannelCopyOperationFor(ctx, userID, publicID)
+	if err != nil || !found {
+		return nil, found, err
+	}
+	records, err := s.store.ChannelCopyAttemptDiagnostics(ctx, op.ID, sourceMessageID, limit)
+	if err != nil {
+		return nil, true, err
+	}
+	out := make([]AttemptDiagnostics, 0, len(records))
+	for _, record := range records {
+		var diagnostic AttemptDiagnostics
+		if err := json.Unmarshal([]byte(record.DiagnosticsJSON), &diagnostic); err != nil {
+			return nil, true, fmt.Errorf("decode persisted copy diagnostics: %w", err)
+		}
+		out = append(out, diagnostic)
+	}
+	return out, true, nil
 }
 
 func (s *Service) Pause(ctx context.Context, userID int64, publicID string) (channelstore.ChannelCopyOperation, bool, error) {
@@ -780,6 +859,11 @@ func (s *Service) copyItemBatch(ctx context.Context, job automation.Job, actor p
 			req.RandomIDs[item.SourceMessageID] = item.RandomID
 		}
 		req.RandomID = req.RandomIDs[req.Source.MessageID]
+		attemptStarted := s.now().UTC()
+		traceID, err := newAttemptTraceID()
+		if err != nil {
+			return s.retryOperation(ctx, job, op, err, "copy_diagnostics_error")
+		}
 		sending := make([]channelstore.ChannelCopyItemOutcome, 0, len(active))
 		for _, item := range active {
 			sending = append(sending, channelstore.ChannelCopyItemOutcome{
@@ -789,22 +873,41 @@ func (s *Service) copyItemBatch(ctx context.Context, job automation.Job, actor p
 		if err := s.store.SetChannelCopyItemOutcomes(ctx, op.ID, sending); err != nil {
 			return s.retryOperation(ctx, job, op, err, "copy_store_error")
 		}
-		result, publishErr := s.publisher.PublishTelegram(ctx, actor, "", req)
+		publishStarted := s.now().UTC()
+		attemptCtx := rpc.WithPublishingTraceID(ctx, traceID)
+		if err := s.saveAttemptDiagnostics(attemptCtx, op, active, messages, traceID, attemptStarted, publishStarted,
+			"not_attempted", "publishing_call", nil, nil, nil, nil); err != nil {
+			return s.retryOperation(ctx, job, op, err, "copy_diagnostics_error")
+		}
+		result, publishErr := s.publisher.PublishTelegram(attemptCtx, actor, "", req)
 		if publishErr != nil {
 			code := publishing.CodeOf(publishErr)
+			failedStage := diagnosticFailureStage(code, publishErr)
 			if code == publishing.CodePublishUnknown {
 				if err := s.setGroupOutcome(ctx, op, active, nil, channelstore.ChannelCopyItemUnknown,
 					publishing.CodePublishUnknown); err != nil {
 					return s.retryOperation(ctx, job, op, err, "copy_store_error")
 				}
+				if err := s.saveAttemptDiagnostics(ctx, op, active, messages, traceID, attemptStarted, publishStarted,
+					"unknown", failedStage, publishErr, nil, nil, nil); err != nil {
+					return s.retryOperation(ctx, job, op, err, "copy_diagnostics_error")
+				}
 				i = groupEnd
 				continue
 			}
 			if retryablePublish(code) {
+				if err := s.saveAttemptDiagnostics(ctx, op, active, messages, traceID, attemptStarted, publishStarted,
+					"not_sent", failedStage, publishErr, nil, nil, nil); err != nil {
+					return s.retryOperation(ctx, job, op, err, "copy_diagnostics_error")
+				}
 				return s.retryOperation(ctx, job, op, publishErr, code, active)
 			}
 			if err := s.setGroupOutcome(ctx, op, active, nil, channelstore.ChannelCopyItemFailed, code); err != nil {
 				return s.retryOperation(ctx, job, op, err, "copy_store_error")
+			}
+			if err := s.saveAttemptDiagnostics(ctx, op, active, messages, traceID, attemptStarted, publishStarted,
+				"not_sent", failedStage, publishErr, nil, nil, nil); err != nil {
+				return s.retryOperation(ctx, job, op, err, "copy_diagnostics_error")
 			}
 			i = groupEnd
 			continue
@@ -815,6 +918,11 @@ func (s *Service) copyItemBatch(ctx context.Context, job automation.Job, actor p
 				if err := s.setGroupOutcome(ctx, op, active, nil, channelstore.ChannelCopyItemUnknown,
 					publishing.CodePublishUnknown); err != nil {
 					return s.retryOperation(ctx, job, op, err, "copy_store_error")
+				}
+				cause := errors.New("destination_message_id_missing")
+				if err := s.saveAttemptDiagnostics(ctx, op, active, messages, traceID, attemptStarted, publishStarted,
+					"unknown", "destination_message_id_extract", cause, nil, nil, nil); err != nil {
+					return s.retryOperation(ctx, job, op, err, "copy_diagnostics_error")
 				}
 				i = groupEnd
 				continue
@@ -830,11 +938,24 @@ func (s *Service) copyItemBatch(ctx context.Context, job automation.Job, actor p
 				publishing.CodePublishUnknown); err != nil {
 				return s.retryOperation(ctx, job, op, err, "copy_store_error")
 			}
+			cause := errors.New("destination_message_id_missing")
+			if err := s.saveAttemptDiagnostics(ctx, op, active, messages, traceID, attemptStarted, publishStarted,
+				"unknown", "destination_message_id_extract", cause, nil, nil, nil); err != nil {
+				return s.retryOperation(ctx, job, op, err, "copy_diagnostics_error")
+			}
 			i = groupEnd
 			continue
 		}
 		if err := s.setGroupOutcome(ctx, op, active, destinations, channelstore.ChannelCopyItemSent, ""); err != nil {
 			return s.retryOperation(ctx, job, op, err, "copy_store_error")
+		}
+		var confirmedDestinationID *int
+		if len(destinations) == 1 {
+			confirmedDestinationID = intPtr(destinations[0])
+		}
+		if err := s.saveAttemptDiagnostics(ctx, op, active, messages, traceID, attemptStarted, publishStarted,
+			"sent", "", nil, boolPtr(true), boolPtr(true), confirmedDestinationID); err != nil {
+			return s.retryOperation(ctx, job, op, err, "copy_diagnostics_error")
 		}
 		i = groupEnd
 	}
@@ -891,6 +1012,193 @@ func (s *Service) setGroupOutcome(ctx context.Context, op channelstore.ChannelCo
 	}
 	return s.store.SetChannelCopyItemOutcomes(ctx, op.ID, outcomes)
 }
+
+func newAttemptTraceID() (string, error) {
+	var bytes [16]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		return "", fmt.Errorf("generate publishing trace id: %w", err)
+	}
+	return hex.EncodeToString(bytes[:]), nil
+}
+
+func (s *Service) saveAttemptDiagnostics(ctx context.Context, op channelstore.ChannelCopyOperation,
+	items []channelstore.ChannelCopyItem, messages []rpc.Message, traceID string, started, publishStarted time.Time,
+	deliveryOutcome, stage string, cause error, transmitted, acknowledged *bool, destinationID *int) error {
+	now := s.now().UTC()
+	finished := cause != nil || deliveryOutcome == "sent" || deliveryOutcome == "not_sent" ||
+		(deliveryOutcome == "unknown" && stage != "publishing_call")
+	diagnostic := AttemptDiagnostics{
+		TraceID: traceID, DeliveryOutcome: deliveryOutcome, LastObservedStage: "queue_item_claim",
+		StartedAt: started, Stages: []DiagnosticStage{},
+		Delivery: DiagnosticDelivery{
+			PublishInvocationStarted:  publishInvocationEvidence(deliveryOutcome, stage),
+			PublishRequestTransmitted: transmitted,
+			TelegramResponseReceived:  acknowledged,
+			TelegramAcknowledged:      acknowledged,
+			DestinationMessageID:      destinationID,
+		},
+	}
+	if len(items) > 0 {
+		diagnostic.Attempt = items[0].AttemptCount + 1
+	}
+	if len(messages) > 0 && messages[0].Media != nil {
+		media := messages[0].Media
+		diagnostic.Media.Type = media.Type
+		diagnostic.Media.MIMEType = media.MimeType
+		if media.Size > 0 {
+			diagnostic.Media.DeclaredSizeBytes = int64Ptr(media.Size)
+		}
+	}
+	claimDuration := publishStarted.Sub(started).Milliseconds()
+	diagnostic.Stages = append(diagnostic.Stages, DiagnosticStage{
+		Name: "queue_item_claim", StartedAt: started, CompletedAt: &publishStarted,
+		DurationMS: &claimDuration, Outcome: "completed",
+	})
+	if finished {
+		pubStage := DiagnosticStage{Name: "publishing_call", StartedAt: publishStarted}
+		completed := now
+		duration := completed.Sub(started).Milliseconds()
+		publishDuration := completed.Sub(publishStarted).Milliseconds()
+		diagnostic.CompletedAt = &completed
+		diagnostic.DurationMS = &duration
+		diagnostic.LastObservedStage = stage
+		pubStage.CompletedAt = &completed
+		pubStage.DurationMS = &publishDuration
+		if cause != nil {
+			pubStage.Outcome = "failed"
+			origin := diagnosticOrigin(stage)
+			diagnostic.FailedStage = &stage
+			diagnostic.ErrorOrigin = &origin
+			diagnostic.ErrorType = stringPtr(reflect.TypeOf(technicalCause(cause)).String())
+			code, safeMessage := safeTechnicalError(cause)
+			diagnostic.ErrorCode = &code
+			diagnostic.ErrorMessage = &safeMessage
+		} else {
+			pubStage.Outcome = deliveryOutcome
+		}
+		diagnostic.Stages = append(diagnostic.Stages, pubStage)
+	}
+	for _, item := range items {
+		itemDiagnostic := diagnostic
+		itemDiagnostic.Attempt = item.AttemptCount + 1
+		encoded, err := json.Marshal(itemDiagnostic)
+		if err != nil {
+			return fmt.Errorf("encode publishing diagnostics: %w", err)
+		}
+		record := channelstore.ChannelCopyAttemptDiagnostic{
+			OperationID: op.ID, SourceMessageID: item.SourceMessageID,
+			AttemptNumber: item.AttemptCount + 1, TraceID: traceID,
+			StartedAt: started, DiagnosticsJSON: string(encoded),
+		}
+		if itemDiagnostic.CompletedAt != nil {
+			record.CompletedAt = itemDiagnostic.CompletedAt
+		}
+		if err := s.store.SaveChannelCopyAttemptDiagnostic(ctx, record); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func publishInvocationEvidence(outcome, stage string) *bool {
+	switch {
+	case outcome == "not_attempted":
+		return boolPtr(false)
+	case outcome == "sent", stage == "destination_message_id_extract":
+		return boolPtr(true)
+	case stage == "source_message_fetch", stage == "source_media_download",
+		stage == "source_media_buffer", stage == "source_media_download_or_buffer",
+		stage == "channel_store_read":
+		return boolPtr(false)
+	default:
+		return nil
+	}
+}
+
+func technicalCause(err error) error {
+	var withCause interface{ Cause() error }
+	if errors.As(err, &withCause) && withCause.Cause() != nil {
+		return withCause.Cause()
+	}
+	return err
+}
+
+func safeTechnicalError(err error) (string, string) {
+	cause := technicalCause(err)
+	switch {
+	case errors.Is(cause, context.DeadlineExceeded):
+		return "deadline_exceeded", "The operation exceeded a context deadline."
+	case errors.Is(cause, context.Canceled):
+		return "context_canceled", "The operation was canceled."
+	case errors.Is(cause, rpc.ErrTimeout):
+		return "worker_timeout", "The worker request timed out; delivery may be uncertain."
+	case errors.Is(cause, rpc.ErrUnavailable):
+		return "worker_unavailable", "The worker did not return a usable response."
+	case errors.Is(cause, rpc.ErrMediaTooLarge):
+		return "media_too_large", "The source media exceeded the configured transfer limit."
+	}
+	var coded *rpc.Error
+	if errors.As(cause, &coded) {
+		code := coded.Code
+		if len(code) == 0 || len(code) > 64 {
+			return "worker_error", "The worker returned a classified error."
+		}
+		for _, r := range code {
+			if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '_' {
+				return "worker_error", "The worker returned a classified error."
+			}
+		}
+		return code, "The worker returned a classified error."
+	}
+	if cause != nil && cause.Error() == "destination_message_id_missing" {
+		return "destination_message_id_missing", "The publishing response did not contain a destination message ID."
+	}
+	return "publishing_failed", "The publishing operation failed; inspect correlated worker diagnostics."
+}
+
+func diagnosticFailureStage(code string, err error) string {
+	var stage interface{ FailureStage() string }
+	if errors.As(err, &stage) && stage.FailureStage() != "" {
+		return stage.FailureStage()
+	}
+	switch code {
+	case publishing.CodePublishSourceMissing, publishing.CodePublishSourceMessageMissing:
+		return "source_message_fetch"
+	case publishing.CodePublishSourceMedia, publishing.CodePublishMediaTooLarge:
+		return "source_media_download_or_buffer"
+	case publishing.CodePublishUnknown:
+		if errors.Is(technicalCause(err), rpc.ErrTimeout) ||
+			errors.Is(technicalCause(err), rpc.ErrUnavailable) ||
+			errors.Is(technicalCause(err), context.DeadlineExceeded) {
+			return "destination_rpc_request"
+		}
+		return "telegram_publish_or_response"
+	default:
+		return "destination_rpc_request"
+	}
+}
+
+func diagnosticOrigin(stage string) string {
+	switch stage {
+	case "source_message_fetch", "source_media_download", "source_media_buffer":
+		return "source_worker_rpc"
+	case "channel_store_read":
+		return "channel_store"
+	case "destination_rpc_request":
+		return "destination_worker_rpc"
+	case "telegram_publish_or_response":
+		return "telegram_adapter"
+	case "destination_message_id_extract":
+		return "publishing_result"
+	default:
+		return "publishing_service"
+	}
+}
+
+func boolPtr(value bool) *bool       { return &value }
+func intPtr(value int) *int          { return &value }
+func int64Ptr(value int64) *int64    { return &value }
+func stringPtr(value string) *string { return &value }
 
 func (s *Service) retryOperation(ctx context.Context, job automation.Job, op channelstore.ChannelCopyOperation,
 	cause error, code string, items ...[]channelstore.ChannelCopyItem) error {

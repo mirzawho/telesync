@@ -6,11 +6,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
+	"reflect"
 	"strings"
+	"time"
 
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"github.com/mirza/telesync/internal/rpc"
 
 	"github.com/mirza/telesync/internal/tgapi"
 )
@@ -49,7 +53,20 @@ func (m *Manager) SendMessage(ctx context.Context, ref tgapi.ChannelRef, req tga
 		updates tg.UpdatesClass
 	)
 	if req.Media != nil {
+		traceID := rpc.PublishingTraceID(ctx)
+		uploadStarted := time.Now()
+		logPublishingEvent(traceID, "publishing.telegram.media_upload.started",
+			"stage", "destination_media_upload",
+			"media_type", req.Media.Kind, "declared_bytes", len(req.Media.Data))
 		file, err := uploader.NewUploader(api).FromBytes(ctx, req.Media.Name, req.Media.Data)
+		uploadOutcome := "completed"
+		if err != nil {
+			uploadOutcome = "failed"
+		}
+		logPublishingEvent(traceID, "publishing.telegram.media_upload.completed",
+			"stage", "destination_media_upload",
+			"outcome", uploadOutcome, "duration_ms", time.Since(uploadStarted).Milliseconds(),
+			"uploaded_bytes", len(req.Media.Data), "error_type", fmt.Sprintf("%T", err))
 		if err != nil {
 			return tgapi.SendResult{}, classifySendError(err)
 		}
@@ -57,6 +74,10 @@ func (m *Manager) SendMessage(ctx context.Context, ref tgapi.ChannelRef, req tga
 		if err != nil {
 			return tgapi.SendResult{}, err
 		}
+		publishStarted := time.Now()
+		logPublishingEvent(traceID, "publishing.telegram.send.started",
+			"stage", "telegram_publish",
+			"rpc_method", "messages.sendMedia")
 		updates, err = api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
 			Peer:     peer,
 			Media:    input,
@@ -65,6 +86,14 @@ func (m *Manager) SendMessage(ctx context.Context, ref tgapi.ChannelRef, req tga
 			Entities: entities,
 			Silent:   req.Silent,
 		})
+		publishOutcome := "response_received"
+		if err != nil {
+			publishOutcome = "failed"
+		}
+		logPublishingEvent(traceID, "publishing.telegram.send.completed",
+			"stage", "telegram_publish", "outcome", publishOutcome,
+			"duration_ms", time.Since(publishStarted).Milliseconds(),
+			"response_type", diagnosticType(updates), "error_type", fmt.Sprintf("%T", err))
 	} else {
 		updates, err = api.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
 			Peer:      peer,
@@ -80,6 +109,10 @@ func (m *Manager) SendMessage(ctx context.Context, ref tgapi.ChannelRef, req tga
 	}
 
 	sent := sentMessageOf(updates, req.Text)
+	logPublishingEvent(rpc.PublishingTraceID(ctx), "publishing.telegram.response.parsed",
+		"stage", "telegram_response_parse",
+		"response_type", diagnosticType(updates), "message_found", sent != nil,
+		"message_id_extracted", sent != nil && sent.ID > 0)
 	if req.Media != nil && req.Media.Kind == tgapi.SendMediaSticker {
 		if sent == nil {
 			return tgapi.SendResult{}, tgapi.ErrSendOutcomeUnknown
@@ -109,6 +142,23 @@ func (m *Manager) SendMessage(ctx context.Context, ref tgapi.ChannelRef, req tga
 		result.Message = &normalized
 	}
 	return result, nil
+}
+
+func diagnosticType(value any) string {
+	if value == nil {
+		return "unknown"
+	}
+	return reflect.TypeOf(value).String()
+}
+
+func logPublishingEvent(traceID, event string, attributes ...any) {
+	if traceID == "" {
+		return
+	}
+	args := make([]any, 0, len(attributes)+2)
+	args = append(args, "trace_id", traceID)
+	args = append(args, attributes...)
+	slog.Info(event, args...)
 }
 
 func verifyStickerResult(sent *tg.Message) error {
