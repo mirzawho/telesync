@@ -5659,3 +5659,126 @@ regression in `.agents/handoffs/durable-media-transfers.md`. Existing focused
 RPC, channel-copy, publishing and automation-queue suites passed before the new
 test. Graphify is stale; full discovery and comprehensive tests remain open.
 No production code or live Telegram data changed.
+# 2026-12-03 — Document copy deadline investigation
+
+Refreshed the code graph at `3994f63`; identified distinct manual gateway,
+RPC client and worker socket deadlines. Added a partial real-uploader multipart
+RPC Red: `go test ./internal/rpc -run '^TestProgressingMediaUploadOutlivesOrdinaryRPCBudget$' -count=1 -v`
+failed after eight acknowledged parts with HTTP Client.Timeout. The synthetic
+uploader size/name matrix passed with
+`go test ./internal/rpc -run '^TestPinnedUploaderDocumentSizesAndNames$' -count=1 -v`.
+The end-to-end production path, incident timer and actual APK remain unverified;
+handoff `.agents/handoffs/fix-document-copy-rpc-deadline.md` is BLOCKED.
+# 2026-12-03 — Connected publishing deadline preparation
+
+Added a real publishing → RPC → worker → gotd/tgtest regression: short-budget
+case fails after eight part responses, long-budget control succeeds. Four
+exact-28,023,134-byte synthetic MIME/name cases passed through big-file upload
+and persisted result; actual APK not tested. A delayed sendMedia response is
+unknown and does not replay; worker upload rejection invokes no sendMedia.
+Misleading failed-upload telemetry is independently Red. Explicit RPC
+cancellation and isolated response-header/write-socket deadline controls passed.
+Gateway tests fail to compile on existing hardware test API mismatch. Handoff
+remains BLOCKED pending stall, shutdown and real manual/bulk entry-point tests
+and a finalized bounded-progress contract; no production code changed.
+# 2026-12-03 — Document-copy remaining boundaries
+
+Specified worker progress/inactivity, flood-wait, media-RPC and context/server
+contracts in `.agents/handoffs/fix-document-copy-rpc-deadline.md`. Actual
+account manual route is Red after two simulated progress events; explicit
+request cancellation passes. Bulk copy handler progress/cancellation and
+existing queue lease-loss controls pass with synthetic collaborators. Actual
+worker Serve shutdown is Red for in-flight media cancellation. Tagged proposed
+guard/worker server and stalled-upload integration tests await missing APIs and
+have not run. Test-only gateway hardware fixture now skips the unavailable
+network-counter feature; account gateway test compiles and passes. Original
+RPC and connected regressions still fail as expected. No production behavior
+changed; handoff remains BLOCKED pending connected lifecycle and safety tests.
+# 2026-12-03 — Document-copy handoff readiness audit
+
+Separated executed Reds/controls, missing-API contract tests, unwritten tests,
+environment failure and skipped hardware coverage in the existing handoff.
+Confirmed current synchronous manual route does not satisfy accepted background
+work surviving disconnect; current durable records lack manual edited request
+payload. Connected queue ownership-loss cancellation passed, connected worker
+shutdown failed as intended, ordinary health timeout passed, unsupported media
+deadline controller failed as intended, and real socket pre-acceptance
+disconnect control passed. `-gcflags=all=-e` exhaustive diagnostic could not
+write harness output due to no space; no passing result claimed. Handoff remains
+BLOCKED on the specific durable manual acceptance contract and unwritten safety
+tests, not on missing APIs by themselves. No production code changed.
+# 2026-12-03 — Scope active upload deadline repair
+
+User deferred durable manual acceptance; current synchronous API retains
+disconnect cancellation. Recorded future edited-request persistence gap in
+the durable-media design. Connected queue-parent shutdown cancellation passed;
+ordinary worker-server deadline contract test is written behind existing missing
+seam. Old RPC client passed newly added unresponsive-worker and stalled-body
+bounded-wait controls by its existing short total timeout. Exact replacement
+stall detection remains an in-scope gap: removing both timeouts without an
+alternative can hang, but keeping generic response timeout kills healthy uploads.
+No production behavior changed; focused handoff remains BLOCKED pending this
+contract and connected daemon/watchdog cleanup coverage.
+
+## 2026-12-03 — Proportionate agent workflows
+
+- Updated agent instructions for authorized bounded Direct Change, proportionate
+  discovery and TDD, and the separate high-risk preparation/approval path.
+- `git diff --check` passed; application tests and build were not run for this
+  instruction-only amendment. No application behavior or live data changed.
+
+## 2026-12-03 — Document-copy Direct Change, incomplete
+
+- Reproduced connected upload timeout after eight of 24 parts, manual request
+  deadline, unsupported response controller and connected worker-shutdown reds.
+  Corrected upload logs to use gotd acknowledged progress and tied worker HTTP
+  request contexts to server shutdown. Telemetry and simulated shutdown
+  regressions now pass; connected shutdown and both deadline regressions remain
+  red. The required progress watchdog, media transport policy, FLOOD_WAIT
+  handling and final-send bound are not implemented.
+- `go build ./...`, worker package tests and focused race tests pass.
+  `go test ./...` fails with the above regressions and unrelated existing test
+  failures; runtime, channelstore and telemetry tests fail to compile.
+  `go vet ./...` fails on the same compilation issues. The tagged watchdog
+  contract fails to compile due to missing implementation APIs.
+- No historical unknown operation was retried and no live Telegram transfer
+  was performed. Synchronous manual operations remain non-durable.
+# 2026-12-03 — document-copy Direct Change continuation
+
+The connected ordinary-budget upload remains red at eight of 24 parts; no
+media RPC timeout was removed. Account manual copy now preserves the request
+lifecycle past lookup; focused progress and disconnect tests pass. A
+worker-owned two-minute unique-ack watchdog and flood-wait interception are
+wired into gotd single-media sends, with a private pre-publication inactivity
+code and focused/connected tests. Controlled shutdown was diagnosed using an
+HTTP-context observer and a goroutine dump: the test server's blocked part
+handler prevented gotd's dropRPC write over net.Pipe. The fixture now withholds
+the response without blocking reads and the original 400ms assertion passes.
+Focused race tests and production build pass; full suite and vet fail as
+described in STATE. No live copy or production data change.
+# 2026-12-03 — media execution deadline repair
+
+The private single-media RPC now uses a dedicated immutable transport and
+tracked framed liveness, independent acknowledged-part inactivity, and a
+bounded final-publication acknowledgement. Added gateway copy write-deadline
+handling and daemon lifecycle parent; ordinary control deadlines remain.
+Connected ordinary-budget upload now passes all 24 acknowledgements; stalled
+worker/body/upload, supported and unsupported deadline control, shutdown,
+ownership loss, no-send and no-replay controls pass. Full connected document
+fixture matrix passes, as do focused races and production build. Full suite and
+vet retain previously observed failures, with no new named failing tests in
+comparison. Live APK copying has not been verified.
+# 2026-12-03 — document-copy final validation
+
+Connected explicit sendMedia rejection demonstrated a shadowed error could be
+returned as success. Fixed the shadow and preserved specific classifications
+only for recognized directly received Telegram rejections; uncertain transport
+and malformed/no-message-ID media results remain unknown. Converted the
+flaky short watchdog progress test to Go synctest virtual time. Watchdog suite
+passed 20 repetitions; connected deadline/safety/lifecycle set passed three;
+focused race sets passed three. Adjusted three fake successful RPC send results
+to carry message IDs. Build, targeted vet, formatting and diff checks pass.
+Prior full-suite artifacts remain the baseline; no new full suite run in this
+finalization. Manual copy lacks bulk attempt trace IDs, so exact stage and
+acknowledged-byte evidence is not guaranteed for a manual live attempt. No live
+copy, deployment, commit, push or production database operation was performed.

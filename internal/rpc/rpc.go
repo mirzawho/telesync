@@ -109,6 +109,7 @@ const (
 	// implement.
 	CodeSendUnsupported    = "send_unsupported"
 	CodeSendOutcomeUnknown = "send_outcome_unknown"
+	CodeUploadInactivity   = "upload_inactivity"
 	// CodeMediaTooLarge means the attachment is above the transfer limit.
 	CodeMediaTooLarge = "media_too_large"
 	// CodeMessageTooLong means the text is above the destination's limit.
@@ -149,6 +150,7 @@ var (
 	// ErrSendUnsupported means this content cannot be sent there.
 	ErrSendUnsupported    = errors.New("rpc: this content cannot be sent to the destination")
 	ErrSendOutcomeUnknown = errors.New("rpc: the destination send result could not be verified")
+	ErrUploadInactivity   = errors.New("rpc: telegram upload inactivity")
 	// ErrMediaTooLarge means the attachment is above the transfer limit.
 	ErrMediaTooLarge = errors.New("rpc: the attachment is too large to send")
 	// ErrMessageTooLong means the text is above the destination's limit.
@@ -771,6 +773,8 @@ func classify(err error) (*Error, int) {
 	case errors.Is(err, ErrSendUnsupported):
 		return NewError(CodeSendUnsupported, "This content cannot be sent to that destination.", 0),
 			http.StatusBadRequest
+	case errors.Is(err, ErrUploadInactivity):
+		return NewError(CodeUploadInactivity, "The media upload stopped before publication.", 0), http.StatusServiceUnavailable
 	case errors.Is(err, ErrSendOutcomeUnknown):
 		return NewError(CodeSendOutcomeUnknown,
 				"The destination send result could not be verified; inspect the destination before retrying.", 0),
@@ -813,6 +817,8 @@ func statusForCode(code string) int {
 	case CodeNeedsAuth:
 		return http.StatusConflict
 	case CodeNotConnected:
+		return http.StatusServiceUnavailable
+	case CodeUploadInactivity:
 		return http.StatusServiceUnavailable
 	case CodeChannelNotFound, CodeNotFound, CodeNoAvatar:
 		return http.StatusNotFound
@@ -861,6 +867,8 @@ func (e *Error) wire() error {
 		return errors.Join(e, ErrMessageDeleteForbidden)
 	case CodeSendUnsupported:
 		return errors.Join(e, ErrSendUnsupported)
+	case CodeUploadInactivity:
+		return errors.Join(e, ErrUploadInactivity)
 	case CodeSendOutcomeUnknown:
 		return errors.Join(e, ErrSendOutcomeUnknown)
 	case CodeMediaTooLarge:
@@ -1051,9 +1059,31 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, out)
 	case path == "/messages":
+		if r.Header.Get(mediaExecutionHeader) != "" {
+			controller := http.NewResponseController(w)
+			if err := controller.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
+				h.fail(w, NewError(CodeInternal, "Media deadline control is unavailable.", 0))
+				return
+			}
+			r.Body = &mediaBodyReader{ReadCloser: r.Body, controller: controller}
+		}
 		req, ok := h.decodeSend(w, r)
 		if !ok {
 			return
+		}
+		if req.Media != nil {
+			if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+				h.fail(w, NewError(CodeInternal, "Media deadline control is unavailable.", 0))
+				return
+			}
+			if r.Header.Get(mediaExecutionHeader) != "" {
+				if err := http.NewResponseController(w).SetReadDeadline(time.Time{}); err != nil {
+					h.fail(w, NewError(CodeInternal, "Media deadline control is unavailable.", 0))
+					return
+				}
+				h.serveMediaExecution(w, r, req)
+				return
+			}
 		}
 		started := time.Now()
 		traceID := PublishingTraceID(r.Context())
@@ -1770,6 +1800,7 @@ type Client struct {
 	socketPath string
 	timeout    time.Duration
 	http       *http.Client
+	media      *http.Client
 	// stream is the client for calls whose answer is a body to read, not a
 	// document to decode. Its own timeout is zero because a 60 MB attachment
 	// legitimately takes longer than any per-request budget: the caller's
@@ -1797,10 +1828,24 @@ func NewClientWithDialer(dial DialFunc, timeout time.Duration) *Client {
 		IdleConnTimeout:       30 * time.Second,
 		ResponseHeaderTimeout: timeout,
 	}
+	mediaTransport := &http.Transport{
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: timeout,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			conn, err := dial(dialCtx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &mediaWriteConn{Conn: conn, timeout: timeout}, nil
+		},
+	}
 	return &Client{
 		timeout: timeout,
 		http:    &http.Client{Transport: transport, Timeout: timeout},
 		stream:  &http.Client{Transport: transport},
+		media:   &http.Client{Transport: mediaTransport},
 	}
 }
 
@@ -1808,6 +1853,7 @@ func NewClientWithDialer(dial DialFunc, timeout time.Duration) *Client {
 func (c *Client) Close() {
 	if c != nil && c.http != nil {
 		c.http.CloseIdleConnections()
+		c.media.CloseIdleConnections()
 	}
 }
 

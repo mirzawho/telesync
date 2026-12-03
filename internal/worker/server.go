@@ -89,12 +89,25 @@ func isLive(path string) (bool, error) {
 //
 // The server is never exposed on TCP: ln is a Unix listener created by Listen.
 func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
+	return ServeWithOptions(ctx, ln, handler, ServerTimeouts{
+		ReadHeader: 5 * time.Second, Read: 15 * time.Second,
+		Write: 60 * time.Second, Idle: 60 * time.Second,
+	})
+}
+
+// ServerTimeouts specifies socket deadlines, including for controlled tests.
+type ServerTimeouts struct {
+	ReadHeader, Read, Write, Idle time.Duration
+}
+
+func ServeWithOptions(ctx context.Context, ln net.Listener, handler http.Handler, timeouts ServerTimeouts) error {
 	srv := &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: timeouts.ReadHeader,
+		ReadTimeout:       timeouts.Read,
+		WriteTimeout:      timeouts.Write,
+		IdleTimeout:       timeouts.Idle,
 	}
 
 	errCh := make(chan error, 1)

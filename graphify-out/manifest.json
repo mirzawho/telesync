@@ -194,9 +194,9 @@
     "semantic_hash": ""
   },
   "internal/channelstore/migrate.go": {
-    "mtime": 1796215319.0,
-    "seen": 1796219939.82393,
-    "ast_hash": "6010218eb8ecc23478881498913263f2",
+    "mtime": 1796238077.0,
+    "seen": 1796249780.333416,
+    "ast_hash": "66c30c488b3029990cd0601c2d24d15d",
     "semantic_hash": ""
   },
   "internal/channelstore/permission.go": {
@@ -1940,9 +1940,9 @@
     "semantic_hash": "ec872e993b7ce3b78fe5e4a3548ef23d"
   },
   "internal/automation/automation.go": {
-    "mtime": 1795975221.0,
-    "seen": 1796219939.822948,
-    "ast_hash": "7e391dac7b67ee38b925295694fba644",
+    "mtime": 1796239891.0,
+    "seen": 1796249780.331563,
+    "ast_hash": "321ef53896a099a74c0ac9b0ab99ed27",
     "semantic_hash": ""
   },
   "internal/automation/events/events.go": {
@@ -2042,15 +2042,15 @@
     "semantic_hash": ""
   },
   "internal/automation/queue/queue.go": {
-    "mtime": 1795711450.0,
-    "seen": 1796219939.823104,
-    "ast_hash": "05ab9f7afa981912e50ebe3d5a9363e8",
+    "mtime": 1796239506.0,
+    "seen": 1796249780.332032,
+    "ast_hash": "79e74c3a3e4b2dfb65d58ae43c70fbf8",
     "semantic_hash": ""
   },
   "internal/automation/queue/queue_test.go": {
-    "mtime": 1796219607.0,
-    "seen": 1796219939.823105,
-    "ast_hash": "0a060529b4c662787e156b4c94775e1e",
+    "mtime": 1796238430.0,
+    "seen": 1796249780.332033,
+    "ast_hash": "8a33b1c9a5431982ab2c64682fc7dd58",
     "semantic_hash": ""
   },
   "internal/automation/records.go": {
@@ -2228,15 +2228,15 @@
     "semantic_hash": ""
   },
   "internal/channelstore/automation_jobs.go": {
-    "mtime": 1795711429.0,
-    "seen": 1796219939.823646,
-    "ast_hash": "17a6706fb6369ac0344f9d4b0922fabd",
+    "mtime": 1796240955.0,
+    "seen": 1796249780.33289,
+    "ast_hash": "d34fdcf0dce910678201dffac57f82df",
     "semantic_hash": ""
   },
   "internal/channelstore/automation_jobs_test.go": {
-    "mtime": 1794643314.0,
-    "seen": 1795684093.648204,
-    "ast_hash": "723e1340071761577e7f20c49072100d",
+    "mtime": 1796239884.0,
+    "seen": 1796249780.332891,
+    "ast_hash": "445265f4822d464ef4a98d0d26dbd14b",
     "semantic_hash": ""
   },
   "internal/channelstore/automation_state.go": {
@@ -2888,15 +2888,15 @@
     "semantic_hash": ""
   },
   "internal/sending/service.go": {
-    "mtime": 1795686295.0,
-    "seen": 1796219939.826967,
-    "ast_hash": "ff5c7bdb1766447a8dff42f8e517063a",
+    "mtime": 1796241086.0,
+    "seen": 1796249780.341506,
+    "ast_hash": "bc5e7d25479ee7186d3228e150082465",
     "semantic_hash": ""
   },
   "internal/sending/service_test.go": {
-    "mtime": 1796219468.0,
-    "seen": 1796219939.826967,
-    "ast_hash": "833d52c7a9d8071d21f109f5f8259554",
+    "mtime": 1796241572.0,
+    "seen": 1796249780.341507,
+    "ast_hash": "cb1309922dd153b7ff811b7865c862e0",
     "semantic_hash": ""
   },
   "internal/staging/staging.go": {
@@ -2966,9 +2966,9 @@
     "semantic_hash": ""
   },
   ".agents/memory/LOG.md": {
-    "mtime": 1796219815.0,
-    "seen": 1796219939.832862,
-    "ast_hash": "524c3a348ebd2cf8e0a80267cd47955f",
+    "mtime": 1796242174.0,
+    "seen": 1796249780.351664,
+    "ast_hash": "2e2ff80adc7e53dfc56d2d4c53079e21",
     "semantic_hash": ""
   },
   ".agents/memory/STATE-history-2026.md": {
@@ -2978,9 +2978,9 @@
     "semantic_hash": ""
   },
   ".agents/memory/STATE.md": {
-    "mtime": 1796219815.0,
-    "seen": 1796219939.832882,
-    "ast_hash": "4d11788f7d56e0ded3b4383d57b4ca2d",
+    "mtime": 1796242174.0,
+    "seen": 1796249780.351684,
+    "ast_hash": "d5190f0d14d15245f4dfef8a8dea899b",
     "semantic_hash": ""
   },
   ".agents/skills/api-documentation/SKILL.md": {
@@ -3284,9 +3284,9 @@
     "semantic_hash": ""
   },
   "internal/channelstore/automation_ownership_test.go": {
-    "mtime": 1794654138.0,
-    "seen": 1795684093.648204,
-    "ast_hash": "4b74f97c3d2362f2ac87d79d88adefb9",
+    "mtime": 1796238304.0,
+    "seen": 1796249780.332892,
+    "ast_hash": "7920863c8588579816af7dc98024a5f6",
     "semantic_hash": ""
   },
   "internal/channelstore/channel_creation_operations.go": {
@@ -5918,9 +5918,9 @@
     "semantic_hash": ""
   },
   ".agents/handoffs/durable-media-transfers.md": {
-    "mtime": 1796219815.0,
-    "seen": 1796219939.832109,
-    "ast_hash": "2a90afbf6243eea5a1d18bedbf403c3f",
+    "mtime": 1796234875.0,
+    "seen": 1796249780.350301,
+    "ast_hash": "8f93d603aeb87b6e1919a2181fa5d6c6",
     "semantic_hash": ""
   },
   ".agents/handoffs/fix-account-statistics-dialog-header.md": {
@@ -6269,6 +6269,54 @@
     "mtime": 1796215835.0,
     "seen": 1796219939.833337,
     "ast_hash": "632a62eda69cecc1bbe69e46e18f9789",
+    "semantic_hash": ""
+  },
+  "internal/automation/queue/lease_fencing_contract_test.go": {
+    "mtime": 1796238152.0,
+    "seen": 1796249780.332031,
+    "ast_hash": "082ddddd1f9406840e81c828cf445df4",
+    "semantic_hash": ""
+  },
+  "internal/channelstore/lease_migration_contract_internal_test.go": {
+    "mtime": 1796238152.0,
+    "seen": 1796249780.333268,
+    "ast_hash": "fda803a6de2791d3a34ce050734ef739",
+    "semantic_hash": ""
+  },
+  ".agents/handoffs/01-queue-lease-fencing.md": {
+    "mtime": 1796242174.0,
+    "seen": 1796249780.349909,
+    "ast_hash": "2d1c3292c519d0ce89ac24ba20b73f84",
+    "semantic_hash": ""
+  },
+  ".agents/handoffs/02-durable-media-staging.md": {
+    "mtime": 1796234875.0,
+    "seen": 1796249780.34991,
+    "ast_hash": "41c288d2f71c0a22ba8e241847d2f72d",
+    "semantic_hash": ""
+  },
+  ".agents/handoffs/03-media-transfer-execution.md": {
+    "mtime": 1796234875.0,
+    "seen": 1796249780.349911,
+    "ast_hash": "81d9f7db10d6f923b217f2cd9392e2c0",
+    "semantic_hash": ""
+  },
+  ".agents/handoffs/04-shared-publishing-integration.md": {
+    "mtime": 1796234875.0,
+    "seen": 1796249780.3499122,
+    "ast_hash": "194d01f1c917e012cd4c41b2df2b8c96",
+    "semantic_hash": ""
+  },
+  ".agents/handoffs/05-media-transfer-verification.md": {
+    "mtime": 1796234875.0,
+    "seen": 1796249780.3499122,
+    "ast_hash": "1b63c89fe26789d4805a020731f68111",
+    "semantic_hash": ""
+  },
+  ".agents/handoffs/durable-media-transfers-design.md": {
+    "mtime": 1796221960.0,
+    "seen": 1796249780.3502998,
+    "ast_hash": "dc1ab72aa01901ec42d54d12b57796e5",
     "semantic_hash": ""
   },
   "web/package-lock.json": {

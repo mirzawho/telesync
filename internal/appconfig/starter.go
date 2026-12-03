@@ -104,6 +104,7 @@ const Starter = `{
   "runtime": {
     "run_dir": "./run",
     "session_dir": "./sessions",
+    "upload_inactivity_timeout": "2m",
     "restart_initial_delay": "1s",
     "restart_max_delay": "30s",
     "max_restart_attempts": 10,

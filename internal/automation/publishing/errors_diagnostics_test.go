@@ -6,8 +6,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mirza/telesync/internal/channelstore"
 	"github.com/mirza/telesync/internal/rpc"
 )
+
+func TestConfirmedUploadInactivityIsPrePublicationFailure(t *testing.T) {
+	for _, cause := range []error{
+		rpc.ErrUploadInactivity,
+		rpc.NewError(rpc.CodeUploadInactivity, "private diagnostic", 0),
+	} {
+		status, failure := classifySend(cause, true)
+		if status != channelstore.PublishFailed || CodeOf(failure) != CodePublishMediaUpload {
+			t.Fatalf("cause=%v status=%v error=%v code=%s", cause, status, failure, CodeOf(failure))
+		}
+	}
+}
 
 func TestClassifySendPreservesTimeoutCause(t *testing.T) {
 	cause := fmt.Errorf("destination worker request: %w", rpc.ErrTimeout)

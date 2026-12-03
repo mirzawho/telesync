@@ -95,6 +95,7 @@ type fakeWorker struct {
 	sentReq   rpc.SendRequest
 	send      rpc.SendResult
 	sendE     error
+	sendHook  func(context.Context, rpc.SendRequest) (rpc.SendResult, error)
 
 	editCalls    int
 	editedReq    rpc.EditRequest
@@ -244,12 +245,16 @@ func (f *fakeWorker) Media(ctx context.Context, channelID int64, messageID, phot
 	}, nil
 }
 
-func (f *fakeWorker) SendMessage(_ context.Context, req rpc.SendRequest) (rpc.SendResult, error) {
+func (f *fakeWorker) SendMessage(ctx context.Context, req rpc.SendRequest) (rpc.SendResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.sendCalls++
 	f.sentReq = req
-	return f.send, f.sendE
+	hook, result, err := f.sendHook, f.send, f.sendE
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, req)
+	}
+	return result, err
 }
 
 func (f *fakeWorker) EditMessage(_ context.Context, req rpc.EditRequest) (rpc.EditResult, error) {

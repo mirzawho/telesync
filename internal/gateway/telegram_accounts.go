@@ -777,7 +777,8 @@ func (s *Server) accountsResource(w http.ResponseWriter, r *http.Request, reques
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	requestCtx := r.Context()
+	ctx, cancel := context.WithTimeout(requestCtx, s.cfg.RequestTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 
@@ -816,6 +817,10 @@ func (s *Server) accountsResource(w http.ResponseWriter, r *http.Request, reques
 	}
 	// The account-scoped family speaks the same paths as the keyed one, with
 	// the account id where the key was, so it reuses the whole router.
+	if isCopyResource && r.Method == http.MethodPost {
+		ctx = requestCtx
+		r = r.WithContext(requestCtx)
+	}
 	inner := "/api/v1/telegram/" + accountID + "/" + strings.Join(segments[1:], "/")
 	rewritten := r.Clone(ctx)
 	rewritten.URL.Path = inner

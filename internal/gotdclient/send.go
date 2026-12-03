@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gotd/td/telegram/uploader"
@@ -18,6 +19,36 @@ import (
 
 	"github.com/mirza/telesync/internal/tgapi"
 )
+
+// sendUploadProgress only counts callbacks for distinct acknowledged parts.
+// The pinned uploader calls this after Telegram accepts a part.
+type sendUploadProgress struct {
+	mu        sync.Mutex
+	parts     map[int]struct{}
+	confirmed int64
+}
+
+func (p *sendUploadProgress) Chunk(_ context.Context, state uploader.ProgressState) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.parts == nil {
+		p.parts = make(map[int]struct{})
+	}
+	if _, seen := p.parts[state.Part]; !seen {
+		p.parts[state.Part] = struct{}{}
+		// Uploaded is the uploader's cumulative count of confirmed bytes.
+		if state.Uploaded > p.confirmed {
+			p.confirmed = state.Uploaded
+		}
+	}
+	return nil
+}
+
+func (p *sendUploadProgress) bytes() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.confirmed
+}
 
 // SendMessage sends one prepared post to a channel this account can reach.
 //
@@ -58,23 +89,42 @@ func (m *Manager) SendMessage(ctx context.Context, ref tgapi.ChannelRef, req tga
 		logPublishingEvent(traceID, "publishing.telegram.media_upload.started",
 			"stage", "destination_media_upload",
 			"media_type", req.Media.Kind, "declared_bytes", len(req.Media.Data))
-		file, err := uploader.NewUploader(api).FromBytes(ctx, req.Media.Name, req.Media.Data)
+		inactivity := m.uploadInactivity
+		if inactivity <= 0 {
+			inactivity = 2 * time.Minute
+		}
+		progress, uploadCtx := newUploadProgressGuard(ctx, inactivity)
+		if err := rpc.MediaUploadStarted(uploadCtx); err != nil {
+			progress.Stop()
+			return tgapi.SendResult{}, err
+		}
+		file, uploadErr := uploader.NewUploader(newFloodAwareUploadClient(api)).WithProgress(progress).FromBytes(uploadCtx, req.Media.Name, req.Media.Data)
+		cause := context.Cause(uploadCtx)
+		progress.Stop()
+		if uploadErr != nil && errors.Is(cause, ErrUploadInactivity) {
+			uploadErr = errors.Join(ErrUploadInactivity, uploadErr)
+		}
 		uploadOutcome := "completed"
-		if err != nil {
+		if uploadErr != nil {
 			uploadOutcome = "failed"
 		}
 		logPublishingEvent(traceID, "publishing.telegram.media_upload.completed",
 			"stage", "destination_media_upload",
 			"outcome", uploadOutcome, "duration_ms", time.Since(uploadStarted).Milliseconds(),
-			"uploaded_bytes", len(req.Media.Data), "error_type", fmt.Sprintf("%T", err))
-		if err != nil {
-			return tgapi.SendResult{}, classifySendError(err)
+			"prepared_bytes", len(req.Media.Data), "acknowledged_bytes", progress.progress.bytes(),
+			"error_type", fmt.Sprintf("%T", uploadErr))
+		if uploadErr != nil {
+			return tgapi.SendResult{}, classifySendError(uploadErr)
 		}
-		input, err := sendMediaInput(file, req.Media)
+		var input tg.InputMediaClass
+		input, err = sendMediaInput(file, req.Media)
 		if err != nil {
 			return tgapi.SendResult{}, err
 		}
 		publishStarted := time.Now()
+		if err := rpc.MediaPublicationStarted(ctx); err != nil {
+			return tgapi.SendResult{}, err
+		}
 		logPublishingEvent(traceID, "publishing.telegram.send.started",
 			"stage", "telegram_publish",
 			"rpc_method", "messages.sendMedia")
@@ -86,6 +136,19 @@ func (m *Manager) SendMessage(ctx context.Context, ref tgapi.ChannelRef, req tga
 			Entities: entities,
 			Silent:   req.Silent,
 		})
+		if err != nil {
+			classified := classifySendError(err)
+			var flood tgapi.FloodWait
+			var telegramError *tgerr.Error
+			if (errors.Is(classified, tgapi.ErrSendForbidden) ||
+				errors.Is(classified, tgapi.ErrSendUnsupported) ||
+				errors.Is(classified, tgapi.ErrMessageTooLong) ||
+				errors.Is(classified, tgapi.ErrNotAuthorized) ||
+				errors.Is(classified, tgapi.ErrChannelNotFound) ||
+				errors.As(classified, &flood)) && errors.As(err, &telegramError) {
+				rpc.MediaPublicationRejected(ctx)
+			}
+		}
 		publishOutcome := "response_received"
 		if err != nil {
 			publishOutcome = "failed"

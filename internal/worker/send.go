@@ -109,6 +109,8 @@ func (s *Service) mapSendError(err error) error {
 			"The destination refused the message: this account may not post there.", 0)
 	case errors.Is(err, tgapi.ErrSendUnsupported):
 		return rpc.NewError(rpc.CodeSendUnsupported, "This content cannot be sent to that destination.", 0)
+	case errors.Is(err, tgapi.ErrUploadInactivity):
+		return rpc.NewError(rpc.CodeUploadInactivity, "The media upload stopped before publication.", 0)
 	case errors.Is(err, tgapi.ErrSendOutcomeUnknown):
 		return rpc.NewError(rpc.CodeSendOutcomeUnknown, "The destination send result could not be verified; inspect the destination before retrying.", 0)
 	case errors.Is(err, tgapi.ErrMessageTooLong):

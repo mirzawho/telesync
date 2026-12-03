@@ -25,7 +25,7 @@ const waveformBase64 = "IUVojKGI"
 // Test D. The voice metadata crosses the RPC boundary with the attachment.
 func TestASendCarriesTheVoiceMetadataAcrossTheRPCBoundary(t *testing.T) {
 	payload := []byte("OggS\x00\x02-opus-voice-recording")
-	backend := &sendBackend{fakeBackend: &fakeBackend{}}
+	backend := &sendBackend{fakeBackend: &fakeBackend{}, result: rpc.SendResult{Message: &rpc.Message{ID: 42}}}
 	client := rpcClient(t, backend, 0)
 
 	if _, err := client.SendMessage(context.Background(), rpc.SendRequest{
@@ -65,7 +65,7 @@ func TestASendCarriesTheVoiceMetadataAcrossTheRPCBoundary(t *testing.T) {
 // A voice recording that the sender never named is sent unnamed, and that is
 // carried across too: an empty name is not replaced by one this build made up.
 func TestASendCarriesTheAbsenceOfAFilename(t *testing.T) {
-	backend := &sendBackend{fakeBackend: &fakeBackend{}}
+	backend := &sendBackend{fakeBackend: &fakeBackend{}, result: rpc.SendResult{Message: &rpc.Message{ID: 42}}}
 	client := rpcClient(t, backend, 0)
 
 	if _, err := client.SendMessage(context.Background(), rpc.SendRequest{

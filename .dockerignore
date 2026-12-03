@@ -46,5 +46,6 @@ coverage.out
 # Project memory and skills for the coding agent — not part of the product
 .agents/
 .claude/
+graphify-out/
 
 TASKS.md

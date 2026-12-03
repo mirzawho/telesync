@@ -201,6 +201,8 @@ func sendFailureOf(err error) string {
 		return rpc.CodeSendForbidden
 	case errors.Is(err, rpc.ErrSendUnsupported):
 		return rpc.CodeSendUnsupported
+	case errors.Is(err, rpc.ErrUploadInactivity):
+		return rpc.CodeUploadInactivity
 	case errors.Is(err, rpc.ErrSendOutcomeUnknown):
 		return rpc.CodeSendOutcomeUnknown
 	case errors.Is(err, rpc.ErrMediaTooLarge):
@@ -327,6 +329,8 @@ func classifySend(sendErr error, mediaSent bool) (channelstore.PublishStatus, *c
 		// The destination cannot take this content at all. It is not a source
 		// problem: the attachment was read and is in hand.
 		code = CodePublishUnsupported
+	case sent == rpc.CodeUploadInactivity:
+		code = CodePublishMediaUpload
 	case sent == rpc.CodeSendOutcomeUnknown:
 		status, code = channelstore.PublishUnknown, CodePublishUnknown
 	case sent == rpc.CodeMediaTooLarge:

@@ -399,6 +399,16 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			s.authFailure(w, err, requestID)
 			return
 		}
+		// Account-scoped manual copy applies its own short lookup deadline
+		// before entering the synchronous, request-cancelled publishing path.
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, s.fullPath(accountsResources)) {
+			rest := strings.TrimPrefix(r.URL.Path, s.fullPath(accountsResources))
+			segments := strings.Split(strings.Trim(rest, "/"), "/")
+			if len(segments) == 3 && segments[0] != "" && segments[1] == "messages" && segments[2] == "copy" {
+				next(w, withActor(r, a))
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
 		defer cancel()
 		next(w, withActor(r.WithContext(ctx), a))

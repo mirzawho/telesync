@@ -209,13 +209,14 @@ func (a AccountsConfig) Encrypter() (*secrets.Encrypter, error) {
 // RuntimeConfig holds process-supervision settings plus the two private
 // directories the daemon owns: the local channel database and the avatar cache.
 type RuntimeConfig struct {
-	RunDir              string
-	SessionDir          string
-	RestartInitialDelay time.Duration
-	RestartMaxDelay     time.Duration
-	StartupTimeout      time.Duration
-	ShutdownTimeout     time.Duration
-	MaxRestartAttempts  int
+	UploadInactivityTimeout time.Duration
+	RunDir                  string
+	SessionDir              string
+	RestartInitialDelay     time.Duration
+	RestartMaxDelay         time.Duration
+	StartupTimeout          time.Duration
+	ShutdownTimeout         time.Duration
+	MaxRestartAttempts      int
 	// DataDir holds the local SQLite database of managed channels.
 	DataDir string
 	// CacheDir holds cached channel avatars. It must stay outside any served
@@ -430,24 +431,25 @@ type rawJWTAPI struct {
 }
 
 type rawRuntime struct {
-	RunDir                  string `json:"run_dir"`
-	SessionDir              string `json:"session_dir"`
-	DataDir                 string `json:"data_dir"`
-	CacheDir                string `json:"cache_dir"`
-	AvatarTTL               string `json:"avatar_ttl"`
-	PeerDir                 string `json:"peer_dir"`
-	Reconnect               *int   `json:"reconnect"`
-	RestartInitialDelay     string `json:"restart_initial_delay"`
-	RestartMaxDelay         string `json:"restart_max_delay"`
-	StartupTimeout          string `json:"startup_timeout"`
-	ShutdownTimeout         string `json:"shutdown_timeout"`
-	MaxRestartAttempts      *int   `json:"max_restart_attempts"`
-	HardwareSampleInterval  string `json:"hardware_sample_interval"`
-	HardwareRetention       string `json:"hardware_retention"`
-	WordPressSampleInterval string `json:"wordpress_sample_interval"`
-	WordPressAuthInterval   string `json:"wordpress_auth_interval"`
-	WordPressRetention      string `json:"wordpress_retention"`
-	WordPressConcurrency    *int   `json:"wordpress_concurrency"`
+	UploadInactivityTimeout *string `json:"upload_inactivity_timeout"`
+	RunDir                  string  `json:"run_dir"`
+	SessionDir              string  `json:"session_dir"`
+	DataDir                 string  `json:"data_dir"`
+	CacheDir                string  `json:"cache_dir"`
+	AvatarTTL               string  `json:"avatar_ttl"`
+	PeerDir                 string  `json:"peer_dir"`
+	Reconnect               *int    `json:"reconnect"`
+	RestartInitialDelay     string  `json:"restart_initial_delay"`
+	RestartMaxDelay         string  `json:"restart_max_delay"`
+	StartupTimeout          string  `json:"startup_timeout"`
+	ShutdownTimeout         string  `json:"shutdown_timeout"`
+	MaxRestartAttempts      *int    `json:"max_restart_attempts"`
+	HardwareSampleInterval  string  `json:"hardware_sample_interval"`
+	HardwareRetention       string  `json:"hardware_retention"`
+	WordPressSampleInterval string  `json:"wordpress_sample_interval"`
+	WordPressAuthInterval   string  `json:"wordpress_auth_interval"`
+	WordPressRetention      string  `json:"wordpress_retention"`
+	WordPressConcurrency    *int    `json:"wordpress_concurrency"`
 }
 
 type rawClient struct {
@@ -708,6 +710,16 @@ func build(raw rawConfig, baseDir string, lookup func(string) string) (Config, e
 	}
 
 	// --- Runtime ---
+	cfg.Runtime.UploadInactivityTimeout = 2 * time.Minute
+	if raw.Runtime.UploadInactivityTimeout != nil {
+		value := strings.TrimSpace(*raw.Runtime.UploadInactivityTimeout)
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration <= 0 || duration > 24*time.Hour {
+			fail("runtime.upload_inactivity_timeout %q must be positive and at most 24h", value)
+		} else {
+			cfg.Runtime.UploadInactivityTimeout = duration
+		}
+	}
 	runDir := strings.TrimSpace(lookup("TELESYNC_RUNTIME_RUN_DIR"))
 	if runDir == "" {
 		runDir = raw.Runtime.RunDir

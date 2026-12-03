@@ -530,6 +530,15 @@ test data only: never resend to its original destination without reconciliation.
 
 ## Outstanding preflight work
 
+**Deferred manual-publication gap (2026-12-03):** The focused active-upload
+deadline repair does not provide durable manual acceptance or survive browser
+disconnect. A future durable manual operation must atomically persist the
+complete edited publication request and executable job, and define recovery,
+owner-scoped status/cancellation, idempotency, permissions and synchronous API
+compatibility. Existing `PublishOperation` stores a hash/result rather than
+the request; bulk-copy range storage does not preserve manual text, entities
+and options. Do not treat either record as a complete substitute.
+
 The contracts above do not yet specify all DTO fields, store signatures,
 schema SQL, full route and config defaults, or continuation transitions for
 every feature. Test inventory is a plan rather than comprehensive written Red

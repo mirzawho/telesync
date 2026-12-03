@@ -161,14 +161,14 @@ func (e *accountEnv) sessionAccount(t *testing.T, who identity, serverKey string
 		t.Fatal(err)
 	}
 	if _, err := e.store.Create(ctx, channelstore.Account{
-		ID:               id,
-		OwnerUserID:      who.user.ID,
-		ServerKey:        serverKey,
-		NetworkType:      network,
+		ID:          id,
+		OwnerUserID: who.user.ID,
+		ServerKey:   serverKey,
+		NetworkType: network,
 		// A distinct remote identity per account: two accounts on one server
 		// are two records, not two registrations of one remote identity.
-		RemoteUserID:     1 + int64(len(e.workers)),
-		Status:           channelstore.AccountStatusConnected,
+		RemoteUserID: 1 + int64(len(e.workers)),
+		Status:       channelstore.AccountStatusConnected,
 	}); err != nil {
 		t.Fatalf("Create account: %v", err)
 	}
@@ -274,7 +274,7 @@ func (e *accountEnv) send(t *testing.T, who, method, path, body string) *http.Re
 		hreq.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
-	e.handler.ServeHTTP(rec, hreq)
+	e.handler.ServeHTTP(&deadlineTestRecorder{rec}, hreq)
 	return rec.Result()
 }
 

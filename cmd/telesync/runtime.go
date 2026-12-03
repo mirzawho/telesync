@@ -1244,12 +1244,13 @@ func runAccountWorkerProcess(
 		}
 	}
 	manager := gotdclient.NewManager(material.Spec, gotdclient.ManagerOptions{
-		AccountID:    material.Identity.ID,
-		RemoteUserID: material.Identity.RemoteUserID,
-		Log:          mgrLog,
-		Verbose:      verbose,
-		Peers:        peers,
-		Reconnect:    cfg.Runtime.Reconnect,
+		UploadInactivityTimeout: cfg.Runtime.UploadInactivityTimeout,
+		AccountID:               material.Identity.ID,
+		RemoteUserID:            material.Identity.RemoteUserID,
+		Log:                     mgrLog,
+		Verbose:                 verbose,
+		Peers:                   peers,
+		Reconnect:               cfg.Runtime.Reconnect,
 		OnEvent: func(format string, args ...any) {
 			logger.Printf("telegram: "+format, args...)
 		},
@@ -1306,10 +1307,11 @@ func runWorkerProcess(ctx context.Context, cl appconfig.Client, cfg appconfig.Co
 	}
 
 	manager := gotdclient.NewManager(spec, gotdclient.ManagerOptions{
-		Log:       mgrLog,
-		Verbose:   verbose,
-		Peers:     peers,
-		Reconnect: cfg.Runtime.Reconnect,
+		UploadInactivityTimeout: cfg.Runtime.UploadInactivityTimeout,
+		Log:                     mgrLog,
+		Verbose:                 verbose,
+		Peers:                   peers,
+		Reconnect:               cfg.Runtime.Reconnect,
 		// Connection transitions go to the log the daemon captures (stderr).
 		// They carry the client key and the endpoint, never a credential.
 		OnEvent: func(format string, args ...any) {

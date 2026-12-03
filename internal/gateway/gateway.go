@@ -519,7 +519,8 @@ func (s *Server) serveTelegram(w http.ResponseWriter, r *http.Request, requestID
 	}
 	key, resource := segments[0], segments[1]
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	requestCtx := r.Context()
+	ctx, cancel := context.WithTimeout(requestCtx, s.cfg.RequestTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 
@@ -541,6 +542,10 @@ func (s *Server) serveTelegram(w http.ResponseWriter, r *http.Request, requestID
 		s.fail(w, http.StatusServiceUnavailable, CodeAccountNotConnected,
 			"No worker serves that account.", requestID)
 		return
+	}
+	if resource == "messages" && len(segments) == 3 && segments[2] == "copy" && r.Method == http.MethodPost {
+		ctx = requestCtx
+		r = r.WithContext(requestCtx)
 	}
 	r = withRouteSelector(r, key)
 	s.routeTelegram(ctx, w, r, req.accountID, req.serverKey, worker, resource, segments, requestID)

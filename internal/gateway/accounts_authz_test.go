@@ -47,9 +47,9 @@ type accountsEnv struct {
 // Both users hold the same global permissions and the same per-channel grants,
 // so no difference in the answer can come from the permission rows: every
 // refusal below is account ownership, and nothing else.
-func newAccountsEnv(t *testing.T) *accountsEnv {
+func newAccountsEnv(t *testing.T, mutate ...func(*gateway.Config)) *accountsEnv {
 	t.Helper()
-	env := newAccountEnv(t, registry{})
+	env := newAccountEnv(t, registry{}, mutate...)
 	env.signedIn = true
 
 	out := &accountsEnv{accountEnv: env}

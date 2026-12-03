@@ -17,43 +17,51 @@ contract, `worker` the per-client service, `gotdclient` the only gotd adapter,
 and `channelstore` SQLite. `web/` is the frontend and `internal/panel` embeds
 it; the root `panel/` is not the product.
 
-## Mandatory investigation workflow
+## Proportionate investigation
 
-Every agent must use Graphify before exploring source files or making a plan.
-This is required for both implementation tasks and repository questions:
+Use targeted source reads, `rg`, language tooling and tests as primary
+investigation methods. Use an existing relevant Graphify graph when useful; an
+unavailable, stale or incomplete graph is not itself a blocker. Do not generate
+or update graph artifacts merely as ritual. Verify load-bearing facts against
+source, reuse earlier findings where still applicable, and distinguish verified
+facts from requirements, proposals and unknowns. Check relevant repository
+context, skills, tests and working-tree changes proportionately to the task.
 
-1. Inspect `graphify-out/` and use the existing graph when available; otherwise
-   build/update the graph with the Graphify skill.
-2. Call `graph_stats` first. Then inspect the relevant packages, important
-   symbols, interfaces, dependencies, communities, and function-call
-   relationships with Graphify.
-3. Check the relevant repository context (`PROJECT_BRIEF.md`, `.agents/memory/`,
-   decisions, API docs, skills, tests, and current working-tree changes).
-4. Separate verified facts from requirements, proposals, and unknowns. Record
-   the relevant findings and risks before planning.
-5. Only after these checks, write a concise implementation plan. Then work in
-   small, behavior-first steps, preserving existing patterns and seams.
+## Development lifecycle
 
-Do not begin by browsing or editing source files, guessing architecture, or
-planning from filenames alone. If Graphify is unavailable or its graph is
-stale/incomplete, report that limitation, repair or update the graph when
-possible, and clearly label any conclusions that remain unverified.
+State the selected mode briefly:
 
-## Development lifecycle (mandatory for source changes)
+- **Direct Change** — when the user explicitly asks to fix or implement a
+  bounded issue that needs no substantial architectural decision, database
+  migration, breaking public contract or material security/permission change.
+  Targeted inspection → brief plan with immediate acceptance criteria and
+  explicit non-goals → reproduce or add a regression → smallest fix →
+  validate → report. The request authorizes scoped working-tree production
+  changes in the same execution; no handoff, READY status or repeated approval
+  is required. Multiple packages, an internal helper or a small test seam alone
+  do not make a change architectural.
+- **Prepare / Approved Implementation** — use preparation when explicitly
+  requested, or for a database migration, breaking public API, material
+  security/permission change, major new persistence/recovery model,
+  substantial architectural redesign, or a genuinely unresolved consequential
+  product decision. Follow `.agents/workflows/prepare-change.md` and stop
+  before production implementation. Implement an approved handoff using
+  `.agents/workflows/implement-handoff.md` only when the user explicitly
+  authorizes it by name.
 
-Every feature, fix, or behavior-changing refactor follows one of two workflows:
+If a Direct Change reveals a real high-risk dependency, explain that dependency
+and seek approval for the additional scope; continue independent work where
+possible. Related improvements are follow-ups unless necessary for correctness
+or safety, and an ideal future architecture is not a prerequisite for a
+reproduced fix. Minimize responsibility and risk, not file count; do not claim
+a partial repair meets deferred requirements.
 
-- **Prepare** — `.agents/workflows/prepare-change.md`: Discover (Graphify
-  first) → Plan → write failing tests (Red) → write a handoff under
-  `.agents/handoffs/` from `_TEMPLATE.md` → **stop**. The preparation agent
-  never edits production code.
-- **Implement** — `.agents/workflows/implement-handoff.md`: only on explicit
-  user approval naming the handoff; Green → Refactor → validate → record
-  results in the handoff.
-
-Handoffs are the only channel between sessions and models: a preparation
-session's conversation is never required. Never mark a handoff approved without
-an instruction that names it.
+Existing incomplete handoffs may be used as evidence without blocking an
+explicitly authorized bounded Direct Change. Do not mark historical handoffs
+approved, complete or implemented without the corresponding authorization and
+evidence. Explicit requests to remain in preparation take precedence. No
+implementation request authorizes deployment, live-data changes, publication,
+commit or push.
 
 ## Always preserve
 
@@ -71,7 +79,8 @@ an instruction that names it.
   channel/category/site route uses `gateway.visible()`: deny by default, explicit
   deny wins, and writes require view.
 - Reads do not write, mark messages read, or publish. Telegram/WordPress and
-  SQLite are not one transaction; report `partial_failure` honestly.
+  SQLite are not one transaction; report `partial_failure` honestly. Preserve
+  external-side-effect uncertainty and duplicate-publication protection.
 - Route/contract changes require updating `docs/openapi.yaml` and its contract
   tests; load `.agents/skills/api-documentation/SKILL.md`. Schema changes
   require a new migration, never edits to an applied one.
@@ -89,6 +98,20 @@ and live verification. A sandbox skip is not a pass.
 Useful checks (run the smallest relevant set): `gofmt -l .`, `go vet ./...`,
 `go test ./...`, `go build ./...`, OpenAPI contract tests, and `npm run
 typecheck` in `web/`.
+
+Run affected tests and focused static checks first; run broader required checks
+where feasible. Compare unrelated failures with an observed baseline rather
+than silently skipping them or absorbing their repair into scope. Report
+passing, failing, skipped, unexecuted and compile-blocked tests separately; do
+not claim the full suite passes when it does not. Documentation-only policy
+changes do not require an application build.
+
+Unwritten code, unfinished local tests and not-yet-created implementation APIs
+are ordinary work, not automatically external blockers. Missing permissions,
+inaccessible necessary dependencies, genuine environment failures and
+unresolved safety-critical decisions may block work. Report incomplete work
+honestly and leave concise continuation notes without repeatedly recreating
+plans.
 
 ## Load on demand
 

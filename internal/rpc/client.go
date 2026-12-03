@@ -322,6 +322,9 @@ func (c *Client) postMultipart(ctx context.Context, path string, body any, media
 	if traceID := PublishingTraceID(ctx); traceID != "" {
 		req.Header.Set(PublishingTraceHeader, traceID)
 	}
+	if path == "/messages" && media != nil {
+		return c.doMedia(req, dst)
+	}
 	return c.do(req, dst)
 }
 

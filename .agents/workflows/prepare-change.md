@@ -1,23 +1,19 @@
 # Prepare change — Discover → Plan → Red → Handoff → Stop
 
-Load when asked to prepare a feature, bug fix, or behavior-changing refactor for
-later implementation. Run this with a strong reasoning model. It never edits
-production code.
+Load only for the preparation path selected in `AGENTS.md`, including an
+explicit request for preparation or design only. Run this with a strong
+reasoning model. It never edits production code; its stop and approval gate do
+not apply to Direct Change.
 
-## Stage 1 — DISCOVER (Graphify first)
+## Stage 1 — DISCOVER
 
 1. Read `AGENTS.md` (already loaded) and confirm the task's intended behavior.
    If behavior is unclear, ask before continuing.
-2. Call `graph_stats` and confirm the graph matches HEAD. If stale, refresh it
-   per `.agents/skills/graphify/SKILL.md`, then continue.
-3. Use targeted Graphify queries (`query_graph`, `shortest_path`, `get_node`,
-   `get_neighbors`) to locate packages, symbols, interfaces, callers and
-   related tests. Keep `token_budget` small (≤1500) and narrow `context_filter`
-   when output truncates. Never load `graph.json`/`graph.html` into context.
-4. Verify every load-bearing fact by reading only the source files Graphify
-   pointed at. Graphify is a map, source is the truth; if it lacks the answer,
-   use targeted `rg`/`gopls` searches and note the limitation.
-5. Check `.agents/memory/` context relevant to the task (STATE, DECISIONS,
+2. Use targeted source reads, `rg`, language tools and tests to locate packages,
+   symbols, interfaces and callers. Use the existing relevant Graphify graph
+   when useful, without requiring a refresh. Verify load-bearing facts against
+   source and note limitations and unknowns.
+3. Check `.agents/memory/` context relevant to the task (STATE, DECISIONS,
    topic notes), the matching `.agents/skills/`, existing tests, and the
    current `git status`.
 
@@ -48,7 +44,9 @@ success, failure and boundary cases, asserting user-visible behavior.
 - Never weaken assertions, add placeholders, or touch production code
   (test-only helpers are fine). Tests that already pass must be reported as
   already-passing and investigated — never manufactured into a Red.
-- Environment/infrastructure failures → status `BLOCKED`, not Red.
+- Report environment/infrastructure failures separately from Red; use `BLOCKED`
+  only when they genuinely prevent necessary work. Continue independent work
+  where possible.
 
 ## Stage 4 — HANDOFF (mandatory stop)
 

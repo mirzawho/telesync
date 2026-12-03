@@ -33,6 +33,7 @@ data/
 dist/
 
 # Local tooling
+/graphify-out/
 .DS_Store
 *.log
 coverage.out

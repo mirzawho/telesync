@@ -127,6 +127,8 @@ var (
 	ErrSendForbidden = errors.New("tgapi: the destination refused the message")
 	// ErrSendUnsupported means this content cannot be sent to that destination.
 	ErrSendUnsupported = errors.New("tgapi: this content cannot be sent to the destination")
+	// ErrUploadInactivity is a confirmed failure before the publication call.
+	ErrUploadInactivity = errors.New("tgapi: telegram upload inactivity")
 	// ErrSendOutcomeUnknown means a send was accepted but could not be verified.
 	ErrSendOutcomeUnknown = errors.New("tgapi: the destination send result could not be verified")
 	// ErrMessageTooLong means the text is above the destination's limit.

@@ -26,7 +26,8 @@ import (
 // It owns the connection lifecycle; every RPC a worker issues goes through the
 // live client, never through a freshly dialed one.
 type Manager struct {
-	spec *profile.Spec
+	spec             *profile.Spec
+	uploadInactivity time.Duration
 	// log receives gotd diagnostics; nil disables them.
 	log     io.Writer
 	mu      sync.Mutex
@@ -89,6 +90,9 @@ type Manager struct {
 
 // ManagerOptions configures the manager.
 type ManagerOptions struct {
+	// UploadInactivityTimeout bounds the time without a newly acknowledged
+	// upload part. Zero uses the two-minute default.
+	UploadInactivityTimeout time.Duration
 	// AccountID is the opaque account this connection serves. It is the scope
 	// key for update state, peer access hashes, checkpoints and observations.
 	//
@@ -264,6 +268,7 @@ func NewManager(spec *profile.Spec, opts ManagerOptions) *Manager {
 	}
 	m := &Manager{
 		spec:                 spec,
+		uploadInactivity:     opts.UploadInactivityTimeout,
 		log:                  logw,
 		state:                tgapi.StateDisconnected,
 		ready:                make(chan struct{}),

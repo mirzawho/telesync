@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/mirza/telesync/internal/automation/publishing"
 	"github.com/mirza/telesync/internal/channelstore"
@@ -143,7 +144,15 @@ func (s *Server) copyTelegramMessage(ctx context.Context, w http.ResponseWriter,
 	}
 	req.IdempotencyKey = r.Header.Get("Idempotency-Key")
 
+	// A synchronous copy can legitimately outlive the gateway's ordinary
+	// response deadline. Fail before publishing if it cannot be controlled.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+		s.fail(w, http.StatusInternalServerError, CodeWorkerUnavail, "The copy response deadline cannot be controlled.", requestID)
+		return
+	}
 	result, err := s.publisher().PublishTelegram(ctx, actorOfPublish(a), key, req)
+	// Bound writing the final answer independently of the active upload.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.cfg.RequestTimeout))
 	if err != nil {
 		s.publishFailure(w, publishErrorOf(err), requestID)
 		return

@@ -482,6 +482,40 @@ func TestRejectInvalidDurations(t *testing.T) {
 	}
 }
 
+func TestUploadInactivityTimeoutPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+		bad   bool
+	}{
+		{``, 2 * time.Minute, false},
+		{`"30s"`, 30 * time.Second, false},
+		{`"24h"`, 24 * time.Hour, false},
+		{`"0s"`, 0, true},
+		{`""`, 0, true},
+		{`"25h"`, 0, true},
+		{`"bad"`, 0, true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			runtime := `{}`
+			if tc.value != "" {
+				runtime = `{"upload_inactivity_timeout":` + tc.value + `}`
+			}
+			path := writeConfig(t, t.TempDir(), `{"runtime":`+runtime+`,"clients":[{"key":"a","type":"official","app_id":1,"app_hash_env":"OFFICIAL_HASH"}]}`)
+			cfg, err := appconfig.Load(path, env(nil))
+			if tc.bad {
+				if err == nil {
+					t.Fatal("expected invalid timeout")
+				}
+				return
+			}
+			if err != nil || cfg.Runtime.UploadInactivityTimeout != tc.want {
+				t.Fatalf("timeout=%v err=%v want=%v", cfg.Runtime.UploadInactivityTimeout, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRejectConflictingPaths(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct {

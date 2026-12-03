@@ -313,7 +313,7 @@ func (e *accountEnv) sendWith(t *testing.T, who, method, path string, headers ma
 		req.Header.Set("Authorization", "Bearer "+who)
 	}
 	rec := httptest.NewRecorder()
-	e.handler.ServeHTTP(rec, req)
+	e.handler.ServeHTTP(&deadlineTestRecorder{rec}, req)
 	return rec.Result()
 }
 

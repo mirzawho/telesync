@@ -64,7 +64,7 @@ func TestSendMessageRoundTripCarriesTheWholeRequest(t *testing.T) {
 
 func TestSendMessageTravelsWithItsAttachmentBesideTheJSON(t *testing.T) {
 	payload := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
-	backend := &sendBackend{fakeBackend: &fakeBackend{}}
+	backend := &sendBackend{fakeBackend: &fakeBackend{}, result: rpc.SendResult{Message: &rpc.Message{ID: 42}}}
 	client := rpcClient(t, backend, 0)
 
 	_, err := client.SendMessage(context.Background(), rpc.SendRequest{
