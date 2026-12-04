@@ -36,7 +36,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
-    readonly requestId?: string
+    readonly requestId?: string,
+    readonly unknownReplay = false
   ) {
     super(message)
     this.name = "ApiError"
@@ -224,7 +225,8 @@ export async function apiRequest<T>(
       response.status,
       error?.code ?? "unknown",
       error?.message ?? `سرویس با کد ${response.status} پاسخ داد.`,
-      error?.request_id
+      error?.request_id,
+      response.headers.get("Idempotent-Outcome") === "unknown"
     )
     notifyConnectionFailure(apiError)
     throw apiError

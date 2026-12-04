@@ -1,11 +1,13 @@
 package gateway_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/mirza/telesync/internal/channelstore"
 	"github.com/mirza/telesync/internal/rpc"
 )
 
@@ -35,6 +37,9 @@ func TestAccountManualCopyUnknownReplayDoesNotReadMediaOrSendAgain(t *testing.T)
 	path := "/api/v1/telegram/accounts/" + env.b.account.ID + "/messages/copy"
 	headers := map[string]string{"Idempotency-Key": "pub-acc_yyg8sbsnaebfyqkrd1rnsd1z00-1-2934-135-ib50bo"}
 	first := env.sendWith(t, env.b.token, http.MethodPost, path, headers, body)
+	if first.Header.Get("Idempotent-Outcome") != "" {
+		t.Fatal("fresh unknown must not claim replay")
+	}
 	if first.StatusCode != http.StatusConflict || errorCode(t, first) != "publish_outcome_unknown" {
 		t.Fatal("lost destination result must be unknown")
 	}
@@ -42,6 +47,9 @@ func TestAccountManualCopyUnknownReplayDoesNotReadMediaOrSendAgain(t *testing.T)
 		t.Fatalf("first media/send calls = %d/%d", w.mediaCalls, w.sendCalls)
 	}
 	replay := env.sendWith(t, env.b.token, http.MethodPost, path, headers, body)
+	if replay.Header.Get("Idempotent-Outcome") != "unknown" {
+		t.Fatal("stored unknown replay must identify itself")
+	}
 	answer := readAll(t, replay)
 	if replay.StatusCode != http.StatusConflict || !strings.Contains(answer, "The earlier attempt with this key has no confirmed outcome and is not retried.") {
 		t.Fatalf("replay status=%d body=%s", replay.StatusCode, answer)
@@ -53,5 +61,24 @@ func TestAccountManualCopyUnknownReplayDoesNotReadMediaOrSendAgain(t *testing.T)
 	}
 	if w.sendCalls != 1 || w.mediaCalls != 1 {
 		t.Fatalf("replay/conflict media/send calls = %d/%d", w.mediaCalls, w.sendCalls)
+	}
+	oldID := w.sentReq.RandomID
+	w.sendE = nil
+	w.send = rpc.SendResult{Message: &rpc.Message{ID: 4567}, ChannelID: "135"}
+	freshHeaders := map[string]string{"Idempotency-Key": "pub-new-v1-fixture-operation"}
+	fresh := env.sendWith(t, env.b.token, http.MethodPost, path, freshHeaders, body)
+	if fresh.StatusCode != http.StatusOK || !strings.Contains(readAll(t, fresh), `"id":4567`) {
+		t.Fatal("confirmed separate copy must return the confirmed destination")
+	}
+	if w.sendCalls != 2 || w.sentReq.RandomID == oldID {
+		t.Fatal("separate copy must use a distinct Telegram send identity")
+	}
+	old, found, err := env.store.GetPublishOperationForAccount(context.Background(), env.b.user.ID, env.b.account.ID, headers["Idempotency-Key"])
+	if err != nil || !found || old.Status != channelstore.PublishUnknown {
+		t.Fatalf("old reservation changed: found=%v status=%v err=%v", found, old.Status, err)
+	}
+	again := env.sendWith(t, env.b.token, http.MethodPost, path, freshHeaders, body)
+	if again.StatusCode != http.StatusOK || w.sendCalls != 2 {
+		t.Fatal("separate copy retry must replay success")
 	}
 }

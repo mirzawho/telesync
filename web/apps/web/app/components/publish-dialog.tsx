@@ -56,6 +56,7 @@ import { publishErrorText } from "@/lib/publish-errors"
 import { publishOutcomeNotes } from "@/lib/publish-outcome"
 import type { Entity, MessageMedia, WordPressSite } from "@/lib/types"
 import { copyAccountMessage, listAccountChannels, listMyAccounts } from "@/lib/account-api"
+import { confirmSeparateCopy, currentCopyKey } from "@/lib/manual-copy-identity"
 
 interface MessageLike {
   id: number
@@ -171,6 +172,8 @@ export function PublishDialog({
   const [results, setResults] = React.useState<DestinationResult[]>([])
   const [actionError, setActionError] = React.useState<string | null>(null)
   const [confirmingClose, setConfirmingClose] = React.useState(false)
+  const [separate, setSeparate] = React.useState<DestinationResult | null>(null)
+  const busy = React.useRef(false)
 
   const publishing = status === "publishing"
 
@@ -339,8 +342,8 @@ export function PublishDialog({
     onOpenChange(false)
   }, [publishing, draft.dirty, status, onOpenChange])
 
-  const submit = React.useCallback(async () => {
-    if (publishing) return
+  const submit = React.useCallback(async (onlyBase?: string) => {
+    if (busy.current) return
     const state = draft.state
     const verdict = validate(state)
     if (!verdict.valid) {
@@ -349,15 +352,21 @@ export function PublishDialog({
       return
     }
 
+    busy.current = true
     setStatus("publishing")
     setActionError(null)
-    setResults([])
+    if (!onlyBase) setResults([])
     try {
       const outcome = await publish(state, source, (result) =>
-        setResults((prev) => [...prev, result]),
+        setResults((prev) => [...prev.filter((item) => item.baseKey !== result.baseKey || !result.baseKey), result]),
+        onlyBase,
       )
-      setResults(outcome.results)
+      if (!onlyBase) setResults(outcome.results)
 
+      if (onlyBase && outcome.status === "success") {
+        setStatus(results.some((item) => item.baseKey !== onlyBase && !item.ok) ? "partial" : "success")
+        return
+      }
       if (outcome.status === "success") {
         const summary =
           state.platform === "wordpress"
@@ -394,14 +403,17 @@ export function PublishDialog({
     } catch (err) {
       setStatus("failure")
       setActionError(explainFailure(err, "ارسال ناموفق بود.").detail)
+    } finally {
+      busy.current = false
     }
-  }, [publishing, draft.state, source, toast, onSuccess, onOpenChange])
+  }, [publishing, draft.state, source, results, toast, onSuccess, onOpenChange])
 
   const sidebar = (
     <>
       {optionsError && <ErrorState message={optionsError} />}
       {status !== "idle" && status !== "publishing" && (
-        <PublishReport status={status} results={results} error={actionError} />
+        <PublishReport status={status} results={results} error={actionError}
+          onSeparateCopy={(result) => setSeparate(result)} />
       )}
     </>
   )
@@ -439,7 +451,7 @@ export function PublishDialog({
               onChange={draft.update}
               onRetryChannels={() => setChannelRetry((value) => value + 1)}
               onCancel={requestClose}
-              onPublish={submit}
+              onPublish={() => void submit()}
               publishing={publishing}
               errors={draft.display.errors}
             />
@@ -452,7 +464,7 @@ export function PublishDialog({
               onChange={draft.update}
               onRetryChannels={() => setChannelRetry((value) => value + 1)}
               onCancel={requestClose}
-              onPublish={submit}
+              onPublish={() => void submit()}
               publishing={publishing}
               errors={draft.display.errors}
             />
@@ -462,6 +474,32 @@ export function PublishDialog({
         </DialogContent>
       </Dialog>
 
+      <ConfirmDialog
+        open={separate !== null}
+        onOpenChange={(open) => { if (!open) setSeparate(null) }}
+        title="شروع ارسال جداگانه"
+        description="پیام قبلی ممکن است قبلاً در مقصد منتشر شده باشد. این کار یک ارسال جداگانه است و نتیجهٔ قبلی را مشخص نمی‌کند؛ ممکن است پیام تکراری ایجاد شود."
+        confirmLabel="تأیید ارسال جداگانه"
+        onConfirm={() => {
+          if (!separate?.baseKey || !separate.operationKey || busy.current) return
+          const base = separate.baseKey
+          try {
+            const state = draft.state
+            if (state.platform !== "telegram" || !state.telegram.accountID ||
+              !buildTelegramPayloads(state).some((body) =>
+                `pub-${state.telegram.accountID}-${source.localChannelId}-${source.messageId}-${body.destination.channel_id}-${fingerprint(body)}` === base)) {
+              throw new Error("draft changed")
+            }
+            confirmSeparateCopy(window.localStorage, base, separate.operationKey)
+          } catch {
+            setActionError("ذخیرهٔ شناسهٔ ارسال در مرورگر ممکن نیست؛ ارسال جداگانه آغاز نشد.")
+            setSeparate(null)
+            return
+          }
+          setSeparate(null)
+          void submit(base)
+        }}
+      />
       <ConfirmDialog
         open={confirmingClose}
         onOpenChange={setConfirmingClose}
@@ -493,10 +531,11 @@ interface PublishOutcome {
 // is a bounded run of those with one result each. Destinations that succeeded
 // are never retried: only the ones that did not are left for the user to decide
 // about, and the draft stays exactly as it was.
-async function publish(
+export async function publish(
   state: PublishDraftState,
   source: PublishSource,
   onResult: (result: DestinationResult) => void,
+  onlyBase?: string,
 ): Promise<PublishOutcome> {
   const token = getToken()
 
@@ -537,23 +576,34 @@ async function publish(
       if (index >= bodies.length) return
       const body = bodies[index]
       const label = labels.get(body.destination.channel_id) ?? body.destination.channel_id
+      const baseKey = `pub-${accountID}-${source.localChannelId}-${source.messageId}-${body.destination.channel_id}-${fingerprint(body)}`
+      if (onlyBase && baseKey !== onlyBase) continue
+      let operationKey = baseKey
       try {
+        operationKey = currentCopyKey(window.localStorage, baseKey)
         const { data } = await copyAccountMessage(
           accountID, body,
-          `pub-${accountID}-${source.localChannelId}-${source.messageId}-${body.destination.channel_id}-${fingerprint(body)}`,
+          operationKey,
           { token },
         )
         const outcome: DestinationResult = {
           label,
           ok: true,
           notes: publishOutcomeNotes(data),
+          baseKey,
+          operationKey,
         }
         results[index] = outcome
         onResult(outcome)
       } catch (err) {
-        const { detail, requestId } = explainFailure(err, "ارسال ناموفق بود.")
-        results[index] = { label, ok: false, detail, requestId }
-        onResult({ label, ok: false, detail, requestId })
+        let { detail, requestId } = explainFailure(err, "ارسال ناموفق بود.")
+        if (err instanceof ApiError && err.code === "publish_outcome_unknown" && !err.unknownReplay) {
+          detail += " برای بررسی، همین درخواست را با همان شناسه دوباره بفرستید."
+        }
+        const outcome = { label, ok: false, detail, requestId, baseKey, operationKey,
+          unknownReplay: err instanceof ApiError && err.code === "publish_outcome_unknown" && err.unknownReplay }
+        results[index] = outcome
+        onResult(outcome)
       }
     }
   }
@@ -562,10 +612,11 @@ async function publish(
     Array.from({ length: Math.min(CONCURRENCY, bodies.length) }, () => worker()),
   )
 
-  const ok = results.filter((r) => r?.ok).length
+  const completed = results.filter(Boolean)
+  const ok = completed.filter((r) => r.ok).length
   return {
-    status: ok === results.length ? "success" : ok > 0 ? "partial" : "failure",
-    results: results.filter(Boolean),
+    status: ok === completed.length ? "success" : ok > 0 ? "partial" : "failure",
+    results: completed,
   }
 }
 

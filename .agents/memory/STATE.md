@@ -1,5 +1,20 @@
 # Current state
 
+**Manual-copy unknown action 2026-12-04:** Stored unknown replay now carries
+`Idempotent-Outcome: unknown`, distinct from a newly uncertain execution.
+The panel offers a per-destination confirmed separate copy, warns of duplicates,
+persists the selected new key in browser local storage and reuses it on retry;
+storage errors fail closed. Explicit `pub-new-v1-` keys use distinct stable
+Telegram send IDs while legacy keys retain their earlier derivation. Focused
+gateway, publishing and frontend tests pass, including old-record preservation
+and selected-destination-only execution. App typecheck and panel suite still
+show the previously observed failures; OpenAPI tests report existing local
+channel and hardware contract failures. No live evidence of operation 3427 or
+  deployment timing was available, and no live action was performed.
+  `make build` regenerated the embedded panel and built the local macOS arm64
+  binary; embedded index and relevant timeout/replay/new-copy chunks were
+  verified byte-for-byte against the artifact.
+
 **Manual-copy packaging 2026-12-04:** `make build` regenerated 177 embedded
 panel files and built local macOS arm64 `bin/telesync`. Binary byte checks
 confirmed the generated index, manual-copy account API, shared API and

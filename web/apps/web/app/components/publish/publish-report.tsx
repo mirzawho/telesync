@@ -24,16 +24,21 @@ export interface DestinationResult {
   // the tick beside it would otherwise hide: the content may be there twice, or
   // the key can never be retried.
   notes?: string[]
+  baseKey?: string
+  operationKey?: string
+  unknownReplay?: boolean
 }
 
 export function PublishReport({
   status,
   results,
   error,
+  onSeparateCopy,
 }: {
   status: PublishStatus
   results: DestinationResult[]
   error: string | null
+  onSeparateCopy?: (result: DestinationResult) => void
 }) {
   if (results.length === 0 && !error) return null
   return (
@@ -60,6 +65,15 @@ export function PublishReport({
                   <span className="text-muted-foreground">
                     {" "}
                     — {result.detail}
+                  </span>
+                )}
+                {result.unknownReplay && onSeparateCopy && (
+                  <span className="block mt-2">
+                    این پاسخ ارسال تازه‌ای آغاز نکرد. پیام قبلی ممکن است در مقصد وجود داشته باشد.
+                    {" "}
+                    <button type="button" className="underline" onClick={() => onSeparateCopy(result)}>
+                      شروع یک ارسال جداگانه
+                    </button>
                   </span>
                 )}
                 {result.requestId && (

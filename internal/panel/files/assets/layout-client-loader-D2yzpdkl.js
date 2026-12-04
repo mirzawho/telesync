@@ -1,1 +1,0 @@
-import{a as e}from"./session-DwBoLDja.js";function t(e){let t=e.headers.get(`Cookie`)?.match(/(?:^|;\s*)sidebar_state=(true|false)/);return!t||t[1]===`true`}async function n({request:n}){let{me:r}=await e(n);return{me:r,sidebarOpen:t(n)}}export{n as clientLoader};

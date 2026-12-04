@@ -167,7 +167,7 @@ func albumRandomID(req Request, messageID int) int64 {
 	if id := req.RandomIDs[messageID]; id != 0 {
 		return id
 	}
-	key := requestHash(req) + ":" + strconv.Itoa(messageID)
+	key := telegramSendIdentity(req) + ":" + strconv.Itoa(messageID)
 	sum := sha256.Sum256([]byte(key))
 	id := int64(binary.LittleEndian.Uint64(sum[:8]))
 	if id == 0 {
@@ -302,13 +302,23 @@ func randomIDFor(req Request) int64 {
 	if req.RandomID != 0 {
 		return req.RandomID
 	}
-	key := requestHash(req)
+	key := telegramSendIdentity(req)
 	sum := sha256.Sum256([]byte(key))
 	id := int64(binary.LittleEndian.Uint64(sum[:8]))
 	if id == 0 {
 		return 1
 	}
 	return id
+}
+
+// Existing keys retain their original payload-derived Telegram ID. Only the
+// explicitly confirmed new-copy namespace adds operation identity.
+func telegramSendIdentity(req Request) string {
+	key := requestHash(req)
+	if strings.HasPrefix(req.IdempotencyKey, "pub-new-v1-") {
+		key += ":" + req.IdempotencyKey
+	}
+	return key
 }
 
 // requestHash is the fingerprint a stored operation is checked against.

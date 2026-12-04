@@ -196,7 +196,7 @@ func assertCORSHeaders(t *testing.T, headers http.Header) {
 	}
 	for _, name := range []string{
 		"X-Request-Id", "Content-Disposition", "Content-Range",
-		"Idempotent-Replay", "Retry-After",
+		"Idempotent-Replay", "Idempotent-Outcome", "Retry-After",
 	} {
 		if !headerTokenContains(headers.Get("Access-Control-Expose-Headers"), name) {
 			t.Errorf("Access-Control-Expose-Headers %q does not include %s",

@@ -300,7 +300,7 @@ func New(cfg Config) http.Handler {
 
 const (
 	corsMethods = "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS"
-	corsExpose  = "X-Request-Id, Content-Disposition, Content-Range, Idempotent-Replay, Retry-After"
+	corsExpose  = "X-Request-Id, Content-Disposition, Content-Range, Idempotent-Replay, Idempotent-Outcome, Retry-After"
 )
 
 // corsMiddleware wraps the complete public gateway so CORS headers cover every

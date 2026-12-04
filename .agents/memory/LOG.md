@@ -5805,3 +5805,11 @@ copy, deployment, commit, push or production database operation was performed.
   normalize to the same content and others are not fully attributed.
 - Documented historical unknown safety and an authorized isolated verification
   procedure. No deploy, live database changes or publishing were performed.
+# 2026-12-04 — Explicit separate copy after unknown
+
+- Added machine-readable unknown replay indication and a per-destination,
+  explicitly confirmed separate-copy action with browser-persisted identity.
+  New-copy IDs include the new key; existing send-ID derivation is unchanged.
+- Focused local gateway, idempotency, Telegram-ID and frontend tests pass.
+  App typecheck, broader panel and OpenAPI checks retain reported failures.
+  No live operation records or deployment timestamps were inspected.

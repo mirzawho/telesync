@@ -154,6 +154,9 @@ func (s *Server) copyTelegramMessage(ctx context.Context, w http.ResponseWriter,
 	// Bound writing the final answer independently of the active upload.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.cfg.RequestTimeout))
 	if err != nil {
+		if errors.Is(err, publishing.ErrUnknownReplay) {
+			w.Header().Set("Idempotent-Outcome", "unknown")
+		}
 		s.publishFailure(w, publishErrorOf(err), requestID)
 		return
 	}

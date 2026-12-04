@@ -60,6 +60,9 @@ type Error struct {
 	Message string
 }
 
+// ErrUnknownReplay marks a stored unknown returned without a new send.
+var ErrUnknownReplay = errors.New("publishing: stored unknown replay")
+
 type retryAfterError struct {
 	cause error
 	delay time.Duration

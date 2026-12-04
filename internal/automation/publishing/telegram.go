@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -251,8 +252,8 @@ func (s *Service) beginPublish(ctx context.Context, a Actor, key, accountID, des
 	case channelstore.PublishSucceeded:
 		return &op, nil
 	case channelstore.PublishUnknown:
-		return nil, &Error{http.StatusConflict, CodePublishUnknown,
-			"The earlier attempt with this key has no confirmed outcome and is not retried."}
+		return nil, fmt.Errorf("%w: %w", ErrUnknownReplay, &Error{http.StatusConflict, CodePublishUnknown,
+			"The earlier attempt with this key has no confirmed outcome and is not retried."})
 	default:
 		return nil, &Error{http.StatusConflict, CodePublishConflict,
 			"The earlier attempt with this key is still in flight."}

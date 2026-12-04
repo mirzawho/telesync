@@ -23,7 +23,10 @@ info:
     PUT, PATCH, DELETE, HEAD, and OPTIONS, permit Authorization, Content-Type,
     Idempotency-Key, and requested custom headers, and are cacheable for 86400
     seconds. Responses expose X-Request-Id, Content-Disposition, Content-Range,
-    Idempotent-Replay, and Retry-After.'
+    Idempotent-Replay, Idempotent-Outcome, and Retry-After. For manual Telegram
+    copy, `Idempotent-Outcome: unknown` identifies a stored unknown replay for
+    which this request did not initiate a new send; a newly uncertain execution
+    does not carry this header.'
 servers:
 - url: /
   description: Application origin root; API paths remain independent of the admin panel mount.
@@ -3353,8 +3356,9 @@ paths:
       tags:
       - Account Telegram
       summary: POST /api/v1/telegram/accounts/{account_id}/messages/copy
-      description: Gateway route. Response details and authorization depend on the operation, resource
-        state, and caller permissions.
+      description: A stored unknown is not resent. A separately authorized new copy can duplicate the
+        earlier publication and does not resolve its outcome. Keys beginning pub-new-v1- select a
+        distinct stable Telegram send identity for that operation; retries must reuse the same key.
       parameters:
       - name: account_id
         in: path
@@ -3370,6 +3374,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SuccessEnvelope'
+        '409':
+          description: A request conflict or unknown publishing outcome.
+          headers:
+            Idempotent-Outcome:
+              description: Set to unknown only when returning a previously stored unknown without initiating a new send.
+              schema:
+                type: string
+                enum: [unknown]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         4XX:
           description: Request, authentication, authorization, or resource error. JSON errors use the
             Error envelope.

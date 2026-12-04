@@ -17,9 +17,12 @@ payload. It does not exercise a fresh upload and must not be used to judge the
 timeout fix. Do not reset or delete its reservation, or retry its publication
 under a replacement key. Its actual delivery is not established by this fix.
 
-The panel derives keys deterministically from the publication details: an
-intentional identical repeat cannot be distinguished from a retry. A fresh key
-can cause a new publication; it is not a harmless reset.
+The panel normally derives keys deterministically from publication details. For
+a stored unknown replay, it offers an explicitly confirmed separate copy for
+that destination. This may duplicate a message and does not resolve the old
+outcome. Its new key is kept in browser local storage for retries and reloads;
+clearing browser storage loses that local association. A fresh key can cause a
+new publication; it is not a harmless reset.
 
 For a future live test, obtain explicit publication authorization, choose an
 isolated test destination and create a separately identifiable new operation.
