@@ -1,5 +1,32 @@
 # Current state
 
+**Manual-copy packaging 2026-12-04:** `make build` regenerated 177 embedded
+panel files and built local macOS arm64 `bin/telesync`. Binary byte checks
+confirmed the generated index, manual-copy account API, shared API and
+channel-message chunks are embedded; the manifest/import chain connects them.
+Regeneration replaced 52 old hashed assets with 52 new ones and changed the
+index, including chunks outside manual copy; some normalized chunks are
+unchanged while other differences are not fully attributed. Focused frontend
+and gateway tests pass. App typecheck has four errors and the panel suite has
+six failures and one existing skip; no clean baseline was established. No
+deployment, live database access or publication occurred.
+
+**Manual-copy unknown replay investigation 2026-12-04:** The exact earlier
+attempt response is emitted by `beginPublish` for a stored unknown before
+media preparation or sending. A local account-route regression retains the
+reported text/entities/selector/options and verifies replay and changed-body
+conflict without a second media read or send; the local source row is a fixture.
+No live operation, original trace, or message 2934 metadata was inspected.
+The panel's generic 15-second fetch deadline was independently found to cancel
+long synchronous manual copies; manual account copy now opts out while keeping
+caller cancellation and the existing key. Focused frontend, gateway, publishing
+and connected gotd tests and web build pass. Web typecheck and panel suite
+still report unrelated channel-information/stats/layout errors; no baseline
+  rerun was performed. Channelstore tests are compile-blocked by unrelated
+  missing hardware-network APIs. Embedded panel assets were not regenerated. Identical
+intentional publications still share the deterministic panel key; unknown
+outcomes must not be bypassed with a fresh key. Live verification remains open.
+
 **Document-copy final validation 2026-12-03:** Found and fixed a shadowed
 `MessagesSendMedia` error that could turn a rejection into success; explicit,
 recognized Telegram send rejections now retain their classification, while

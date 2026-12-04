@@ -588,6 +588,25 @@ func TestDocumentPublishFailuresDistinguishPreparationRefusalAndUnknown(t *testi
 	}
 }
 
+func TestSourceMediaFailureIsRecordedAsKnownPrePublicationFailure(t *testing.T) {
+	w := newWorld(t)
+	w.grant(t, channelstore.PermissionContentPublish, channelstore.PermissionChannelsView)
+	voiceSource(w)
+	w.worker.mediaErr = errors.New("source attachment unavailable")
+	req := requestFor(w)
+	_, err := w.service.PublishTelegram(context.Background(), actorFor(t, w), "dest", req)
+	if publishing.CodeOf(err) != publishing.CodePublishSourceMedia {
+		t.Fatalf("error = %v; want source media failure", err)
+	}
+	stored, found, err := w.store.GetPublishOperation(context.Background(), w.user.ID, req.IdempotencyKey)
+	if err != nil || !found || stored.Status != channelstore.PublishFailed {
+		t.Fatalf("stored = %+v, found = %v, err = %v; want failed", stored, found, err)
+	}
+	if w.worker.sendCalls != 0 {
+		t.Fatalf("send calls = %d; want none", w.worker.sendCalls)
+	}
+}
+
 func TestZeroByteMediaCannotBePublishedAsAnEmptyMessage(t *testing.T) {
 	w := newWorld(t)
 	w.grant(t, channelstore.PermissionContentPublish, channelstore.PermissionChannelsView)

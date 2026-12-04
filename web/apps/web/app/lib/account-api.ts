@@ -44,6 +44,23 @@ export const accountApi = {
     `/telegram/accounts/${encodeURIComponent(accountID)}/messages/copy`,
 } as const
 
+// Manual media copies use the synchronous upload deadline policy. Retain the
+// caller's operation key and cancellation without aborting at the generic API
+// timeout; a lost connection can still leave the publication unresolved.
+export function copyAccountMessage(
+  accountID: string,
+  body: unknown,
+  idempotencyKey: string,
+  options: { token?: string | null; signal?: AbortSignal } = {}
+) {
+  return apiRequest("POST", accountApi.messageCopy(accountID), {
+    ...options,
+    body,
+    headers: { "Idempotency-Key": idempotencyKey },
+    noTimeout: true,
+  })
+}
+
 export interface AccountTelegramChannel {
   // Telegram IDs are decimal strings so JavaScript cannot truncate int64 IDs.
   id: string

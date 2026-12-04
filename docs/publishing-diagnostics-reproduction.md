@@ -4,6 +4,30 @@ This procedure is for an operator with explicit authorization to read the
 source and publish to an **isolated test destination**. It does not resend an
 unknown production item. Do not point `DESTINATION_*` at production.
 
+## Manual-copy timeout and historical unknown outcomes
+
+The panel's manual account-copy request does not use the ordinary 15-second
+browser API timeout. Caller disconnects and other failures can still leave a
+publication unresolved; this synchronous request is not durable.
+
+The original curl request with idempotency key
+`pub-acc_yyg8sbsnaebfyqkrd1rnsd1z00-1-2934-135-ib50bo` is expected to return
+the historical unknown outcome for the same owner, account and unchanged
+payload. It does not exercise a fresh upload and must not be used to judge the
+timeout fix. Do not reset or delete its reservation, or retry its publication
+under a replacement key. Its actual delivery is not established by this fix.
+
+The panel derives keys deterministically from the publication details: an
+intentional identical repeat cannot be distinguished from a retry. A fresh key
+can cause a new publication; it is not a harmless reset.
+
+For a future live test, obtain explicit publication authorization, choose an
+isolated test destination and create a separately identifiable new operation.
+Observe the browser request past 15 seconds and the confirmed destination
+message; do not infer delivery from an unknown response. Preserve the old
+operation and do not test against its original destination without separate
+authorization and consideration of the possible earlier delivery.
+
 ## 1. Verify the running build and safe configuration facts
 
 On the deployment host:

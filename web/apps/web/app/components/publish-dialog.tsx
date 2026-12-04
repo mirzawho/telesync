@@ -55,7 +55,7 @@ import { getToken } from "@/lib/session"
 import { publishErrorText } from "@/lib/publish-errors"
 import { publishOutcomeNotes } from "@/lib/publish-outcome"
 import type { Entity, MessageMedia, WordPressSite } from "@/lib/types"
-import { accountApi, listAccountChannels, listMyAccounts } from "@/lib/account-api"
+import { copyAccountMessage, listAccountChannels, listMyAccounts } from "@/lib/account-api"
 
 interface MessageLike {
   id: number
@@ -538,13 +538,11 @@ async function publish(
       const body = bodies[index]
       const label = labels.get(body.destination.channel_id) ?? body.destination.channel_id
       try {
-        const { data } = await apiRequest("POST", accountApi.messageCopy(accountID), {
-          token,
-          body,
-          headers: {
-            "Idempotency-Key": `pub-${accountID}-${source.localChannelId}-${source.messageId}-${body.destination.channel_id}-${fingerprint(body)}`,
-          },
-        })
+        const { data } = await copyAccountMessage(
+          accountID, body,
+          `pub-${accountID}-${source.localChannelId}-${source.messageId}-${body.destination.channel_id}-${fingerprint(body)}`,
+          { token },
+        )
         const outcome: DestinationResult = {
           label,
           ok: true,

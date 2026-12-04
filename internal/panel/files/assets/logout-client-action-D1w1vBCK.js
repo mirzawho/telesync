@@ -1,0 +1,1 @@
+import{D as e}from"./utils-QtLids5q.js";import{o as t}from"./session-DwBoLDja.js";async function n(){return t(null),e(`/login`)}export{n as clientAction};

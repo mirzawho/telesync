@@ -5782,3 +5782,26 @@ Prior full-suite artifacts remain the baseline; no new full suite run in this
 finalization. Manual copy lacks bulk attempt trace IDs, so exact stage and
 acknowledged-byte evidence is not guaranteed for a manual live attempt. No live
 copy, deployment, commit, push or production database operation was performed.
+# 2026-12-04 — Manual copy unknown replay and browser timeout
+
+- Traced account-scoped manual idempotency, preserved unknown replay, and added
+  local exact-payload replay/conflict and known pre-publication failure tests.
+- Removed the generic browser deadline only for synchronous manual account
+  copy; retained caller cancellation and deterministic keys. Focused tests,
+  connected gotd deadline controls, UI package typecheck, and web build pass.
+- Panel suite and app typecheck report unrelated errors; baseline not rerun.
+  Channelstore tests are compile-blocked on missing hardware-network APIs.
+  Embedded assets and live systems were untouched. Original delivery and
+  message 2934 metadata remain unknown; distinct identical panel intents still
+  cannot be distinguished safely by the existing deterministic key.
+# 2026-12-04 — Manual-copy panel packaging
+
+- Ran `make build` to regenerate the embedded panel and build the local macOS
+  arm64 binary. Confirmed relevant generated files occur byte-for-byte in the
+  binary and followed index → manifest → channel-message → account API.
+- Focused manual-copy frontend and gateway replay/conflict tests pass. The app
+  typecheck and broader panel suite fail; no clean baseline was established.
+  The generated mirror includes replacements for unrelated hashed chunks; some
+  normalize to the same content and others are not fully attributed.
+- Documented historical unknown safety and an authorized isolated verification
+  procedure. No deploy, live database changes or publishing were performed.

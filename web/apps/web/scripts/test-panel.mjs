@@ -23,6 +23,7 @@ const outDir = join(appDir, ".test-out-panel")
 const tests = [
   join(appDir, "app/lib/api.endpoint.test.ts"),
   join(appDir, "app/lib/api.connection-error.test.ts"),
+  join(appDir, "app/lib/manual-copy-api.test.ts"),
   join(appDir, "app/lib/page.connection-error.test.tsx"),
   join(appDir, "app/lib/message-entities.test.ts"),
   join(appDir, "app/lib/channel-filter.test.ts"),

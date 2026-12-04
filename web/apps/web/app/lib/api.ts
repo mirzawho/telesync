@@ -119,6 +119,9 @@ export interface ApiRequestOptions {
   // signal cancels the call; a caller that supersedes a request aborts the old
   // one so a stale answer never lands.
   signal?: AbortSignal
+  // Synchronous media publishing can legitimately exceed the ordinary budget.
+  // Caller cancellation still applies; this does not make the operation durable.
+  noTimeout?: boolean
 }
 
 const timeoutMs = 15_000
@@ -173,9 +176,11 @@ export async function apiRequest<T>(
             : JSON.stringify(options.body),
       // A caller's signal ends only the request it owns; a superseded search
       // aborts its own and the timeout of a call still running stays intact.
-      signal: options.signal
-        ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
-        : AbortSignal.timeout(timeoutMs),
+      signal: options.noTimeout
+        ? options.signal
+        : options.signal
+          ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
     if (options.signal?.aborted) {

@@ -1,0 +1,1 @@
+export{t as clientAction}from"./automation-C7Xs9V8G.js";
